@@ -454,8 +454,8 @@ def test_pausa_e_riavvio_servizi_gaming_and_dast(tmp_path):
 
     svc_running = SimpleNamespace(status=lambda: "running")
     svc_stopped = SimpleNamespace(status=lambda: "stopped")
-    with patch("psutil.win_service_get", side_effect=[svc_running, svc_stopped, svc_running]):
-        assert tools.servizi_gaming_attivi() == ["WSearch", "DiagTrack"]
+    with patch("psutil.win_service_get", side_effect=lambda name: svc_running if name in ("WSearch", "DiagTrack", "UsoSvc") else svc_stopped):
+        assert tools.servizi_gaming_attivi() == ["WSearch", "DiagTrack", "UsoSvc"]
 
     # DAST: servizi fuori allowlist o con metacaratteri shell vengono filtrati
     with patch("modules.tools.GAMING_STATE_FILE", state_file), \
@@ -772,8 +772,10 @@ def test_diagnostica_dldsr_cpu_bound_e_monitor():
 
 def test_stato_ottimizzazioni_gaming():
     # Tutto attivo (verde)
+    all_stopped = {s: "stopped" for s in tools.GAMING_PAUSABLE_SERVICES}
+    tot_svc = len(tools.GAMING_PAUSABLE_SERVICES)
     with patch("modules.tools._nvapi_drs_frl_fps", return_value=(True, 72)), \
-         patch("modules.tools._stato_servizi_dettaglio", return_value={"WSearch": "stopped", "SysMain": "stopped", "DiagTrack": "stopped"}), \
+         patch("modules.tools._stato_servizi_dettaglio", return_value=all_stopped), \
          patch("modules.tools._leggi_hags_attivo", return_value=True), \
          patch("modules.tools._leggi_physx_auto", return_value=False), \
          patch("modules.tools._leggi_stato_vbs_hvci", return_value={"vbs_attivo": False, "hvci_attivo": False, "attivo": False}), \
@@ -785,7 +787,7 @@ def test_stato_ottimizzazioni_gaming():
     assert "FPS Cap 72 ●" in st_on["testo_barra"]
     assert "Timer: 0.50ms ●" in st_on["testo_barra"]
     assert "Standby: 420 MB ●" in st_on["testo_barra"]
-    assert "Pausa (3/3) ●" in st_on["testo_barra"]
+    assert f"Pausa ({tot_svc}/{tot_svc}) ●" in st_on["testo_barra"]
     assert "HAGS: ON ●" in st_on["testo_barra"]
     assert "DLDSR: ON (3413x1440) ●" in st_on["testo_barra"]
     assert "PhysX: GPU ●" in st_on["testo_barra"]
@@ -800,8 +802,9 @@ def test_stato_ottimizzazioni_gaming():
         assert b["tooltip"]
 
     # Tutto spento / non ottimizzato (grigio)
+    all_running = {s: "running" for s in tools.GAMING_PAUSABLE_SERVICES}
     with patch("modules.tools._nvapi_drs_frl_fps", return_value=(True, None)), \
-         patch("modules.tools._stato_servizi_dettaglio", return_value={"WSearch": "running", "SysMain": "running", "DiagTrack": "running"}), \
+         patch("modules.tools._stato_servizi_dettaglio", return_value=all_running), \
          patch("modules.tools._leggi_hags_attivo", return_value=False), \
          patch("modules.tools._leggi_physx_auto", return_value=True), \
          patch("modules.tools._leggi_stato_vbs_hvci", return_value={"vbs_attivo": True, "hvci_attivo": True, "attivo": True}), \
@@ -813,7 +816,7 @@ def test_stato_ottimizzazioni_gaming():
     assert "FPS Cap OFF ○" in st_off["testo_barra"]
     assert "Timer: 15.63ms ○" in st_off["testo_barra"]
     assert "Standby: 2048 MB !" in st_off["testo_barra"]
-    assert "Attivi (3/3) ○" in st_off["testo_barra"]
+    assert f"Attivi ({tot_svc}/{tot_svc}) ○" in st_off["testo_barra"]
     assert "HAGS: OFF ○" in st_off["testo_barra"]
     assert "DLDSR: OFF ○" in st_off["testo_barra"]
     assert "PhysX: Auto ○" in st_off["testo_barra"]

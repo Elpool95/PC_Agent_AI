@@ -96,7 +96,20 @@ PROTECTED_PROCESSES = {
 }
 
 # Servizi Windows non essenziali mettibili temporaneamente in pausa in Gaming Mode (allowlist fissa)
-GAMING_PAUSABLE_SERVICES = ("WSearch", "SysMain", "DiagTrack")
+GAMING_PAUSABLE_SERVICES = (
+    "WSearch",
+    "SysMain",
+    "DiagTrack",
+    "UsoSvc",
+    "DPS",
+    "PcaSvc",
+    "Spooler",
+    "WpnService",
+    "TrkWks",
+    "lfsvc",
+    "BDESVC",
+    "WerSvc",
+)
 
 # Launcher secondari segnalati nel check-up pre-partita e messi a priorità ridotta (non chiusi forzatamente)
 GAMING_OPTIONAL_LAUNCHERS = (

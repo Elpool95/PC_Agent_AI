@@ -1879,6 +1879,15 @@ _DEFAULT_SERVICE_START_TYPES: dict[str, str] = {
     "WSearch": "delayed-auto",
     "SysMain": "auto",
     "DiagTrack": "auto",
+    "UsoSvc": "delayed-auto",
+    "DPS": "auto",
+    "PcaSvc": "delayed-auto",
+    "Spooler": "auto",
+    "WpnService": "auto",
+    "TrkWks": "auto",
+    "lfsvc": "demand",
+    "BDESVC": "demand",
+    "WerSvc": "demand",
 }
 
 
@@ -1965,8 +1974,8 @@ GAMING_BADGE_TOOLTIPS: dict[str, str] = {
         "può causare micro-stutter nei giochi.\nClicca per svuotare la Standby List (stile ISLC)."
     ),
     "svc": (
-        "Servizi background Windows (WSearch, SysMain, DiagTrack): metterli in pausa durante il gioco "
-        "riduce picchi improvvisi di disco e CPU.\n"
+        f"Servizi background Windows ({', '.join(GAMING_PAUSABLE_SERVICES)}): "
+        "metterli in pausa e bloccarli durante il gioco riduce picchi improvvisi di disco, CPU e rete.\n"
         "Clicca per mettere in pausa o riavviare (richiede UAC — User Account Control)."
     ),
     "hags": (
