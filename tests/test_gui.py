@@ -34,7 +34,7 @@ def test_gui_usability_labels_and_bottom_anchor(gui_app):
             collect_buttons(child)
     collect_buttons(root)
 
-    expected = {"Top Process", "Storage", "Gaming Mode", "Balance", "Start App", "RAM Detail", "Lock LHM", "Clear", "Send"}
+    expected = {"Top Process", "Storage", "Gaming Mode", "Balance", "Start App", "RAM Detail", "Lock LHM", "Settings", "Clear", "Send"}
     assert expected.issubset(set(buttons))
     assert app.lbl_footer.master.pack_info()["side"] == "bottom"
     assert app.entry.master.pack_info()["side"] == "bottom"
@@ -365,3 +365,97 @@ def test_gui_minimized_pauses_and_resumes_telemetry(gui_app):
         app._on_window_state_change()
     assert app._window_minimized is False
     assert app._telemetry_wake.is_set() is True
+
+
+def test_settings_salvataggio_e_dast(tmp_path, monkeypatch):
+    from config import settings as cfg
+
+    env_file = tmp_path / ".env"
+    env_file.write_text("# commento\nOTHER_VAR=1\n", encoding="utf-8")
+    user_json = tmp_path / "user_settings.json"
+
+    # DAST: newline injection e chiavi malformate bloccate
+    ok_bad1, _ = cfg.salva_gemini_api_key("AIzaValidKey1234\nEVIL=1", env_path=str(env_file))
+    assert ok_bad1 is False
+    ok_bad2, _ = cfg.salva_gemini_api_key("short", env_path=str(env_file))
+    assert ok_bad2 is False
+    ok_bad3, _ = cfg.salva_gemini_api_key("   ", env_path=str(env_file))
+    assert ok_bad3 is False
+
+    # Salvataggio API key valida + mascheramento
+    monkeypatch.delenv("GEMINI_API_KEY", raising=False)
+    assert cfg.stato_gemini_api_key()["configurata"] is False
+
+    ok_k, _ = cfg.salva_gemini_api_key("AIzaTestKey1234567890", env_path=str(env_file))
+    assert ok_k is True
+    assert "GEMINI_API_KEY=AIzaTestKey1234567890" in env_file.read_text(encoding="utf-8")
+    assert "OTHER_VAR=1" in env_file.read_text(encoding="utf-8")
+    stato = cfg.stato_gemini_api_key()
+    assert stato["configurata"] is True
+    assert stato["mascherata"] == "AIza••••7890"
+
+    # Validazione soglie errate (warn >= crit, fuori range, modello invalido)
+    ok_s1, _, _ = cfg.valida_e_normalizza_settings({"CPU_WARN": 90, "CPU_CRIT": 80})
+    assert ok_s1 is False
+    ok_s2, _, _ = cfg.valida_e_normalizza_settings({"GEMINI_MODEL": "bad model; rm -rf"})
+    assert ok_s2 is False
+    ok_s3, _, _ = cfg.valida_e_normalizza_settings({"RAM_CRIT": 150})
+    assert ok_s3 is False
+
+    # Salvataggio e ricaricamento valido (ripristinando i valori in memoria dopo il test)
+    orig_cpu_warn = cfg.CPU_WARN
+    try:
+        ok_save, _ = cfg.salva_user_settings({"CPU_WARN": 68, "CPU_CRIT": 88}, path=str(user_json))
+        assert ok_save is True
+        assert cfg.CPU_WARN == 68
+        assert user_json.is_file()
+        loaded = cfg.carica_user_settings(path=str(user_json))
+        assert loaded["CPU_WARN"] == 68
+    finally:
+        cfg.applica_settings_in_memoria({"CPU_WARN": orig_cpu_warn, "CPU_CRIT": 85})
+
+
+def test_gui_settings_dialog_flusso_completo(gui_app, tmp_path):
+    from config import settings as cfg
+
+    app, root, _ = gui_app
+    dlg = app.apri_settings()
+    dlg.withdraw()
+    dlg.update_idletasks()
+
+    # Toggle Show/Hide API Key
+    assert dlg.entry_api_key.cget("show") == "•"
+    dlg._toggle_api_key()
+    assert dlg.entry_api_key.cget("show") == ""
+    assert dlg.btn_toggle_key.cget("text") == "Hide"
+    dlg._toggle_api_key()
+    assert dlg.entry_api_key.cget("show") == "•"
+
+    # Reset default
+    dlg.entries["CPU_WARN"].delete(0, tk.END)
+    dlg.entries["CPU_WARN"].insert(0, "77")
+    dlg.ripristina_default()
+    assert dlg.entries["CPU_WARN"].get() == str(cfg.USER_SETTINGS_SCHEMA["CPU_WARN"]["default"])
+
+    # Validazione errore in UI (non chiude il dialog)
+    dlg.entries["CPU_WARN"].delete(0, tk.END)
+    dlg.entries["CPU_WARN"].insert(0, "99")
+    dlg.salva()
+    assert dlg.winfo_exists()
+    assert "CPU_WARN" in dlg.lbl_errore.cget("text")
+
+    # Salvataggio valido con nuova GEMINI_API_KEY e reload Agent
+    dlg.ripristina_default()
+    dlg.entry_api_key.insert(0, "AIzaGuiTestKey999999")
+    with (
+        patch.object(cfg, "salva_user_settings", return_value=(True, "ok")) as mock_s,
+        patch.object(cfg, "salva_gemini_api_key", return_value=(True, "ok")) as mock_k,
+        patch("threading.Thread") as mock_th,
+    ):
+        dlg.salva()
+        mock_s.assert_called_once()
+        mock_k.assert_called_once_with("AIzaGuiTestKey999999")
+        mock_th.assert_called_once()
+    assert not dlg.winfo_exists()
+    assert "GEMINI_API_KEY aggiornata" in app.chat_area.get("1.0", tk.END)
+

@@ -1,15 +1,20 @@
 # Copyright (c) 2026 Elpool95
 # SPDX-License-Identifier: MIT
 
+import json
 import os
+import re
 import subprocess
 
 BASE_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+CONFIG_DIR = os.path.dirname(os.path.abspath(__file__))
 REPORTS_DIR = os.path.join(BASE_DIR, "reports")
 GAMING_STATE_FILE = os.path.join(REPORTS_DIR, "gaming_state.json")
+USER_SETTINGS_FILE = os.path.join(CONFIG_DIR, "user_settings.json")
+ENV_FILE = os.path.join(CONFIG_DIR, ".env")
 
 # Versione corrente dell'applicazione (Semantic Versioning: MAJOR.MINOR.PATCH)
-APP_VERSION = "1.1.0"
+APP_VERSION = "1.2.0"
 
 # Carica eventuali variabili da un file .env locale (root o config/.env) senza dipendenze esterne
 for _env_path in (
@@ -110,3 +115,165 @@ GAMING_THROTTLE_PROCESSES = {
 }
 
 NO_WINDOW = subprocess.CREATE_NO_WINDOW
+
+# Schema dei parametri modificabili dalla finestra Settings (chiave -> tipo, min, max, default)
+USER_SETTINGS_SCHEMA = {
+    "GEMINI_MODEL": {"type": str, "default": GEMINI_MODEL},
+    "CPU_WARN": {"type": int, "min": 30, "max": 100, "default": CPU_WARN},
+    "CPU_CRIT": {"type": int, "min": 40, "max": 105, "default": CPU_CRIT},
+    "GPU_TEMP_WARN": {"type": int, "min": 30, "max": 100, "default": GPU_TEMP_WARN},
+    "GPU_TEMP_CRIT": {"type": int, "min": 40, "max": 105, "default": GPU_TEMP_CRIT},
+    "RAM_CRIT": {"type": int, "min": 50, "max": 99, "default": RAM_CRIT},
+    "DISK_WARN": {"type": int, "min": 50, "max": 98, "default": DISK_WARN},
+    "DISK_CRIT": {"type": int, "min": 60, "max": 99, "default": DISK_CRIT},
+    "TELEMETRY_INTERVAL_NORMAL": {"type": float, "min": 0.5, "max": 10.0, "default": float(TELEMETRY_INTERVAL_NORMAL)},
+    "TELEMETRY_INTERVAL_GAMING": {"type": float, "min": 1.0, "max": 15.0, "default": float(TELEMETRY_INTERVAL_GAMING)},
+    "FPS_CAP_MARGIN_HZ": {"type": int, "min": 0, "max": 30, "default": FPS_CAP_MARGIN_HZ},
+    "FPS_CAP_MIN": {"type": int, "min": 15, "max": 240, "default": FPS_CAP_MIN},
+}
+_MODEL_NAME_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{1,63}$")
+
+
+def valida_e_normalizza_settings(valori: dict) -> tuple[bool, dict, str]:
+    """Valida e normalizza i parametri modificabili dall'utente contro USER_SETTINGS_SCHEMA."""
+    if not isinstance(valori, dict):
+        return False, {}, "Formato impostazioni non valido."
+
+    puliti: dict = {}
+    for chiave, spec in USER_SETTINGS_SCHEMA.items():
+        if chiave not in valori:
+            continue
+        raw = valori[chiave]
+        tipo = spec["type"]
+        if tipo is str:
+            val = str(raw).strip()
+            if not _MODEL_NAME_RE.match(val):
+                return False, {}, f"Valore non valido per {chiave}."
+            puliti[chiave] = val
+        elif tipo is int:
+            try:
+                val = int(str(raw).strip())
+            except (TypeError, ValueError):
+                return False, {}, f"{chiave} deve essere un numero intero."
+            if val < spec["min"] or val > spec["max"]:
+                return False, {}, f"{chiave} deve essere compreso tra {spec['min']} e {spec['max']}."
+            puliti[chiave] = val
+        elif tipo is float:
+            try:
+                val = float(str(raw).strip().replace(",", "."))
+            except (TypeError, ValueError):
+                return False, {}, f"{chiave} deve essere un numero valido."
+            if val < spec["min"] or val > spec["max"]:
+                return False, {}, f"{chiave} deve essere compreso tra {spec['min']} e {spec['max']}."
+            puliti[chiave] = round(val, 2)
+
+    cpu_w = puliti.get("CPU_WARN", CPU_WARN)
+    cpu_c = puliti.get("CPU_CRIT", CPU_CRIT)
+    if cpu_w >= cpu_c:
+        return False, {}, "CPU_WARN deve essere inferiore a CPU_CRIT."
+
+    gpu_w = puliti.get("GPU_TEMP_WARN", GPU_TEMP_WARN)
+    gpu_c = puliti.get("GPU_TEMP_CRIT", GPU_TEMP_CRIT)
+    if gpu_w >= gpu_c:
+        return False, {}, "GPU_TEMP_WARN deve essere inferiore a GPU_TEMP_CRIT."
+
+    disk_w = puliti.get("DISK_WARN", DISK_WARN)
+    disk_c = puliti.get("DISK_CRIT", DISK_CRIT)
+    if disk_w >= disk_c:
+        return False, {}, "DISK_WARN deve essere inferiore a DISK_CRIT."
+
+    return True, puliti, "OK"
+
+
+def applica_settings_in_memoria(valori: dict) -> None:
+    """Aggiorna le variabili globali del modulo settings in memoria."""
+    g = globals()
+    for chiave, val in valori.items():
+        if chiave in USER_SETTINGS_SCHEMA:
+            g[chiave] = val
+
+
+def carica_user_settings(path: str = USER_SETTINGS_FILE) -> dict:
+    """Carica eventuali override utente da config/user_settings.json e li applica in memoria."""
+    if not os.path.isfile(path):
+        return {}
+    try:
+        with open(path, "r", encoding="utf-8") as f:
+            dati = json.load(f)
+        ok, puliti, _ = valida_e_normalizza_settings(dati)
+        if ok and puliti:
+            applica_settings_in_memoria(puliti)
+            return puliti
+    except Exception:
+        pass
+    return {}
+
+
+def salva_user_settings(valori: dict, path: str = USER_SETTINGS_FILE) -> tuple[bool, str]:
+    """Valida, salva su disco in config/user_settings.json e applica subito le impostazioni."""
+    ok, puliti, err = valida_e_normalizza_settings(valori)
+    if not ok:
+        return False, err
+    try:
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        with open(path, "w", encoding="utf-8") as f:
+            json.dump(puliti, f, indent=2, ensure_ascii=False)
+        applica_settings_in_memoria(puliti)
+        return True, "Impostazioni salvate correttamente."
+    except Exception as exc:
+        return False, f"Impossibile salvare le impostazioni: {exc}"
+
+
+def stato_gemini_api_key() -> dict:
+    """Restituisce lo stato della GEMINI_API_KEY in forma sicura (mascherata)."""
+    key = os.environ.get("GEMINI_API_KEY", "").strip()
+    if not key:
+        return {"configurata": False, "mascherata": ""}
+    if len(key) <= 8:
+        masked = "•" * len(key)
+    else:
+        masked = f"{key[:4]}••••{key[-4:]}"
+    return {"configurata": True, "mascherata": masked}
+
+
+def salva_gemini_api_key(api_key: str, env_path: str = ENV_FILE) -> tuple[bool, str]:
+    """Salva o aggiorna GEMINI_API_KEY in config/.env e in os.environ senza mai esporre la chiave."""
+    if not isinstance(api_key, str):
+        return False, "API Key non valida."
+    cleaned = api_key.strip()
+    if not cleaned:
+        return False, "Inserisci una GEMINI_API_KEY non vuota."
+    if any(ch in cleaned for ch in ("\r", "\n", "\x00")):
+        return False, "La GEMINI_API_KEY contiene caratteri non consentiti."
+    if len(cleaned) < 10 or len(cleaned) > 256:
+        return False, "Lunghezza della GEMINI_API_KEY non valida."
+
+    try:
+        os.makedirs(os.path.dirname(env_path), exist_ok=True)
+        righe: list[str] = []
+        if os.path.isfile(env_path):
+            with open(env_path, "r", encoding="utf-8") as f:
+                righe = f.read().splitlines()
+
+        trovata = False
+        nuove_righe: list[str] = []
+        for riga in righe:
+            if riga.strip().startswith("GEMINI_API_KEY="):
+                nuove_righe.append(f"GEMINI_API_KEY={cleaned}")
+                trovata = True
+            else:
+                nuove_righe.append(riga)
+        if not trovata:
+            nuove_righe.append(f"GEMINI_API_KEY={cleaned}")
+
+        with open(env_path, "w", encoding="utf-8") as f:
+            f.write("\n".join(nuove_righe) + "\n")
+
+        os.environ["GEMINI_API_KEY"] = cleaned
+        return True, "GEMINI_API_KEY salvata in config\\.env."
+    except Exception as exc:
+        return False, f"Impossibile salvare GEMINI_API_KEY: {exc}"
+
+
+# Applica eventuali override utente già salvati all'import del modulo
+carica_user_settings()

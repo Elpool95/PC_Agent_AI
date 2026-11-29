@@ -5,7 +5,7 @@ import psutil
 import time
 from google import genai
 from google.genai import types
-from config.settings import GEMINI_MODEL, GEMINI_FALLBACK_MODELS, GEMINI_TIMEOUT_MS
+import config.settings as settings
 from modules import tools
 
 class GeminiAgent:
@@ -13,10 +13,10 @@ class GeminiAgent:
         self.client = None
         self.chat = None
         self.errore_init = None
-        self.modello_corrente = GEMINI_MODEL
+        self.modello_corrente = settings.GEMINI_MODEL
         self.confirm_callback = confirm_callback
         self._config_chat = None
-        self._inizializza(GEMINI_MODEL)
+        self._inizializza(settings.GEMINI_MODEL)
 
     def _richiedi_conferma(self, descrizione: str) -> bool:
         """Richiede conferma esplicita lato codice (Human-in-the-Loop) se un callback è configurato."""
@@ -107,7 +107,7 @@ class GeminiAgent:
     def _inizializza(self, modello: str, history=None):
         try:
             if self.client is None:
-                self.client = genai.Client(http_options=types.HttpOptions(timeout=GEMINI_TIMEOUT_MS))
+                self.client = genai.Client(http_options=types.HttpOptions(timeout=settings.GEMINI_TIMEOUT_MS))
             if self._config_chat is None:
                 self._config_chat = self._costruisci_config()
             kwargs = {"model": modello, "config": self._config_chat}
@@ -127,7 +127,7 @@ class GeminiAgent:
                 return f"Agent AI non disponibile (controlla connessione o API key): {self.errore_init}"
 
         ordine_modelli = [self.modello_corrente] + [
-            m for m in [GEMINI_MODEL, *GEMINI_FALLBACK_MODELS] if m != self.modello_corrente
+            m for m in [settings.GEMINI_MODEL, *settings.GEMINI_FALLBACK_MODELS] if m != self.modello_corrente
         ]
 
         ultimo_errore = ""

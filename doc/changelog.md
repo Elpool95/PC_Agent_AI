@@ -10,7 +10,8 @@ Riepilogo cronologico delle funzionalità, ottimizzazioni e hardening sviluppati
 - Rimossi tutti i riferimenti personali e hardware hardcoded: rilevamento dinamico di CPU, core, RAM, GPU, dischi e versione Windows.
 - Aggiunto loader nativo per `.env` / `config/.env` in `config/settings.py`.
 
-## 2. Telemetria Hardware & UI
+## 2. Telemetria Hardware & UI (`v1.2.0`)
+- Aggiunto pulsante **`Settings`** nella barra principale con finestra modale dedicata per configurare/aggiornare `GEMINI_API_KEY` (campo mascherato con toggle `Show`/`Hide`, salvataggio sicuro in `config/.env` e riconnessione live di `GeminiAgent` senza riavvio) e modificare modello Gemini, soglie di allerta, intervalli telemetria e FPS Cap (`config/user_settings.json`, con `Reset Default`).
 - Aggiunto consumo CPU in Watt (`CPU Package`) e velocità ventole scheda madre (`RPM`) da LibreHardwareMonitor.
 - Rilevamento dinamico di tutti i dischi montati, disposti su griglia 2 colonne con colore indipendente per singolo disco (`#ff5252` critico `>= 90%`, `#ffb74d` warning `>= 80%`, `#ce93d8` normale).
 - Aggiunti dettagli completi dei banchi RAM fisici (slot, capacità, DDR, frequenza `MHz`, voltaggio, codice modello, modalità `Dual Channel`) e pulsante `RAM Detail`.

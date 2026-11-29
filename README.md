@@ -4,7 +4,7 @@
 
 # Elpool Agent PC (PC Agent AI)
 
-**Versione corrente:** `v1.1.0` *(Semantic Versioning `MAJOR.MINOR.PATCH` — aggiornata a ogni patch, minor o major release; fonte unica in `config/settings.py` → `APP_VERSION`)*
+**Versione corrente:** `v1.2.0` *(Semantic Versioning `MAJOR.MINOR.PATCH` — aggiornata a ogni patch, minor o major release; fonte unica in `config/settings.py` → `APP_VERSION`)*
 
 Assistente desktop leggero per **Windows 10/11** nato con lo scopo di **ottimizzare al massimo la Gaming Mode e la telemetria hardware soprattutto su PC con componenti datati o configurazioni sbilanciate** (es. CPU di vecchia generazione / 4-core abbinate a GPU moderne, dischi SATA/HDD con molte ore di utilizzo), affiancato da un chatbot AI basato su **Google Gemini** con esecuzione sicura di strumenti locali.
 
@@ -39,6 +39,7 @@ Su PC con componenti non più recentissimi ogni singolo ciclo di CPU, picco di I
   - `Start App`: elenca le applicazioni all'avvio automatico di Windows.
   - `RAM Detail`: report completo su RAM fisica, paging e moduli installati.
   - `Lock LHM`: verifica l'esposizione sulla LAN della porta `8085` di LibreHardwareMonitor e la blocca via Windows Firewall mantenendo attivo `localhost`.
+  - `Settings`: apre una finestra dedicata direttamente dalla GUI per inserire/aggiornare la `GEMINI_API_KEY` (salvata in `config/.env` con campo mascherato e riconnessione live dell'Agent AI), cambiare il modello Gemini e personalizzare soglie telemetria/FPS Cap (`config/user_settings.json`, con `Reset Default`).
 - **Chatbot AI (Google Gemini)**:
   - Rileva automaticamente l'hardware del PC su cui viene eseguito.
   - Può interrogare tutti i sensori (inclusa la salute S.M.A.R.T. dei dischi), analizzare processi/storage, disabilitare app all'avvio e terminare processi bloccati in modo sicuro (chiedendo sempre conferma esplicita e bloccando processi di sistema/protetti).

@@ -10,4 +10,5 @@ reports/*.xml
 reports/gaming_state.json
 .env
 config/.env
+config/user_settings.json
 tools/LibreHardwareMonitor/
