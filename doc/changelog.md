@@ -29,5 +29,11 @@ Riepilogo cronologico delle funzionalità, ottimizzazioni e hardening sviluppati
 ## 4. Architettura, Sicurezza, Test & Skill
 - Riorganizzato il repository in `config/`, `modules/`, `tests/`, `reports/`, `doc/` e `.agents/` (`rules/`, `skills/`).
 - Eseguito audit SAST/DAST/Pentest/Hardening: eliminato ogni `shell=True`, aggiunti `timeout` espliciti, validazione stretta su `ping`/`disk`/`kill`, mascheramento `%USERPROFILE%`, conferma nativa HITL (`messagebox.askyesno`) sui 5 tool sensibili e pulsante **`Lock LHM`** per bloccare la porta `8085` dalla LAN via Windows Firewall.
-- Creata suite `pytest` con report JUnit XML (`reports/junit.xml`) e soglia di copertura `>= 80%` (27 test, ~86% coverage).
-- Create regole di progetto (`project.md`, `security.md`, `testing.md`) e skill validate al 100/100 (`test-suite`, `usability-test`, `skill-evaluator`).
+- Creata suite `pytest` con report JUnit XML (`reports/junit.xml`) e soglia di copertura `>= 80%` (66 test, ~81% coverage).
+- Create regole di progetto (`project.md`, `security.md`, `testing.md`) e skill validate (`test-suite`, `usability-test`, `skill-evaluator`, `dependency-upgrade`).
+
+## 5. Ottimizzazioni Gaming Mode, Servizi BG & Telemetria Avanzata
+- **Blocco anti-riavvio per Servizi Background**: `pausa_servizi_gaming()` salva in `reports/gaming_state.json` il tipo di avvio originale (`servizi_start_type` letto da `HKLM\SYSTEM\CurrentControlSet\Services\*`), imposta `sc.exe config <servizio> start= disabled` prima di `Stop-Service -Force` per impedire a SCM/DCOM/Task Scheduler di riavviarli, e `riavvia_servizi_gaming()` ripristina esattamente il tipo di avvio originale (`delayed-auto`, `auto`, `demand`) prima di `Start-Service`.
+- **Espansione allowlist a 12 servizi background**: aggiunti `UsoSvc`, `DPS`, `PcaSvc`, `Spooler`, `WpnService`, `TrkWks`, `lfsvc`, `BDESVC` e `WerSvc` agli originali `WSearch`, `SysMain` e `DiagTrack` (escluso intenzionalmente `DoSvc` perché protetto da Windows PPL `WINDOWS LIGHT`).
+- **Colorazione telemetria su soglie temperature e Ping**: la barra CPU ora considera anche la temperatura (°C) oltre al carico (%), i dischi evidenziano `temp_alta`/`temp_critica`, e la barra Rete cambia colore quando il Ping supera `100 ms` (arancione) o raggiunge `>= 150 ms` / `Timeout` (rosso).
+- **UI & Settings**: aggiornate le soglie default (`CPU 70/90 °C`, `GPU 70/90 °C`, `Disk 50/65%`, `Ping 100/150 ms`), allineati tutti i campi a coppie nella finestra Settings con `RAM Crit (%)` in fondo, ed esplicitato l'acronimo `UAC (User Account Control)` in tutti i tooltip e dialoghi di conferma.

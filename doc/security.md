@@ -12,6 +12,7 @@ Questo documento riassume le misure di sicurezza implementate secondo le regole 
 - `misura_ping(host)`: accetta solo hostname/IP validi (`^[A-Za-z0-9.-]{1,253}$`) e blocca flag iniziali (`-`, `/`).
 - `analizza_spazio_disco(unita)`: accetta solo lettere di unità valide (`^[A-Z]:$`) realmente esistenti, bloccando path traversal (`..\..\`).
 - `termina_processo(target)`: rifiuta separatori di percorso e metacaratteri shell (`\ / ; & | ` `$` `\n` `\r`).
+- `pausa_servizi_gaming()` / `riavvia_servizi_gaming()`: validano sia i nomi dei servizi contro l'allowlist fissa `GAMING_PAUSABLE_SERVICES` (12 servizi) sia i tipi di avvio ripristinati contro `_VALID_SC_START_TYPES` (`auto`, `delayed-auto`, `demand`), prevenendo command injection anche in caso di manomissione dello snapshot `gaming_state.json`.
 
 ## 3. Pentest & Difesa contro Prompt Injection
 - **Conferma obbligatoria Human-in-the-Loop (HITL) lato codice**: i 5 tool sensibili esposti a Gemini (`termina_processo`, `disabilita_app_avvio`, `attiva_modalita_prestazioni`, `pulisci_file_temporanei`, `blocca_lhm_da_lan`) sono incapsulati da un callback che apre un popup nativo Tkinter `messagebox.askyesno`. Nessun errore del modello o prompt injection può eseguire azioni distruttive senza clic esplicito dell'utente.
@@ -23,4 +24,4 @@ Questo documento riassume le misure di sicurezza implementate secondo le regole 
 - **Protezione porta LibreHardwareMonitor (`8085`)**:
   - `stato_sicurezza_lhm()` verifica all'avvio se la porta `8085` è esposta sulla LAN (`0.0.0.0` / `::`) senza protezione Firewall.
   - Il pulsante **`Lock LHM`** (o `blocca_lhm_da_lan()`) crea una regola permanente in Windows Defender Firewall (`PC_Agent_AI_Block_LHM_8085`) tramite elevazione UAC singola, bloccando l'accesso dalla LAN e mantenendo operativo `localhost:8085`.
-- **Minimo privilegio**: l'app gira come utente standard e richiede UAC solo su richiesta esplicita per la regola Firewall.
+- **Minimo privilegio**: l'app gira come utente standard e richiede **UAC (User Account Control)** solo su conferma esplicita dell'utente per operazioni amministrative (regola Firewall LHM, pausa/ripristino servizi BG, HAGS, pulizia Standby RAM).

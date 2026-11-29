@@ -2,7 +2,7 @@
 
 ## Panoramica
 **PC Agent AI** è un'applicazione desktop Python/Tkinter portabile per Windows 10/11 che combina:
-1. **Telemetria hardware live** (aggiornamento ogni 2 secondi su thread daemon separati).
+1. **Telemetria hardware live** (aggiornamento `1s` in modalità normale / `2.5s` Eco in Gaming Mode su thread daemon separati).
 2. **Azioni rapide locali** (a 0 token) per analisi processi, dischi, RAM, avvio automatico, piani energetici e sicurezza LHM.
 3. **Chatbot AI (Google Gemini)** con rilevamento dinamico dell'hardware del PC, esecuzione sicura di tool locali e fallback automatico tra modelli.
 
@@ -12,7 +12,7 @@
 PC_Agent_AI/
 ├── .agents/
 │   ├── rules/                  # Regole sempre attive (project.md, security.md, testing.md)
-│   └── skills/                 # Skill on-demand (test-suite, usability-test, skill-evaluator)
+│   └── skills/                 # Skill on-demand (test-suite, usability-test, skill-evaluator, dependency-upgrade)
 ├── config/
 │   ├── __init__.py
 │   ├── .env.example            # Template API key Gemini
@@ -25,13 +25,16 @@ PC_Agent_AI/
 │   └── testing-and-skills.md
 ├── modules/
 │   ├── __init__.py
-│   ├── agent_win11.py          # GUI Tkinter (PCAgentGUI)
+│   ├── agent_win11.py          # GUI Tkinter (PCAgentGUI + SettingsDialog)
 │   ├── ai_agent.py             # Client Google Gemini + HITL + fallback modelli
-│   └── tools.py                # Sensori hardware, dischi, rete, powercfg, processi, firewall
+│   ├── installer.py            # Installer grafico/CLI (.venv, dipendenze, LHM, icona Desktop)
+│   └── tools.py                # Sensori hardware, dischi, rete, powercfg, servizi BG, processi, firewall
 ├── reports/                    # Report JUnit XML e log runtime (ignorati da Git)
 ├── tests/                      # Suite di test unitari, sicurezza e GUI
 │   ├── test_ai_agent.py
 │   ├── test_gui.py
+│   ├── test_installer.py
+│   ├── test_skills_evaluator.py
 │   └── test_tools.py
 ├── avvia_agent.bat             # Launcher portabile senza console (pythonw -m modules.agent_win11)
 ├── install.bat                 # Installer automatico (.venv, dipendenze, config/.env, icona Desktop)
@@ -45,7 +48,7 @@ PC_Agent_AI/
 ### 1. Configurazione (`config/settings.py`)
 - Carica automaticamente `GEMINI_API_KEY` da `.env` o `config/.env` senza dipendenze esterne.
 - Definisce `GEMINI_MODEL` (`gemini-3.8-flash`), la catena `GEMINI_FALLBACK_MODELS` (`gemini-3.7-flash`, `gemini-3.5-flash-lite`, `gemini-3.1-flash-lite`) e `GEMINI_TIMEOUT_MS`.
-- Centralizza le soglie di allerta (`CPU_WARN`, `CPU_CRIT`, `GPU_TEMP_WARN`, `GPU_TEMP_CRIT`, `RAM_CRIT`, `DISK_WARN`, `DISK_CRIT`), `SAFE_TO_CLOSE`, `PROTECTED_PROCESSES` e `NO_WINDOW`.
+- Centralizza le soglie di allerta (`CPU_WARN=70`, `CPU_CRIT=90`, `GPU_TEMP_WARN=70`, `GPU_TEMP_CRIT=90`, `RAM_CRIT=85`, `DISK_WARN=50`, `DISK_CRIT=65`, `DISK_TEMP_WARN/CRIT` differenziate HDD/SSD, `PING_WARN_MS=100`, `PING_CRIT_MS=150`), `GAMING_PAUSABLE_SERVICES` (12 servizi background), `SAFE_TO_CLOSE`, `PROTECTED_PROCESSES` e `NO_WINDOW`.
 
 ### 2. Telemetria & Strumenti (`modules/tools.py`)
 - **CPU & Ventole**: utilizzo via `psutil`; temperatura, consumo `W` e ventole scheda madre (`RPM`) via LibreHardwareMonitor (`http://localhost:8085/data.json`).
@@ -61,6 +64,6 @@ PC_Agent_AI/
 - Applica conferma obbligatoria lato codice (Human-in-the-Loop) su tutti i tool che modificano lo stato del sistema.
 
 ### 4. Interfaccia Grafica (`modules/agent_win11.py`)
-- Finestra `900x760` (minima `820x620`) con `footer_frame` e `input_frame` ancorati in basso (`side=tk.BOTTOM`) così da restare sempre visibili.
-- Griglia dinamica per i dischi con colore indipendente per singola partizione (`#ff5252` critico, `#ffb74d` warning, `#ce93d8` normale).
+- Finestra `850x670` (minima `780x580`) con `footer_frame` e `input_frame` ancorati in basso (`side=tk.BOTTOM`) così da restare sempre visibili.
+- Griglia dinamica per i dischi con colore indipendente per singola partizione (`#ff5252` critico, `#ffb74d` warning, `#ce93d8` normale) e colorazione automatica basata su soglie per temperature CPU/GPU/dischi e latenza Ping.
 - Inizializzazione non bloccante di `GeminiAgent` in background: l'app resta pienamente usabile anche offline.
