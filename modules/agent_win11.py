@@ -850,8 +850,6 @@ class SettingsDialog(tk.Toplevel):
         self.entries: dict[str, tk.Entry] = {}
 
         self.title("Settings — PC Agent AI")
-        self.geometry("540x520")
-        self.minsize(500, 480)
         self.configure(bg="#1e1e1e")
         self.transient(parent)
 
@@ -863,43 +861,48 @@ class SettingsDialog(tk.Toplevel):
                 pass
 
         self._costruisci_ui()
+        self.update_idletasks()
+        req_w = max(500, self.winfo_reqwidth())
+        req_h = self.winfo_reqheight()
+        self.geometry(f"{req_w}x{req_h}")
+        self.minsize(470, req_h)
 
     def _costruisci_ui(self):
         # Barra bottoni inferiore ancorata in basso
-        footer = tk.Frame(self, bg="#252526", padx=14, pady=10)
+        footer = tk.Frame(self, bg="#252526", padx=12, pady=5)
         footer.pack(side=tk.BOTTOM, fill=tk.X)
 
         self.btn_cancel = tk.Button(
             footer, text="Cancel", width=10, bg="#3a3a3d", fg="#ffffff",
             activebackground="#4c4c50", activeforeground="#ffffff",
-            relief=tk.FLAT, pady=5, command=self.destroy
+            relief=tk.FLAT, pady=3, command=self.destroy
         )
         self.btn_cancel.pack(side=tk.RIGHT, padx=(8, 0))
 
         self.btn_save = tk.Button(
-            footer, text="Save", width=12, bg="#007acc", fg="#ffffff",
+            footer, text="Save", width=11, bg="#007acc", fg="#ffffff",
             activebackground="#005a9e", activeforeground="#ffffff",
-            relief=tk.FLAT, pady=5, command=self.salva
+            relief=tk.FLAT, pady=3, command=self.salva
         )
         self.btn_save.pack(side=tk.RIGHT)
 
         self.btn_reset = tk.Button(
             footer, text="Reset Default", width=13, bg="#2d2d30", fg="#e0e0e0",
             activebackground="#3e3e42", activeforeground="#ffffff",
-            relief=tk.FLAT, pady=5, command=self.ripristina_default
+            relief=tk.FLAT, pady=3, command=self.ripristina_default
         )
         self.btn_reset.pack(side=tk.LEFT)
 
-        body = tk.Frame(self, bg="#1e1e1e", padx=16, pady=12)
-        body.pack(fill=tk.BOTH, expand=True)
+        body = tk.Frame(self, bg="#1e1e1e", padx=12)
+        body.pack(fill=tk.BOTH, expand=True, pady=(8, 12))
 
         # --- Sezione Gemini AI ---
         sec_ai = tk.LabelFrame(
             body, text=" Google Gemini AI (config\\.env) ",
             bg="#252526", fg="#4fc3f7", font=("Segoe UI", 9, "bold"),
-            padx=12, pady=10, bd=1, relief=tk.SOLID
+            padx=10, pady=7, bd=1, relief=tk.SOLID
         )
-        sec_ai.pack(fill=tk.X, pady=(0, 12))
+        sec_ai.pack(fill=tk.X, pady=(0, 8))
 
         stato_key = config.stato_gemini_api_key()
         testo_stato = (
@@ -912,12 +915,12 @@ class SettingsDialog(tk.Toplevel):
             sec_ai, text=testo_stato, bg="#252526", fg=colore_stato,
             font=("Consolas", 9, "bold"), anchor="w"
         )
-        self.lbl_key_status.pack(fill=tk.X, pady=(0, 6))
+        self.lbl_key_status.pack(fill=tk.X, pady=(0, 4))
 
         key_row = tk.Frame(sec_ai, bg="#252526")
-        key_row.pack(fill=tk.X, pady=(0, 4))
+        key_row.pack(fill=tk.X, pady=(0, 3))
         tk.Label(
-            key_row, text="GEMINI_API_KEY:", width=16, anchor="w",
+            key_row, text="GEMINI_API_KEY:", width=15, anchor="w",
             bg="#252526", fg="#e0e0e0", font=("Segoe UI", 9)
         ).pack(side=tk.LEFT)
 
@@ -925,17 +928,18 @@ class SettingsDialog(tk.Toplevel):
             key_row, bg="#141414", fg="#ffffff", insertbackground="#ffffff",
             font=("Consolas", 9), relief=tk.FLAT, show="•"
         )
-        self.entry_api_key.pack(side=tk.LEFT, fill=tk.X, expand=True, ipady=4, padx=(0, 6))
+        self.entry_api_key.pack(side=tk.LEFT, fill=tk.X, expand=True, ipady=3, padx=(0, 5))
 
         self.btn_toggle_key = tk.Button(
-            key_row, text="Show", width=6, bg="#3a3a3d", fg="#ffffff",
+            key_row, text="👁", width=3, bg="#3a3a3d", fg="#e0e0e0",
             activebackground="#4c4c50", activeforeground="#ffffff",
-            relief=tk.FLAT, command=self._toggle_api_key
+            font=("Segoe UI Symbol", 10), relief=tk.FLAT, cursor="hand2",
+            command=self._toggle_api_key
         )
         self.btn_toggle_key.pack(side=tk.RIGHT)
 
         hint_row = tk.Frame(sec_ai, bg="#252526")
-        hint_row.pack(fill=tk.X, pady=(0, 8))
+        hint_row.pack(fill=tk.X, pady=(0, 6))
         tk.Label(
             hint_row,
             text="Lascia vuoto per mantenere la chiave attuale. Ottienila su ",
@@ -955,7 +959,7 @@ class SettingsDialog(tk.Toplevel):
         mod_row = tk.Frame(sec_ai, bg="#252526")
         mod_row.pack(fill=tk.X)
         tk.Label(
-            mod_row, text="Modello Gemini:", width=16, anchor="w",
+            mod_row, text="Modello Gemini:", width=15, anchor="w",
             bg="#252526", fg="#e0e0e0", font=("Segoe UI", 9)
         ).pack(side=tk.LEFT)
         ent_mod = tk.Entry(
@@ -963,19 +967,19 @@ class SettingsDialog(tk.Toplevel):
             font=("Consolas", 9), relief=tk.FLAT
         )
         ent_mod.insert(0, str(config.GEMINI_MODEL))
-        ent_mod.pack(side=tk.LEFT, fill=tk.X, expand=True, ipady=4)
+        ent_mod.pack(side=tk.LEFT, fill=tk.X, expand=True, ipady=3)
         self.entries["GEMINI_MODEL"] = ent_mod
 
         # --- Sezione Soglie Telemetria & Gaming ---
         sec_thr = tk.LabelFrame(
             body, text=" Soglie Telemetria & Gaming (config\\user_settings.json) ",
             bg="#252526", fg="#81c784", font=("Segoe UI", 9, "bold"),
-            padx=12, pady=10, bd=1, relief=tk.SOLID
+            padx=10, pady=7, bd=1, relief=tk.SOLID
         )
-        sec_thr.pack(fill=tk.BOTH, expand=True)
+        sec_thr.pack(fill=tk.X)
 
         grid_frame = tk.Frame(sec_thr, bg="#252526")
-        grid_frame.pack(fill=tk.BOTH, expand=True)
+        grid_frame.pack(fill=tk.X)
         grid_frame.columnconfigure(1, weight=1)
         grid_frame.columnconfigure(3, weight=1)
 
@@ -985,26 +989,37 @@ class SettingsDialog(tk.Toplevel):
             tk.Label(
                 grid_frame, text=etichetta, bg="#252526", fg="#dcdcdc",
                 font=("Segoe UI", 9), anchor="w"
-            ).grid(row=r, column=base_c, sticky="w", padx=(0, 6), pady=4)
+            ).grid(row=r, column=base_c, sticky="w", padx=(0, 6), pady=2)
 
             ent = tk.Entry(
-                grid_frame, width=10, bg="#141414", fg="#ffffff",
+                grid_frame, width=8, bg="#141414", fg="#ffffff",
                 insertbackground="#ffffff", font=("Consolas", 9), relief=tk.FLAT
             )
             ent.insert(0, str(getattr(config, chiave)))
-            ent.grid(row=r, column=base_c + 1, sticky="ew", padx=(0, 14 if col_pair == 0 else 0), pady=4, ipady=3)
+            ent.grid(row=r, column=base_c + 1, sticky="ew", padx=(0, 12 if col_pair == 0 else 0), pady=2, ipady=2)
             self.entries[chiave] = ent
 
         self.lbl_errore = tk.Label(
             body, text="", bg="#1e1e1e", fg="#ff5252",
-            font=("Segoe UI", 9), anchor="w"
+            font=("Segoe UI", 8), anchor="w"
         )
-        self.lbl_errore.pack(fill=tk.X, pady=(6, 0))
+
+    def _mostra_messaggio(self, testo: str, colore: str):
+        self.lbl_errore.config(text=testo, fg=colore)
+        if not self.lbl_errore.winfo_ismapped():
+            self.lbl_errore.pack(fill=tk.X, pady=(6, 0))
+            self.update_idletasks()
+            req_h = self.winfo_reqheight()
+            if self.winfo_height() < req_h:
+                self.geometry(f"{max(500, self.winfo_width())}x{req_h}")
 
     def _toggle_api_key(self):
         self._mostra_key = not self._mostra_key
         self.entry_api_key.config(show="" if self._mostra_key else "•")
-        self.btn_toggle_key.config(text="Hide" if self._mostra_key else "Show")
+        self.btn_toggle_key.config(
+            bg="#007acc" if self._mostra_key else "#3a3a3d",
+            fg="#ffffff" if self._mostra_key else "#e0e0e0",
+        )
 
     def _apri_aistudio(self):
         """Apre la pagina ufficiale di Google AI Studio nel browser predefinito."""
@@ -1015,7 +1030,7 @@ class SettingsDialog(tk.Toplevel):
             default_val = config.USER_SETTINGS_SCHEMA[chiave]["default"]
             ent.delete(0, tk.END)
             ent.insert(0, str(default_val))
-        self.lbl_errore.config(text="Valori predefiniti caricati (clicca Save per applicare).", fg="#ffb74d")
+        self._mostra_messaggio("Valori predefiniti caricati (clicca Save per applicare).", "#ffb74d")
 
     def salva(self):
         modello_precedente = config.GEMINI_MODEL
@@ -1023,7 +1038,7 @@ class SettingsDialog(tk.Toplevel):
 
         ok_s, msg_s = config.salva_user_settings(valori)
         if not ok_s:
-            self.lbl_errore.config(text=msg_s, fg="#ff5252")
+            self._mostra_messaggio(msg_s, "#ff5252")
             return
 
         nuova_key = self.entry_api_key.get().strip()
@@ -1031,7 +1046,7 @@ class SettingsDialog(tk.Toplevel):
         if nuova_key:
             ok_k, msg_k = config.salva_gemini_api_key(nuova_key)
             if not ok_k:
-                self.lbl_errore.config(text=msg_k, fg="#ff5252")
+                self._mostra_messaggio(msg_k, "#ff5252")
                 return
             key_aggiornata = True
 

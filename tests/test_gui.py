@@ -423,13 +423,15 @@ def test_gui_settings_dialog_flusso_completo(gui_app, tmp_path):
     dlg.withdraw()
     dlg.update_idletasks()
 
-    # Toggle Show/Hide API Key
+    # Toggle occhio API Key (mostra/nascondi)
     assert dlg.entry_api_key.cget("show") == "•"
+    assert dlg.btn_toggle_key.cget("text") == "👁"
     dlg._toggle_api_key()
     assert dlg.entry_api_key.cget("show") == ""
-    assert dlg.btn_toggle_key.cget("text") == "Hide"
+    assert dlg.btn_toggle_key.cget("bg") == "#007acc"
     dlg._toggle_api_key()
     assert dlg.entry_api_key.cget("show") == "•"
+    assert dlg.btn_toggle_key.cget("bg") == "#3a3a3d"
 
     # Link cliccabile Google AI Studio
     assert dlg.lbl_api_link.cget("cursor") == "hand2"
