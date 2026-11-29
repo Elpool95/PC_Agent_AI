@@ -1474,6 +1474,32 @@ def ripristina_tuning_nvidia_gaming() -> str:
     return " Tuning NVIDIA (Low Latency/Power) ripristinato." if ripristinati else ""
 
 
+def stato_tuning_nvidia_gaming() -> dict:
+    """Legge lo stato reale (zero UAC) di Low Latency Mode e Power Management NVIDIA via NVAPI DRS."""
+    ok_ll, ll_val = _nvapi_drs_setting(_NVAPI_LOW_LATENCY_ID, "get")
+    ok_pm, pm_val = _nvapi_drs_setting(_NVAPI_POWER_MIZER_ID, "get")
+    ll_on = bool(ok_ll and isinstance(ll_val, int) and ll_val in (1, 2))
+    pm_on = bool(ok_pm and isinstance(pm_val, int) and pm_val == 1)
+    return {
+        "disponibile": bool(ok_ll or ok_pm),
+        "low_latency_on": ll_on,
+        "power_max_on": pm_on,
+        "attivo": ll_on and pm_on,
+    }
+
+
+def disattiva_tuning_nvidia_gaming() -> dict:
+    """Ripristina o disattiva Low Latency Mode e Power Management NVIDIA (zero UAC) dal badge GUI."""
+    rest = ripristina_tuning_nvidia_gaming()
+    if rest:
+        return {"eseguito": True, "messaggio": f"{rest.strip()} ○"}
+    ok1, _ = _nvapi_drs_setting(_NVAPI_LOW_LATENCY_ID, "delete")
+    ok2, _ = _nvapi_drs_setting(_NVAPI_POWER_MIZER_ID, "delete")
+    if ok1 or ok2:
+        return {"eseguito": True, "messaggio": "Tuning NVIDIA (Low Latency / Power Management) riportato ai default driver ○."}
+    return {"eseguito": False, "messaggio": "Impossibile modificare il Tuning NVIDIA (NVAPI non disponibile)."}
+
+
 def applica_fps_cap_gaming(monitor_info: dict | None = None) -> dict:
     """Imposta il Max Frame Rate NVIDIA globale a (refresh_hz - FPS_CAP_MARGIN_HZ) in base al monitor principale, salvando lo stato precedente."""
     mon = monitor_info if monitor_info is not None else info_monitor_principale()
@@ -2076,6 +2102,11 @@ GAMING_BADGE_TOOLTIPS: dict[str, str] = {
         "di LibreHardwareMonitor, mantenendolo attivo solo in locale (localhost).\n"
         "Clicca per attivare o disattivare la regola Firewall (richiede UAC — User Account Control)."
     ),
+    "nv_tuning": (
+        "Tuning NVIDIA (NVAPI, zero UAC): imposta Low Latency Mode = ON e "
+        "Gestione alimentazione = Preferisci prestazioni massime.\n"
+        "Clicca per attivare o ripristinare i default driver (zero UAC)."
+    ),
 }
 
 
@@ -2083,6 +2114,7 @@ def stato_ottimizzazioni_gaming() -> dict:
     """Restituisce lo stato reale, i badge strutturati (2x4) e il riepilogo testuale per la barra Gaming."""
     ok_frl, frl_val = _nvapi_drs_frl_fps("get")
     fps_cap = frl_val if (ok_frl and isinstance(frl_val, int) and frl_val > 0) else None
+    nv_tune = stato_tuning_nvidia_gaming()
 
     stati_svc = _stato_servizi_dettaglio(GAMING_PAUSABLE_SERVICES)
     tot_svc = len(GAMING_PAUSABLE_SERVICES)
@@ -2129,6 +2161,14 @@ def stato_ottimizzazioni_gaming() -> dict:
     physx_txt = "PhysX: GPU ●" if physx_auto is False else ("PhysX: Auto ○" if physx_auto is True else "PhysX: N/D")
     vbs_txt = "VBS/CoreIso: OFF ●" if vbs_on is False else ("VBS/CoreIso: ON ○" if vbs_on is True else "VBS/CoreIso: N/D")
     lhm_txt = "LHM Lock: ON ●" if lhm_locked else "LHM Lock: OFF ○"
+    if nv_tune.get("attivo"):
+        nv_tune_txt = "NV Tuning: LL+MaxP ●"
+    elif nv_tune.get("low_latency_on"):
+        nv_tune_txt = "NV Tuning: LL ON ◐"
+    elif nv_tune.get("power_max_on"):
+        nv_tune_txt = "NV Tuning: MaxP ◐"
+    else:
+        nv_tune_txt = "NV Tuning: OFF ○"
 
     if timer_ms is not None:
         timer_txt = f"Timer: {timer_ms:.2f}ms {'●' if timer_opt else '○'}"
@@ -2165,6 +2205,7 @@ def stato_ottimizzazioni_gaming() -> dict:
         _badge("physx", physx_txt, physx_auto is False),
         _badge("vbs", vbs_txt, vbs_on is False),
         _badge("lhm", lhm_txt, lhm_locked),
+        _badge("nv_tuning", nv_tune_txt, bool(nv_tune.get("attivo"))),
     ]
 
     attivi_count = sum([
@@ -2175,6 +2216,7 @@ def stato_ottimizzazioni_gaming() -> dict:
         dldsr_on,
         physx_auto is False,
         vbs_on is False,
+        bool(nv_tune.get("attivo")),
     ])
     colore = "#81c784" if attivi_count >= 4 else ("#ffb74d" if attivi_count >= 1 else "#9e9e9e")
 
@@ -2193,10 +2235,11 @@ def stato_ottimizzazioni_gaming() -> dict:
         "hvci_attivo": vbs_info.get("hvci_attivo"),
         "vbs_hvci_attivo": vbs_on,
         "lhm_locked": lhm_locked,
+        "nv_tuning_attivo": bool(nv_tune.get("attivo")),
         "dldsr_attivo": dldsr_on,
         "risoluzioni_dldsr": dldsr_res,
         "badges": badges,
-        "testo_barra": f"Gaming: {fps_txt} | {timer_txt} | {standby_txt} | {svc_txt} | {hags_txt} | {dldsr_txt} | {physx_txt} | {vbs_txt} | {lhm_txt}",
+        "testo_barra": f"Gaming: {fps_txt} | {timer_txt} | {standby_txt} | {svc_txt} | {hags_txt} | {dldsr_txt} | {physx_txt} | {vbs_txt} | {lhm_txt} | {nv_tune_txt}",
         "colore": colore,
     }
 

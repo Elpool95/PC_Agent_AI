@@ -511,6 +511,15 @@ class PCAgentGUI:
                 res = tools.applica_fps_cap_gaming()
                 msg = res.get("messaggio") or "Impossibile attivare il Limite FPS NVIDIA (NVAPI non disponibile)."
 
+        elif bid == "nv_tuning":
+            st_nv = tools.stato_tuning_nvidia_gaming()
+            if st_nv.get("attivo"):
+                res = tools.disattiva_tuning_nvidia_gaming()
+                msg = res.get("messaggio", "")
+            else:
+                res = tools.applica_tuning_nvidia_gaming()
+                msg = res.get("messaggio") or "Impossibile attivare il Tuning NVIDIA (NVAPI non disponibile)."
+
         elif bid == "timer":
             if tools._TIMER_RES_ACTIVE:
                 res = tools.imposta_timer_resolution_gaming(False)

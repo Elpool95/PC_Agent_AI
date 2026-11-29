@@ -775,6 +775,7 @@ def test_stato_ottimizzazioni_gaming():
     all_stopped = {s: "stopped" for s in tools.GAMING_PAUSABLE_SERVICES}
     tot_svc = len(tools.GAMING_PAUSABLE_SERVICES)
     with patch("modules.tools._nvapi_drs_frl_fps", return_value=(True, 72)), \
+         patch("modules.tools.stato_tuning_nvidia_gaming", return_value={"disponibile": True, "low_latency_on": True, "power_max_on": True, "attivo": True}), \
          patch("modules.tools._stato_servizi_dettaglio", return_value=all_stopped), \
          patch("modules.tools._leggi_hags_attivo", return_value=True), \
          patch("modules.tools._leggi_physx_auto", return_value=False), \
@@ -793,7 +794,8 @@ def test_stato_ottimizzazioni_gaming():
     assert "PhysX: GPU ●" in st_on["testo_barra"]
     assert "VBS/CoreIso: OFF ●" in st_on["testo_barra"]
     assert "LHM Lock: ON ●" in st_on["testo_barra"]
-    assert len(st_on["badges"]) == 9
+    assert "NV Tuning: LL+MaxP ●" in st_on["testo_barra"]
+    assert len(st_on["badges"]) == 10
     assert st_on["colore"] == "#81c784"
     for b in st_on["badges"]:
         assert b["attivo"] is True
@@ -804,6 +806,7 @@ def test_stato_ottimizzazioni_gaming():
     # Tutto spento / non ottimizzato (grigio)
     all_running = {s: "running" for s in tools.GAMING_PAUSABLE_SERVICES}
     with patch("modules.tools._nvapi_drs_frl_fps", return_value=(True, None)), \
+         patch("modules.tools.stato_tuning_nvidia_gaming", return_value={"disponibile": True, "low_latency_on": False, "power_max_on": False, "attivo": False}), \
          patch("modules.tools._stato_servizi_dettaglio", return_value=all_running), \
          patch("modules.tools._leggi_hags_attivo", return_value=False), \
          patch("modules.tools._leggi_physx_auto", return_value=True), \
@@ -822,7 +825,8 @@ def test_stato_ottimizzazioni_gaming():
     assert "PhysX: Auto ○" in st_off["testo_barra"]
     assert "VBS/CoreIso: ON ○" in st_off["testo_barra"]
     assert "LHM Lock: OFF ○" in st_off["testo_barra"]
-    assert len(st_off["badges"]) == 9
+    assert "NV Tuning: OFF ○" in st_off["testo_barra"]
+    assert len(st_off["badges"]) == 10
     assert st_off["colore"] == "#9e9e9e"
     for b in st_off["badges"]:
         assert b["attivo"] is False
@@ -1039,6 +1043,12 @@ def test_tuning_nvidia_low_latency_e_power_management(tmp_path):
         assert (tools._NVAPI_LOW_LATENCY_ID, "delete", None) in calls
         assert (tools._NVAPI_POWER_MIZER_ID, "set", 5) in calls
         assert not os.path.exists(state_file)
+
+        # Stato e disattivazione manuale dal badge (senza snapshot)
+        st_nv = tools.stato_tuning_nvidia_gaming()
+        assert st_nv["disponibile"] is True
+        dis = tools.disattiva_tuning_nvidia_gaming()
+        assert dis["eseguito"] is True
 
 
 def test_esegui_batch_uac_gaming_unificato(tmp_path):
