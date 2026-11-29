@@ -106,6 +106,18 @@ def test_gui_carica_info_hw_and_chiama_gemini(gui_app):
     assert "ChA-0" in app.lbl_ram_banchi.cget("text")
     assert "porta 8085" in app.chat_area.get("1.0", tk.END)
 
+    # Verifica che all'avvio la Gaming Mode NON venga mai attivata in automatico
+    app.btn_gaming.config(text="Gaming Mode", bg="#2d2d30")
+    with patch("modules.tools.info_versioni_sistema", return_value={"windows": "Win11", "driver_gpu": "621.40"}), \
+         patch("modules.tools.piano_energetico_attivo", return_value={"modalita": "gaming"}), \
+         patch("modules.tools.info_banchi_ram", return_value={"banchi": [], "frequenza_mhz": 0, "tipo": "RAM", "modalita_canale": "", "totale_gb": 0}), \
+         patch("modules.agent_win11.GeminiAgent", return_value=mock_agent), \
+         patch("modules.tools.stato_sicurezza_lhm", return_value={"attivo": False, "sicuro": False}):
+        app._carica_info_hw()
+        root.update()
+    assert app.btn_gaming.cget("text") == "Gaming Mode"
+    assert "●" not in app.btn_gaming.cget("text")
+
     app._chiama_gemini("domanda")
     root.update()
     assert "OK AI" in app.chat_area.get("1.0", tk.END)
@@ -221,7 +233,7 @@ def test_gui_local_actions_and_chat_flow(gui_app):
          patch("modules.tools.diagnostica_pre_partita", return_value={
              "ok": True, "avvisi": [], "testo": "Check-up OK", "consiglia_dldsr": None,
              "dldsr_attivo": True, "risoluzioni_dldsr": ["3413x1440"],
-             "vbs_hvci_attivo": True, "hdd_rilevati": ["D"], "launcher_opzionali_attivi": [],
+             "vbs_hvci_attivo": False, "hdd_rilevati": ["D"], "launcher_opzionali_attivi": [],
          }), \
          patch("modules.tools.servizi_gaming_attivi", return_value=["WSearch"]), \
          patch("modules.tools._leggi_hags_attivo", return_value=False), \
@@ -238,7 +250,7 @@ def test_gui_local_actions_and_chat_flow(gui_app):
         assert "HAGS abilitato OK" in txt
         assert "DLDSR: ATTIVO ●" in txt
         assert "PhysX NVIDIA: GPU dedicata ●" in txt
-        assert "Isolamento core): ON ●" in txt
+        assert "Isolamento core): OFF ●" in txt
         assert "FPS Cap 72 ●" in app.lbl_gaming_status.cget("text")
 
     # Feedback esplicito su scelta 'No' per Servizi, HAGS, DLDSR, PhysX e VBS/Core Isolation
@@ -249,7 +261,7 @@ def test_gui_local_actions_and_chat_flow(gui_app):
              "ok": False, "avvisi": ["DLDSR", "VBS"], "testo": "Check-up WARN",
              "consiglia_dldsr": {"nativa": "2560x1080", "res_178": "3413x1440", "res_225": "3840x1620"},
              "dldsr_attivo": False, "risoluzioni_dldsr": [],
-             "vbs_hvci_attivo": False, "hdd_rilevati": [], "launcher_opzionali_attivi": [],
+             "vbs_hvci_attivo": True, "hdd_rilevati": [], "launcher_opzionali_attivi": [],
          }), \
          patch("modules.tools.servizi_gaming_attivi", return_value=["WSearch"]), \
          patch("modules.tools._leggi_hags_attivo", return_value=False), \
@@ -262,7 +274,7 @@ def test_gui_local_actions_and_chat_flow(gui_app):
         assert "HAGS lasciato disattivo" in txt_no
         assert "DLDSR lasciato disattivo" in txt_no
         assert "PhysX NVIDIA lasciato su 'Selezione automatica'" in txt_no
-        assert "Isolamento core) lasciato disattivo" in txt_no
+        assert "Isolamento core) lasciato attivo" in txt_no
 
     with patch("modules.tools.stato_ottimizzazioni_gaming", return_value={"testo_barra": "Gaming: FPS Cap OFF ○", "colore": "#9e9e9e"}), \
          patch("modules.tools.ripristina_modalita_bilanciata", return_value="Bil OK"), \
@@ -350,8 +362,117 @@ def test_gui_gaming_badges_grid_layout(gui_app):
     assert len(app.gaming_badges) == 8
     assert app.gaming_badges["timer"].cget("text") == "Timer: 0.50ms ●"
     assert app.gaming_badges["standby"].cget("fg") == "#81c784"
+    assert app.gaming_badges["fps"].cget("cursor") == "hand2"
     # Verifica che la griglia 2x4 rientri comodamente nella larghezza minima finestra (820px)
     assert app.gaming_grid_frame.winfo_reqwidth() <= 820
+
+    # Verifica hover tooltip e cambio colore
+    app._on_gaming_badge_enter("fps", app.gaming_badges["fps"])
+    assert app._badge_tooltip_win is not None
+    assert app.gaming_badges["fps"].cget("bg") == "#243d28"
+    app._on_gaming_badge_leave("fps", app.gaming_badges["fps"])
+    assert app._badge_tooltip_win is None
+    assert app.gaming_badges["fps"].cget("bg") == "#1a2b1d"
+
+
+def test_gui_gaming_badges_click_toggles(gui_app):
+    app, root, _ = gui_app
+
+    fake_status = {
+        "testo_barra": "Gaming: OK",
+        "colore": "#81c784",
+        "badges": [
+            {"id": "fps", "testo": "FPS Cap OFF ○", "attivo": False, "fg": "#9e9e9e", "bg": "#202020", "tooltip": "FPS info"},
+        ],
+        "servizi_in_pausa": [],
+        "servizi_attivi": ["WSearch"],
+    }
+
+    # FPS Cap ON -> OFF e OFF -> ON
+    with patch("modules.tools._nvapi_drs_frl_fps", return_value=(True, 72)), \
+         patch("modules.tools.disattiva_fps_cap_gaming", return_value={"eseguito": True, "messaggio": "FPS Cap disattivato ○."}) as mock_off, \
+         patch("modules.tools.stato_ottimizzazioni_gaming", return_value=fake_status):
+        app._toggle_gaming_badge("fps")
+        root.update()
+        mock_off.assert_called_once()
+        assert "FPS Cap disattivato" in app.chat_area.get("1.0", tk.END)
+
+    with patch("modules.tools._nvapi_drs_frl_fps", return_value=(True, None)), \
+         patch("modules.tools.applica_fps_cap_gaming", return_value={"applicato": True, "messaggio": "Limite FPS 72 OK"}) as mock_on, \
+         patch("modules.tools.stato_ottimizzazioni_gaming", return_value=fake_status):
+        app._toggle_gaming_badge("fps")
+        root.update()
+        mock_on.assert_called_once()
+
+    # Timer toggle OFF -> ON e ON -> OFF
+    with patch("modules.tools._TIMER_RES_ACTIVE", False), \
+         patch("modules.tools.imposta_timer_resolution_gaming", return_value={"attivo": True, "messaggio": "Timer 0.50ms ON"}) as mock_t, \
+         patch("modules.tools.stato_ottimizzazioni_gaming", return_value=fake_status):
+        app._toggle_gaming_badge("timer")
+        root.update()
+        mock_t.assert_called_once_with(True)
+
+    with patch("modules.tools._TIMER_RES_ACTIVE", True), \
+         patch("modules.tools.imposta_timer_resolution_gaming", return_value={"attivo": False, "messaggio": "Timer OFF"}) as mock_t2, \
+         patch("modules.tools.stato_ottimizzazioni_gaming", return_value=fake_status):
+        app._toggle_gaming_badge("timer")
+        root.update()
+        mock_t2.assert_called_once_with(False)
+
+    # Standby click (Admin e non-Admin)
+    with patch("modules.tools.e_amministratore", return_value=True), \
+         patch("modules.tools.pulisci_standby_list_ram", return_value={"eseguito": True, "messaggio": "Standby svuotata"}) as mock_sb, \
+         patch("modules.tools.stato_ottimizzazioni_gaming", return_value=fake_status):
+        app._toggle_gaming_badge("standby")
+        root.update()
+        mock_sb.assert_called_once_with(consenti_uac=False)
+
+    # Servizi BG pausa e riavvio
+    with patch("modules.tools.stato_ottimizzazioni_gaming", return_value=fake_status), \
+         patch.object(app, "_chiedi_conferma_utente", return_value=True), \
+         patch("modules.tools.pausa_servizi_gaming", return_value="Servizi in pausa") as mock_pausa:
+        app._toggle_gaming_badge("svc")
+        root.update()
+        mock_pausa.assert_called_once_with(["WSearch"])
+
+    fake_status_paused = dict(fake_status, servizi_attivi=[], servizi_in_pausa=["WSearch"])
+    with patch("modules.tools.stato_ottimizzazioni_gaming", return_value=fake_status_paused), \
+         patch.object(app, "_chiedi_conferma_utente", return_value=True), \
+         patch("modules.tools.riavvia_servizi_gaming", return_value="Servizi riavviati") as mock_riav:
+        app._toggle_gaming_badge("svc")
+        root.update()
+        mock_riav.assert_called_once_with(["WSearch"])
+
+    # HAGS ON -> OFF e OFF -> ON
+    with patch("modules.tools._leggi_hags_attivo", return_value=True), \
+         patch.object(app, "_chiedi_conferma_utente", return_value=True), \
+         patch("modules.tools.disabilita_hags", return_value="HAGS disabilitato") as mock_h_off, \
+         patch("modules.tools.stato_ottimizzazioni_gaming", return_value=fake_status):
+        app._toggle_gaming_badge("hags")
+        root.update()
+        mock_h_off.assert_called_once()
+
+    with patch("modules.tools._leggi_hags_attivo", return_value=False), \
+         patch.object(app, "_chiedi_conferma_utente", return_value=True), \
+         patch("modules.tools.abilita_hags", return_value="HAGS abilitato") as mock_h_on, \
+         patch("modules.tools.stato_ottimizzazioni_gaming", return_value=fake_status):
+        app._toggle_gaming_badge("hags")
+        root.update()
+        mock_h_on.assert_called_once()
+
+    # DLDSR, PhysX, VBS aprono i rispettivi pannelli di controllo
+    with patch("modules.tools.apri_pannello_nvidia", return_value=True) as mock_nv, \
+         patch("modules.tools.stato_ottimizzazioni_gaming", return_value=fake_status):
+        app._toggle_gaming_badge("dldsr")
+        app._toggle_gaming_badge("physx")
+        root.update()
+        assert mock_nv.call_count == 2
+
+    with patch("modules.tools.apri_isolamento_core_windows", return_value=True) as mock_vbs, \
+         patch("modules.tools.stato_ottimizzazioni_gaming", return_value=fake_status):
+        app._toggle_gaming_badge("vbs")
+        root.update()
+        mock_vbs.assert_called_once()
 
 
 def test_gui_minimized_pauses_and_resumes_telemetry(gui_app):

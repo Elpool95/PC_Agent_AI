@@ -1454,6 +1454,18 @@ def ripristina_fps_cap_gaming() -> str:
     return esito
 
 
+def disattiva_fps_cap_gaming() -> dict:
+    """Disattiva il Max Frame Rate NVIDIA globale (zero UAC) e pulisce lo stato salvato."""
+    ok, _ = _nvapi_drs_frl_fps("delete")
+    stato = _carica_gaming_state()
+    if "prev_nvidia_frl_fps" in stato:
+        stato.pop("prev_nvidia_frl_fps", None)
+        _salva_gaming_state(stato)
+    if ok:
+        return {"eseguito": True, "messaggio": "Limite FPS NVIDIA (Max Frame Rate) disattivato ○."}
+    return {"eseguito": False, "messaggio": "Impossibile disattivare il Limite FPS NVIDIA (NVAPI non disponibile)."}
+
+
 def apri_pannello_nvidia() -> bool:
     """Apre il Pannello di Controllo NVIDIA in modo sicuro (senza shell)."""
     try:
@@ -1899,6 +1911,43 @@ def _stato_servizi_dettaglio(nomi: tuple[str, ...] | list[str]) -> dict[str, str
     return esiti
 
 
+GAMING_BADGE_TOOLTIPS: dict[str, str] = {
+    "fps": (
+        "FPS Cap (Max Frame Rate NVIDIA): limita gli FPS appena sotto il refresh del monitor "
+        "per ridurre tearing, input lag e picchi di carico.\nClicca per attivare o disattivare."
+    ),
+    "timer": (
+        "Timer Resolution Windows (stile ISLC): porta il timer di sistema a 0.50ms per "
+        "migliorare il frame-pacing e ridurre il micro-stutter.\nClicca per attivare o disattivare."
+    ),
+    "standby": (
+        "Standby List RAM: cache di memoria Windows che, se troppo alta con poca RAM libera, "
+        "può causare micro-stutter nei giochi.\nClicca per svuotare la Standby List (stile ISLC)."
+    ),
+    "svc": (
+        "Servizi background Windows (WSearch, SysMain, DiagTrack): metterli in pausa durante il gioco "
+        "riduce picchi improvvisi di disco e CPU.\nClicca per mettere in pausa o riavviare (richiede UAC)."
+    ),
+    "hags": (
+        "HAGS (Hardware-Accelerated GPU Scheduling): delega alla GPU la gestione della memoria video "
+        "per ridurre la latenza (richiesto per DLSS Frame Gen).\nClicca per attivare o disattivare (UAC + riavvio)."
+    ),
+    "dldsr": (
+        "DLDSR NVIDIA (Deep Learning DSR): renderizza i giochi a risoluzione maggiore e li scala con AI "
+        "per più nitidezza e meno collo di bottiglia CPU.\nClicca per aprire il Pannello NVIDIA (Fattori DSR)."
+    ),
+    "physx": (
+        "PhysX NVIDIA: assegna il calcolo della fisica alla GPU dedicata invece di 'Selezione automatica' "
+        "(che può scaricare carico sulla CPU).\nClicca per aprire il Pannello NVIDIA (Surround, PhysX)."
+    ),
+    "vbs": (
+        "VBS / Isolamento core (Integrità della memoria): disattivarlo riduce l'overhead di virtualizzazione "
+        "e migliora le prestazioni/FPS nei giochi (verde = OFF). Nota: alcuni anti-cheat (es. Riot Vanguard) "
+        "possono richiederlo attivo.\nClicca per aprire Sicurezza di Windows > Isolamento core."
+    ),
+}
+
+
 def stato_ottimizzazioni_gaming() -> dict:
     """Restituisce lo stato reale, i badge strutturati (2x4) e il riepilogo testuale per la barra Gaming."""
     ok_frl, frl_val = _nvapi_drs_frl_fps("get")
@@ -1930,13 +1979,13 @@ def stato_ottimizzazioni_gaming() -> dict:
     fps_txt = f"FPS Cap {fps_cap} ●" if fps_cap else "FPS Cap OFF ○"
     if len(in_pausa) == tot_svc and tot_svc > 0:
         svc_txt = f"Servizi BG: Pausa ({len(in_pausa)}/{tot_svc}) ●"
-        svc_st = "on"
+        svc_on = True
     elif in_pausa:
         svc_txt = f"Servizi BG: Pausa ({len(in_pausa)}/{tot_svc}) ◐"
-        svc_st = "warn"
+        svc_on = False
     else:
         svc_txt = f"Servizi BG: Attivi ({len(attivi)}/{tot_svc}) ○"
-        svc_st = "off"
+        svc_on = False
 
     hags_txt = "HAGS: ON ●" if hags is True else ("HAGS: OFF ○" if hags is False else "HAGS: N/D")
     if dldsr_on:
@@ -1945,7 +1994,7 @@ def stato_ottimizzazioni_gaming() -> dict:
     else:
         dldsr_txt = "DLDSR: OFF ○"
     physx_txt = "PhysX: GPU ●" if physx_auto is False else ("PhysX: Auto ○" if physx_auto is True else "PhysX: N/D")
-    vbs_txt = "VBS/CoreIso: ON ●" if vbs_on is True else ("VBS/CoreIso: OFF ○" if vbs_on is False else "VBS/CoreIso: N/D")
+    vbs_txt = "VBS/CoreIso: OFF ●" if vbs_on is False else ("VBS/CoreIso: ON ○" if vbs_on is True else "VBS/CoreIso: N/D")
 
     if timer_ms is not None:
         timer_txt = f"Timer: {timer_ms:.2f}ms {'●' if timer_opt else '○'}"
@@ -1954,27 +2003,33 @@ def stato_ottimizzazioni_gaming() -> dict:
 
     if standby_mb is not None:
         standby_txt = f"Standby: {standby_mb} MB {'!' if standby_alta else '●'}"
-        standby_st = "warn" if standby_alta else "on"
+        standby_on = not standby_alta
     else:
         standby_txt = "Standby: N/D"
-        standby_st = "off"
+        standby_on = False
 
-    def _badge(bid: str, testo: str, stato: str) -> dict:
-        if stato == "on":
-            return {"id": bid, "testo": testo, "fg": "#81c784", "bg": "#1a2b1d"}
-        if stato == "warn":
-            return {"id": bid, "testo": testo, "fg": "#ffb74d", "bg": "#2b2417"}
-        return {"id": bid, "testo": testo, "fg": "#9e9e9e", "bg": "#202020"}
+    def _badge(bid: str, testo: str, attivo: bool) -> dict:
+        if attivo:
+            return {
+                "id": bid, "testo": testo, "attivo": True,
+                "fg": "#81c784", "bg": "#1a2b1d",
+                "tooltip": GAMING_BADGE_TOOLTIPS.get(bid, ""),
+            }
+        return {
+            "id": bid, "testo": testo, "attivo": False,
+            "fg": "#9e9e9e", "bg": "#202020",
+            "tooltip": GAMING_BADGE_TOOLTIPS.get(bid, ""),
+        }
 
     badges = [
-        _badge("fps", fps_txt, "on" if fps_cap else "off"),
-        _badge("timer", timer_txt, "on" if timer_opt else "off"),
-        _badge("standby", standby_txt, standby_st),
-        _badge("svc", svc_txt, svc_st),
-        _badge("hags", hags_txt, "on" if hags is True else "off"),
-        _badge("dldsr", dldsr_txt, "on" if dldsr_on else "off"),
-        _badge("physx", physx_txt, "on" if physx_auto is False else "off"),
-        _badge("vbs", vbs_txt, "on" if vbs_on is True else ("warn" if vbs_on is False else "off")),
+        _badge("fps", fps_txt, bool(fps_cap)),
+        _badge("timer", timer_txt, timer_opt),
+        _badge("standby", standby_txt, standby_on),
+        _badge("svc", svc_txt, svc_on),
+        _badge("hags", hags_txt, hags is True),
+        _badge("dldsr", dldsr_txt, dldsr_on),
+        _badge("physx", physx_txt, physx_auto is False),
+        _badge("vbs", vbs_txt, vbs_on is False),
     ]
 
     attivi_count = sum([
@@ -1984,7 +2039,7 @@ def stato_ottimizzazioni_gaming() -> dict:
         hags is True,
         dldsr_on,
         physx_auto is False,
-        vbs_on is True,
+        vbs_on is False,
     ])
     colore = "#81c784" if attivi_count >= 4 else ("#ffb74d" if attivi_count >= 1 else "#9e9e9e")
 
@@ -2036,9 +2091,13 @@ def pausa_servizi_gaming(servizi: list[str] | None = None) -> str:
         return f"Errore durante la pausa dei servizi: {e}"
 
 
-def riavvia_servizi_gaming() -> str:
-    """Riavvia i servizi messi in pausa durante la Gaming Mode (anche dopo riavvio dell'app)."""
-    da_riavviare = _servizi_salvati_da_riavviare()
+def riavvia_servizi_gaming(servizi: list[str] | None = None) -> str:
+    """Riavvia i servizi messi in pausa durante la Gaming Mode (o quelli specificati dall'allowlist fissa)."""
+    da_riavviare = (
+        _servizi_salvati_da_riavviare()
+        if servizi is None
+        else [s for s in servizi if s in GAMING_PAUSABLE_SERVICES]
+    )
     if not da_riavviare:
         return ""
 
@@ -2050,9 +2109,15 @@ def riavvia_servizi_gaming() -> str:
     try:
         ret = ctypes.windll.shell32.ShellExecuteW(None, "runas", "powershell.exe", parametri, None, 0)
         if ret > 32:
-            _SERVIZI_IN_PAUSA.clear()
+            for s in da_riavviare:
+                if s in _SERVIZI_IN_PAUSA:
+                    _SERVIZI_IN_PAUSA.remove(s)
             stato = _carica_gaming_state()
-            stato.pop("servizi_in_pausa", None)
+            residui = [s for s in _servizi_salvati_da_riavviare() if s not in da_riavviare]
+            if residui:
+                stato["servizi_in_pausa"] = residui
+            else:
+                stato.pop("servizi_in_pausa", None)
             _salva_gaming_state(stato)
             return f"Servizi Windows riavviati (UAC confermato): {', '.join(da_riavviare)} ○."
         return "Riavvio servizi annullato nella finestra UAC (servizi ancora in pausa)."
@@ -2092,6 +2157,26 @@ def abilita_hags() -> str:
         return "Abilitazione HAGS annullata dall'utente nella finestra UAC."
     except Exception as e:
         return f"Errore durante l'abilitazione di HAGS: {e}"
+
+
+def disabilita_hags() -> str:
+    """Disabilita HAGS (HwSchMode=1 in HKLM) tramite reg.exe con conferma UAC. Richiede riavvio di Windows."""
+    if _leggi_hags_attivo() is False:
+        return "HAGS (Hardware-Accelerated GPU Scheduling) è già disattivo."
+    parametri = (
+        r'add "HKLM\SYSTEM\CurrentControlSet\Control\GraphicsDrivers" '
+        r'/v HwSchMode /t REG_DWORD /d 1 /f'
+    )
+    try:
+        ret = ctypes.windll.shell32.ShellExecuteW(None, "runas", "reg.exe", parametri, None, 0)
+        if ret > 32:
+            return (
+                "HAGS disabilitato nel registro di Windows (UAC confermato). "
+                "Riavvia il PC per rendere effettiva la modifica."
+            )
+        return "Disabilitazione HAGS annullata dall'utente nella finestra UAC."
+    except Exception as e:
+        return f"Errore durante la disabilitazione di HAGS: {e}"
 
 
 def _leggi_physx_auto() -> bool | None:
@@ -2192,11 +2277,11 @@ def diagnostica_pre_partita(ram_info: dict | None = None, dischi_info: dict | No
 
     vbs_info = _leggi_stato_vbs_hvci()
     vbs_hvci_attivo = vbs_info.get("attivo")
-    if vbs_hvci_attivo is False:
+    if vbs_hvci_attivo is True:
         avvisi.append(
-            "VBS / Integrità della memoria (Isolamento core) non attivo: è necessario per gli anti-cheat "
-            "moderni (es. Riot Vanguard) e protegge da accessi non autorizzati. Attivalo in "
-            "Sicurezza di Windows > Sicurezza dispositivi > Isolamento core."
+            "VBS / Integrità della memoria (Isolamento core) attivo: può ridurre le prestazioni CPU/FPS nei giochi. "
+            "Puoi disattivarlo in Sicurezza di Windows > Sicurezza dispositivi > Isolamento core "
+            "(nota: alcuni anti-cheat come Riot Vanguard possono richiederlo attivo)."
         )
 
     # 2. Rete (Wi-Fi / Offline / Ping alto)

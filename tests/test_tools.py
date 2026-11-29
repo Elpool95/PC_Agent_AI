@@ -529,7 +529,7 @@ def test_diagnostica_pre_partita_ok_e_avvisi():
     with patch("modules.tools._leggi_hags_attivo", return_value=True), \
          patch("modules.tools._leggi_vrr_attivo", return_value=True), \
          patch("modules.tools._leggi_physx_auto", return_value=False), \
-         patch("modules.tools._leggi_stato_vbs_hvci", return_value={"vbs_attivo": True, "hvci_attivo": True, "attivo": True}), \
+         patch("modules.tools._leggi_stato_vbs_hvci", return_value={"vbs_attivo": False, "hvci_attivo": False, "attivo": False}), \
          patch("modules.tools._launcher_opzionali_attivi", return_value=[]), \
          patch("modules.tools.leggi_memoria_standby", return_value={"standby_mb": 400, "free_mb": 4000}), \
          patch("modules.tools.info_rete_attiva", return_value={"nome": "Ethernet", "ip": "192.168.1.2", "link_mbps": 1000}), \
@@ -541,16 +541,16 @@ def test_diagnostica_pre_partita_ok_e_avvisi():
         res_ok = tools.diagnostica_pre_partita(ram_ok, dischi_ssd)
     assert res_ok["ok"] is True
     assert res_ok["consiglia_dldsr"] is None
-    assert res_ok["vbs_hvci_attivo"] is True
+    assert res_ok["vbs_hvci_attivo"] is False
     assert res_ok["hdd_rilevati"] == []
     assert "tutto OK" in res_ok["testo"]
 
-    # Caso con colli di bottiglia reali (HAGS off, VRR off, PhysX Auto, VBS/HVCI off, HDD + WSearch, launcher secondari, Wi-Fi, ping alto, C: pieno, GPU/CPU calde, RAM Single Channel base)
+    # Caso con colli di bottiglia reali (HAGS off, VRR off, PhysX Auto, VBS/HVCI attivo, HDD + WSearch, launcher secondari, Wi-Fi, ping alto, C: pieno, GPU/CPU calde, RAM Single Channel base)
     ram_slow = {"banchi": [{"gb": 8}], "modalita_canale": "Single Channel", "tipo": "DDR4", "frequenza_mhz": 2133}
     with patch("modules.tools._leggi_hags_attivo", return_value=False), \
          patch("modules.tools._leggi_vrr_attivo", return_value=False), \
          patch("modules.tools._leggi_physx_auto", return_value=True), \
-         patch("modules.tools._leggi_stato_vbs_hvci", return_value={"vbs_attivo": False, "hvci_attivo": False, "attivo": False}), \
+         patch("modules.tools._leggi_stato_vbs_hvci", return_value={"vbs_attivo": True, "hvci_attivo": True, "attivo": True}), \
          patch("modules.tools._stato_servizi_dettaglio", return_value={"WSearch": "running"}), \
          patch("modules.tools._launcher_opzionali_attivi", return_value=["EpicGamesLauncher.exe"]), \
          patch("modules.tools.leggi_memoria_standby", return_value={"standby_mb": 2048, "free_mb": 256}), \
@@ -565,7 +565,7 @@ def test_diagnostica_pre_partita_ok_e_avvisi():
     assert len(res_warn["avvisi"]) == 14
     assert res_warn["standby_alta"] is True
     assert "Standby List RAM" in res_warn["testo"]
-    assert res_warn["vbs_hvci_attivo"] is False
+    assert res_warn["vbs_hvci_attivo"] is True
     assert res_warn["hdd_rilevati"] == ["D"]
     assert res_warn["launcher_opzionali_attivi"] == ["EpicGamesLauncher.exe"]
     assert "HAGS" in res_warn["testo"]
@@ -698,7 +698,7 @@ def test_diagnostica_dldsr_cpu_bound_e_monitor():
     with patch("modules.tools._leggi_hags_attivo", return_value=True), \
          patch("modules.tools._leggi_vrr_attivo", return_value=True), \
          patch("modules.tools._leggi_physx_auto", return_value=False), \
-         patch("modules.tools._leggi_stato_vbs_hvci", return_value={"vbs_attivo": True, "hvci_attivo": True, "attivo": True}), \
+         patch("modules.tools._leggi_stato_vbs_hvci", return_value={"vbs_attivo": False, "hvci_attivo": False, "attivo": False}), \
          patch("modules.tools._launcher_opzionali_attivi", return_value=[]), \
          patch("modules.tools.leggi_memoria_standby", return_value={"standby_mb": 400, "free_mb": 4000}), \
          patch("modules.tools.info_rete_attiva", return_value={"nome": "Ethernet", "ip": "192.168.1.2", "link_mbps": 1000}), \
@@ -725,7 +725,7 @@ def test_stato_ottimizzazioni_gaming():
          patch("modules.tools._stato_servizi_dettaglio", return_value={"WSearch": "stopped", "SysMain": "stopped", "DiagTrack": "stopped"}), \
          patch("modules.tools._leggi_hags_attivo", return_value=True), \
          patch("modules.tools._leggi_physx_auto", return_value=False), \
-         patch("modules.tools._leggi_stato_vbs_hvci", return_value={"vbs_attivo": True, "hvci_attivo": True, "attivo": True}), \
+         patch("modules.tools._leggi_stato_vbs_hvci", return_value={"vbs_attivo": False, "hvci_attivo": False, "attivo": False}), \
          patch("modules.tools.leggi_timer_resolution_ms", return_value=0.5), \
          patch("modules.tools.leggi_memoria_standby", return_value={"standby_mb": 420, "free_mb": 4096}), \
          patch("modules.tools.info_monitor_principale", return_value={"dldsr_attivo": True, "risoluzioni_dldsr": ["3413x1440"]}):
@@ -737,16 +737,21 @@ def test_stato_ottimizzazioni_gaming():
     assert "HAGS: ON ●" in st_on["testo_barra"]
     assert "DLDSR: ON (3413x1440) ●" in st_on["testo_barra"]
     assert "PhysX: GPU ●" in st_on["testo_barra"]
-    assert "VBS/CoreIso: ON ●" in st_on["testo_barra"]
+    assert "VBS/CoreIso: OFF ●" in st_on["testo_barra"]
     assert len(st_on["badges"]) == 8
     assert st_on["colore"] == "#81c784"
+    for b in st_on["badges"]:
+        assert b["attivo"] is True
+        assert b["fg"] == "#81c784"
+        assert b["bg"] == "#1a2b1d"
+        assert b["tooltip"]
 
-    # Tutto spento (grigio)
+    # Tutto spento / non ottimizzato (grigio)
     with patch("modules.tools._nvapi_drs_frl_fps", return_value=(True, None)), \
          patch("modules.tools._stato_servizi_dettaglio", return_value={"WSearch": "running", "SysMain": "running", "DiagTrack": "running"}), \
          patch("modules.tools._leggi_hags_attivo", return_value=False), \
          patch("modules.tools._leggi_physx_auto", return_value=True), \
-         patch("modules.tools._leggi_stato_vbs_hvci", return_value={"vbs_attivo": False, "hvci_attivo": False, "attivo": False}), \
+         patch("modules.tools._leggi_stato_vbs_hvci", return_value={"vbs_attivo": True, "hvci_attivo": True, "attivo": True}), \
          patch("modules.tools.leggi_timer_resolution_ms", return_value=15.63), \
          patch("modules.tools.leggi_memoria_standby", return_value={"standby_mb": 2048, "free_mb": 200}), \
          patch("modules.tools.info_monitor_principale", return_value={"dldsr_attivo": False, "risoluzioni_dldsr": []}):
@@ -758,9 +763,48 @@ def test_stato_ottimizzazioni_gaming():
     assert "HAGS: OFF ○" in st_off["testo_barra"]
     assert "DLDSR: OFF ○" in st_off["testo_barra"]
     assert "PhysX: Auto ○" in st_off["testo_barra"]
-    assert "VBS/CoreIso: OFF ○" in st_off["testo_barra"]
+    assert "VBS/CoreIso: ON ○" in st_off["testo_barra"]
     assert len(st_off["badges"]) == 8
     assert st_off["colore"] == "#9e9e9e"
+    for b in st_off["badges"]:
+        assert b["attivo"] is False
+        assert b["fg"] == "#9e9e9e"
+        assert b["bg"] == "#202020"
+        assert b["tooltip"]
+
+
+def test_disattiva_fps_cap_e_disabilita_hags_e_riavvia_servizi_espliciti():
+    # disattiva_fps_cap_gaming successo e fallimento
+    with patch("modules.tools._nvapi_drs_frl_fps", return_value=(True, None)), \
+         patch("modules.tools._carica_gaming_state", return_value={"prev_nvidia_frl_fps": {"esisteva": False, "valore": None}}), \
+         patch("modules.tools._salva_gaming_state") as mock_save:
+        r_ok = tools.disattiva_fps_cap_gaming()
+    assert r_ok["eseguito"] is True
+    assert "disattivato" in r_ok["messaggio"].lower()
+    mock_save.assert_called_once()
+
+    with patch("modules.tools._nvapi_drs_frl_fps", return_value=(False, None)), \
+         patch("modules.tools._carica_gaming_state", return_value={}):
+        r_ko = tools.disattiva_fps_cap_gaming()
+    assert r_ko["eseguito"] is False
+
+    # disabilita_hags: già disattivo, UAC ok, UAC annullato
+    with patch("modules.tools._leggi_hags_attivo", return_value=False):
+        assert "già disattivo" in tools.disabilita_hags().lower()
+    with patch("modules.tools._leggi_hags_attivo", return_value=True), \
+         patch("ctypes.windll.shell32.ShellExecuteW", return_value=42):
+        assert "disabilitato" in tools.disabilita_hags().lower()
+    with patch("modules.tools._leggi_hags_attivo", return_value=True), \
+         patch("ctypes.windll.shell32.ShellExecuteW", return_value=5):
+        assert "annullata" in tools.disabilita_hags().lower()
+
+    # riavvia_servizi_gaming con lista esplicita e allowlist
+    with patch("ctypes.windll.shell32.ShellExecuteW", return_value=42), \
+         patch("modules.tools._carica_gaming_state", return_value={}), \
+         patch("modules.tools._salva_gaming_state"):
+        res = tools.riavvia_servizi_gaming(["WSearch", "NonEsistente"])
+    assert "WSearch" in res
+    assert "NonEsistente" not in res
 
 
 def test_islc_timer_resolution_e_standby_list():

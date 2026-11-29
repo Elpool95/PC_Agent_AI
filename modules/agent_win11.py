@@ -81,6 +81,8 @@ class PCAgentGUI:
 
         self.gaming_grid_frame = row5
         self.gaming_badges = {}
+        self.gaming_badge_meta = {}
+        self._badge_tooltip_win = None
         self.lbl_gaming_status = tk.Label(
             row5, text="Gaming: rilevamento stato...", bg="#141414", fg="#9e9e9e",
             font=("Consolas", 9, "bold"), anchor="w"
@@ -228,8 +230,8 @@ class PCAgentGUI:
         self.root.after(0, lambda: self.lbl_footer.config(text=testo_footer))
 
         piano = tools.piano_energetico_attivo()
-        if piano["modalita"] in ("gaming", "bilanciato"):
-            self.root.after(0, self._imposta_stato_modalita, piano["modalita"])
+        if piano["modalita"] == "bilanciato":
+            self.root.after(0, self._imposta_stato_modalita, "bilanciato")
 
         ram_hw = tools.info_banchi_ram()
         self.ram_info_hw = ram_hw
@@ -273,22 +275,204 @@ class PCAgentGUI:
             for idx, b in enumerate(badges):
                 bid = b["id"]
                 r, c = divmod(idx, 4)
+                bg_col = b.get("bg", "#202020")
+                fg_col = b.get("fg", colore)
+                attivo = bool(b.get("attivo", bg_col == "#1a2b1d"))
+                tooltip = b.get("tooltip") or tools.GAMING_BADGE_TOOLTIPS.get(bid, "")
+                self.gaming_badge_meta[bid] = {
+                    "bg": bg_col, "fg": fg_col, "attivo": attivo, "tooltip": tooltip
+                }
                 lbl = self.gaming_badges.get(bid)
                 if lbl is None:
                     lbl = tk.Label(
                         self.gaming_grid_frame,
-                        text=b["testo"], bg=b.get("bg", "#202020"), fg=b.get("fg", colore),
+                        text=b["testo"], bg=bg_col, fg=fg_col,
                         font=("Consolas", 9, "bold"), padx=7, pady=2, anchor="w",
-                        bd=1, relief=tk.SOLID,
+                        bd=1, relief=tk.SOLID, cursor="hand2",
                     )
                     lbl.grid(row=r, column=c, sticky="w", padx=(0, 6), pady=2)
+                    lbl.bind("<Enter>", lambda _e, b_id=bid, w=lbl: self._on_gaming_badge_enter(b_id, w))
+                    lbl.bind("<Leave>", lambda _e, b_id=bid, w=lbl: self._on_gaming_badge_leave(b_id, w))
+                    lbl.bind("<Button-1>", lambda _e, b_id=bid: self._on_gaming_badge_click(b_id))
                     self.gaming_badges[bid] = lbl
                 else:
-                    lbl.config(text=b["testo"], bg=b.get("bg", "#202020"), fg=b.get("fg", colore))
+                    lbl.config(text=b["testo"], bg=bg_col, fg=fg_col)
         else:
             if self.lbl_gaming_status is not None:
                 self.lbl_gaming_status.grid(row=0, column=0, sticky="w", padx=4)
                 self.lbl_gaming_status.config(text=testo, fg=colore)
+
+    def _on_gaming_badge_enter(self, bid: str, widget: tk.Widget):
+        meta = self.gaming_badge_meta.get(bid, {})
+        hover_bg = "#243d28" if meta.get("attivo") else "#2f2f32"
+        try:
+            widget.config(bg=hover_bg)
+        except Exception:
+            pass
+        self._mostra_tooltip_badge(bid, widget)
+
+    def _on_gaming_badge_leave(self, bid: str, widget: tk.Widget):
+        meta = self.gaming_badge_meta.get(bid, {})
+        try:
+            widget.config(bg=meta.get("bg", "#202020"))
+        except Exception:
+            pass
+        self._nascondi_tooltip_badge()
+
+    def _mostra_tooltip_badge(self, bid: str, widget: tk.Widget):
+        self._nascondi_tooltip_badge()
+        testo = self.gaming_badge_meta.get(bid, {}).get("tooltip") or tools.GAMING_BADGE_TOOLTIPS.get(bid, "")
+        if not testo:
+            return
+        try:
+            tip = tk.Toplevel(self.root)
+            tip.wm_overrideredirect(True)
+            tip.configure(bg="#555555")
+            lbl = tk.Label(
+                tip, text=testo, bg="#252526", fg="#f0f0f0",
+                font=("Segoe UI", 9), justify=tk.LEFT, wraplength=330,
+                padx=8, pady=6,
+            )
+            lbl.pack(padx=1, pady=1)
+            tip.update_idletasks()
+            x = widget.winfo_rootx()
+            y = widget.winfo_rooty() + widget.winfo_height() + 4
+            screen_w = self.root.winfo_screenwidth()
+            tip_w = tip.winfo_reqwidth()
+            if x + tip_w > screen_w - 12:
+                x = max(8, screen_w - tip_w - 12)
+            tip.wm_geometry(f"+{x}+{y}")
+            self._badge_tooltip_win = tip
+        except Exception:
+            self._badge_tooltip_win = None
+
+    def _nascondi_tooltip_badge(self):
+        tip = self._badge_tooltip_win
+        self._badge_tooltip_win = None
+        if tip is not None:
+            try:
+                tip.destroy()
+            except Exception:
+                pass
+
+    def _on_gaming_badge_click(self, bid: str):
+        self._nascondi_tooltip_badge()
+        threading.Thread(target=self._toggle_gaming_badge, args=(bid,), daemon=True).start()
+
+    def _toggle_gaming_badge(self, bid: str):
+        """Attiva o disattiva la singola ottimizzazione cliccata sulla barra Gaming."""
+        uac_refresh = False
+        msg = ""
+
+        if bid == "fps":
+            ok_frl, frl_val = tools._nvapi_drs_frl_fps("get")
+            if ok_frl and isinstance(frl_val, int) and frl_val > 0:
+                res = tools.disattiva_fps_cap_gaming()
+                msg = res.get("messaggio", "")
+            else:
+                res = tools.applica_fps_cap_gaming()
+                msg = res.get("messaggio") or "Impossibile attivare il Limite FPS NVIDIA (NVAPI non disponibile)."
+
+        elif bid == "timer":
+            if tools._TIMER_RES_ACTIVE:
+                res = tools.imposta_timer_resolution_gaming(False)
+                msg = (res.get("messaggio") or "Timer Resolution ripristinata ○.").strip()
+            else:
+                res = tools.imposta_timer_resolution_gaming(True)
+                msg = (res.get("messaggio") or "Impossibile modificare la Timer Resolution.").strip()
+
+        elif bid == "standby":
+            if tools.e_amministratore():
+                res = tools.pulisci_standby_list_ram(consenti_uac=False)
+                msg = res.get("messaggio", "")
+            elif self._chiedi_conferma_utente(
+                "Vuoi svuotare ora la Standby List RAM (stile ISLC) per liberare cache memoria?\n\n"
+                "Richiederà conferma UAC."
+            ):
+                res = tools.pulisci_standby_list_ram(consenti_uac=True)
+                msg = res.get("messaggio", "")
+                uac_refresh = True
+            else:
+                msg = "Pulizia Standby List RAM annullata dall'utente."
+
+        elif bid == "svc":
+            stato_g = tools.stato_ottimizzazioni_gaming()
+            in_pausa = stato_g.get("servizi_in_pausa", [])
+            attivi = stato_g.get("servizi_attivi", [])
+            if attivi:
+                if self._chiedi_conferma_utente(
+                    f"Vuoi mettere in pausa i servizi background Windows ({', '.join(attivi)}) "
+                    "per ridurre picchi disco e CPU?\n\nRichiederà conferma UAC."
+                ):
+                    msg = tools.pausa_servizi_gaming(attivi)
+                    uac_refresh = True
+                else:
+                    msg = "Pausa servizi background annullata dall'utente."
+            elif in_pausa:
+                if self._chiedi_conferma_utente(
+                    f"Vuoi riavviare i servizi background Windows in pausa ({', '.join(in_pausa)})?\n\n"
+                    "Richiederà conferma UAC."
+                ):
+                    msg = tools.riavvia_servizi_gaming(in_pausa)
+                    uac_refresh = True
+                else:
+                    msg = "Riavvio servizi background annullato dall'utente."
+            else:
+                msg = "Nessun servizio background gestibile rilevato."
+
+        elif bid == "hags":
+            hags_on = tools._leggi_hags_attivo()
+            if hags_on is True:
+                if self._chiedi_conferma_utente(
+                    "HAGS (Hardware-Accelerated GPU Scheduling) è attualmente ON.\n\n"
+                    "Vuoi disattivarlo? Richiederà conferma UAC e un riavvio del PC."
+                ):
+                    msg = tools.disabilita_hags()
+                    uac_refresh = True
+                else:
+                    msg = "Disattivazione HAGS annullata dall'utente."
+            else:
+                if self._chiedi_conferma_utente(
+                    "HAGS (Hardware-Accelerated GPU Scheduling) è attualmente OFF.\n\n"
+                    "Vuoi attivarlo? Richiederà conferma UAC e un riavvio del PC."
+                ):
+                    msg = tools.abilita_hags()
+                    uac_refresh = True
+                else:
+                    msg = "Attivazione HAGS annullata dall'utente."
+
+        elif bid == "dldsr":
+            if tools.apri_pannello_nvidia():
+                msg = (
+                    "Pannello di Controllo NVIDIA aperto: vai su 'Gestisci impostazioni 3D' > 'Fattori DSR' "
+                    "per attivare o disattivare DLDSR (1.78x DL / 2.25x DL)."
+                )
+            else:
+                msg = "Impossibile aprire automaticamente il Pannello di Controllo NVIDIA: aprilo dal menu Start > 'Gestisci impostazioni 3D' > 'Fattori DSR'."
+
+        elif bid == "physx":
+            if tools.apri_pannello_nvidia():
+                msg = (
+                    "Pannello di Controllo NVIDIA aperto: vai su 'Configura Surround, PhysX' "
+                    "per impostare la GPU NVIDIA dedicata o tornare su 'Selezione automatica'."
+                )
+            else:
+                msg = "Impossibile aprire automaticamente il Pannello di Controllo NVIDIA: aprilo dal menu Start > 'Configura Surround, PhysX'."
+
+        elif bid == "vbs":
+            if tools.apri_isolamento_core_windows():
+                msg = (
+                    "Sicurezza di Windows > Isolamento core aperto: attiva o disattiva 'Integrità della memoria' "
+                    "(richiede riavvio del PC)."
+                )
+            else:
+                msg = "Impossibile aprire automaticamente Isolamento core: vai in Sicurezza di Windows > Sicurezza dispositivi > Isolamento core."
+
+        if msg:
+            self.root.after(0, self.aggiungi_testo, "Sistema", f"{msg}\n")
+        self._aggiorna_barra_gaming_async()
+        if uac_refresh:
+            self.root.after(1500, lambda: threading.Thread(target=self._aggiorna_barra_gaming_async, daemon=True).start())
 
     def _aggiorna_stato_lhm_btn(self, lhm_sec: dict):
         if lhm_sec.get("sicuro"):
@@ -668,23 +852,23 @@ class PCAgentGUI:
                 )
 
         vbs_attivo = checkup.get("vbs_hvci_attivo")
-        if vbs_attivo is True:
+        if vbs_attivo is False:
             self.root.after(
                 0, self.aggiungi_testo, "Sistema",
-                "VBS / Integrità della memoria (Isolamento core): ON ● (richiesto per anti-cheat e protezione sistema).\n"
+                "VBS / Integrità della memoria (Isolamento core): OFF ● (prestazioni gaming ottimali).\n"
             )
-        elif vbs_attivo is False:
+        elif vbs_attivo is True:
             if self._chiedi_conferma_utente(
-                "VBS / Integrità della memoria (Isolamento core) risulta attualmente disattivo.\n\n"
-                "Mantenerlo attivo è necessario per gli anti-cheat moderni (es. Riot Vanguard) "
-                "e aiuta a proteggere il sistema da accessi non autorizzati (richiede riavvio).\n\n"
-                "Vuoi aprire ora Sicurezza di Windows > Isolamento core per attivarlo?"
+                "VBS / Integrità della memoria (Isolamento core) risulta attualmente attivo.\n\n"
+                "Disattivarlo riduce l'overhead di virtualizzazione e migliora le prestazioni CPU/FPS nei giochi "
+                "(richiede riavvio; nota: alcuni anti-cheat come Riot Vanguard possono richiederlo attivo).\n\n"
+                "Vuoi aprire ora Sicurezza di Windows > Isolamento core per disattivarlo?"
             ):
                 if tools.apri_isolamento_core_windows():
                     self.root.after(
                         0, self.aggiungi_testo, "Sistema",
-                        "Sicurezza di Windows > Isolamento core aperto: attiva 'Integrità della memoria' "
-                        "e riavvia il PC per garantire compatibilità anti-cheat e sicurezza.\n"
+                        "Sicurezza di Windows > Isolamento core aperto: disattiva 'Integrità della memoria' "
+                        "e riavvia il PC per massimizzare le prestazioni gaming.\n"
                     )
                 else:
                     self.root.after(
@@ -695,7 +879,7 @@ class PCAgentGUI:
             else:
                 self.root.after(
                     0, self.aggiungi_testo, "Sistema",
-                    "VBS / Integrità della memoria (Isolamento core) lasciato disattivo su scelta utente ○.\n"
+                    "VBS / Integrità della memoria (Isolamento core) lasciato attivo su scelta utente ○.\n"
                 )
 
         if checkup.get("standby_alta"):
