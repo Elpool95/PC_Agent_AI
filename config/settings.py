@@ -67,6 +67,7 @@ TELEMETRY_INTERVAL_GAMING = 2.5
 # Limite FPS NVIDIA automatico in Gaming Mode (refresh_hz - margine, minimo 30 FPS)
 FPS_CAP_MARGIN_HZ = 3
 FPS_CAP_MIN = 30
+START_MINIMIZED = False
 
 # Ottimizzazione stile ISLC in Gaming Mode (Timer Resolution 0.5 ms + Standby List RAM)
 ISLC_TIMER_RES_100NS = 5000
@@ -147,6 +148,7 @@ USER_SETTINGS_SCHEMA = {
     "TELEMETRY_INTERVAL_GAMING": {"type": float, "min": 1.0, "max": 15.0, "default": float(TELEMETRY_INTERVAL_GAMING)},
     "FPS_CAP_MARGIN_HZ": {"type": int, "min": 0, "max": 30, "default": FPS_CAP_MARGIN_HZ},
     "FPS_CAP_MIN": {"type": int, "min": 15, "max": 240, "default": FPS_CAP_MIN},
+    "START_MINIMIZED": {"type": bool, "default": START_MINIMIZED},
 }
 _MODEL_NAME_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{1,63}$")
 
@@ -175,6 +177,15 @@ def valida_e_normalizza_settings(valori: dict) -> tuple[bool, dict, str]:
             if val < spec["min"] or val > spec["max"]:
                 return False, {}, f"{chiave} deve essere compreso tra {spec['min']} e {spec['max']}."
             puliti[chiave] = val
+        elif tipo is bool:
+            if isinstance(raw, bool):
+                puliti[chiave] = raw
+            elif str(raw).strip().lower() in ("1", "true", "yes", "si", "on"):
+                puliti[chiave] = True
+            elif str(raw).strip().lower() in ("0", "false", "no", "off"):
+                puliti[chiave] = False
+            else:
+                return False, {}, f"{chiave} deve essere un valore booleano."
         elif tipo is float:
             try:
                 val = float(str(raw).strip().replace(",", "."))

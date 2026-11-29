@@ -3,6 +3,7 @@
 
 import os
 import re
+import sys
 import threading
 import time
 import tkinter as tk
@@ -12,6 +13,7 @@ import psutil
 from config import settings as config
 from modules import tools
 from modules.ai_agent import GeminiAgent
+from modules.tray import WindowsTrayIcon
 
 
 def _estrai_numero_float(valore) -> float | None:
@@ -46,8 +48,58 @@ def _colore_ping_telemetria(ping_ms: float | None, ping_stato: str) -> str:
             return "#ffb74d"
     return "#4db6ac"
 
+
+class _RichTelemetryRow(tk.Frame):
+    """Riga telemetria multi-colore: colora singolarmente i valori critici mantenendo API compatibile con tk.Label."""
+
+    def __init__(self, parent, text="", fg="#81c784", bg="#141414", font=("Consolas", 10, "bold")):
+        super().__init__(parent, bg=bg)
+        self._bg = bg
+        self._font = font
+        self._text = text
+        self._fg = fg
+        self._segments: list[tuple[str, str]] = [(text, fg)] if text else []
+        self._labels: list[tk.Label] = []
+        self._render()
+
+    def set_segments(self, segments: list[tuple[str, str]], summary_fg: str | None = None):
+        self._segments = [(t, c) for t, c in segments if t]
+        self._text = "".join(t for t, _ in self._segments)
+        if summary_fg is not None:
+            self._fg = summary_fg
+        elif self._segments:
+            self._fg = self._segments[0][1]
+        self._render()
+
+    def _render(self):
+        while len(self._labels) < len(self._segments):
+            lbl = tk.Label(self, bg=self._bg, font=self._font, bd=0, padx=0, pady=0)
+            lbl.pack(side=tk.LEFT)
+            self._labels.append(lbl)
+        while len(self._labels) > len(self._segments):
+            self._labels.pop().destroy()
+        for lbl, (txt, col) in zip(self._labels, self._segments):
+            lbl.config(text=txt, fg=col)
+
+    def config(self, **kwargs):
+        if "text" in kwargs or "fg" in kwargs:
+            txt = kwargs.pop("text", self._text)
+            col = kwargs.pop("fg", self._fg)
+            self.set_segments([(txt, col)], summary_fg=col)
+        if kwargs:
+            super().config(**kwargs)
+
+    configure = config
+
+    def cget(self, key):
+        if key == "text":
+            return self._text
+        if key == "fg":
+            return self._fg
+        return super().cget(key)
+
 class PCAgentGUI:
-    def __init__(self, root):
+    def __init__(self, root, start_minimized: bool | None = None, enable_tray: bool = True):
         self.root = root
         self.root.title("PC Agent AI — Windows Monitor & Optimizer")
         self.root.geometry("850x670")
@@ -69,7 +121,7 @@ class PCAgentGUI:
         row1 = tk.Frame(tele_frame, bg="#141414")
         row1.pack(fill=tk.X, padx=8, pady=(6, 2))
 
-        self.lbl_cpu = tk.Label(row1, text="CPU: --% | -- °C | -- W", bg="#141414", fg="#81c784", font=("Consolas", 10, "bold"))
+        self.lbl_cpu = _RichTelemetryRow(row1, text="CPU: --% | -- °C | -- W", bg="#141414", fg="#81c784", font=("Consolas", 10, "bold"))
         self.lbl_cpu.pack(side=tk.LEFT, padx=4)
 
         row_ram_main = tk.Frame(tele_frame, bg="#141414")
@@ -101,13 +153,13 @@ class PCAgentGUI:
         row3 = tk.Frame(tele_frame, bg="#141414")
         row3.pack(fill=tk.X, padx=8, pady=2)
 
-        self.lbl_gpu = tk.Label(row3, text="GPU: --% | --°C | VRAM: --/-- MB | -- W", bg="#141414", fg="#ffb74d", font=("Consolas", 10, "bold"))
+        self.lbl_gpu = _RichTelemetryRow(row3, text="GPU: --% | --°C | VRAM: --/-- MB | -- W", bg="#141414", fg="#ffb74d", font=("Consolas", 10, "bold"))
         self.lbl_gpu.pack(side=tk.LEFT, padx=4)
 
         row4 = tk.Frame(tele_frame, bg="#141414")
         row4.pack(fill=tk.X, padx=8, pady=(2, 2))
 
-        self.lbl_net = tk.Label(row4, text="Rete: rilevamento in corso...", bg="#141414", fg="#4db6ac", font=("Consolas", 10, "bold"))
+        self.lbl_net = _RichTelemetryRow(row4, text="Rete: rilevamento in corso...", bg="#141414", fg="#4db6ac", font=("Consolas", 10, "bold"))
         self.lbl_net.pack(side=tk.LEFT, padx=4)
 
         row5 = tk.Frame(tele_frame, bg="#141414")
@@ -233,18 +285,77 @@ class PCAgentGUI:
         self._telemetry_interval = config.TELEMETRY_INTERVAL_NORMAL
         self._telemetry_wake = threading.Event()
         self._window_minimized = False
+        self.tray: WindowsTrayIcon | None = None
 
         self.root.bind("<Unmap>", self._on_window_state_change)
         self.root.bind("<Map>", self._on_window_state_change)
+        self.root.protocol("WM_DELETE_WINDOW", self._su_chiusura_finestra)
+        self.root.bind("<Destroy>", self._on_root_destroy)
+
+        if enable_tray and sys.platform == "win32":
+            self.tray = WindowsTrayIcon(
+                tooltip="PC Agent AI — Windows Monitor & Optimizer",
+                icon_path=os.path.join(config.BASE_DIR, "doc", "assets", "icon.ico"),
+                on_show=lambda: self.root.after(0, self.mostra_da_tray),
+                on_gaming=lambda: threading.Thread(target=self.azione_gaming_locale, daemon=True).start(),
+                on_balance=lambda: threading.Thread(target=self.azione_bilanciato_locale, daemon=True).start(),
+                on_exit=lambda: self.root.after(0, self.esci_applicazione),
+            )
+            self.tray.start()
+
+        avvia_min = bool(config.START_MINIMIZED) if start_minimized is None else bool(start_minimized)
+        if avvia_min:
+            self.nascondi_in_tray()
 
         psutil.cpu_percent(interval=None)
         threading.Thread(target=self._carica_info_hw, daemon=True).start()
         threading.Thread(target=self._loop_telemetria, daemon=True).start()
 
-    def _on_window_state_change(self, _event=None):
-        """Sospende il polling telemetria quando la finestra è minimizzata e lo riattiva subito al ripristino."""
+    def nascondi_in_tray(self):
+        """Nasconde la finestra principale riducendola nella System Tray (mantenendo attivi guardiano ISLC e worker)."""
+        self._window_minimized = True
         try:
-            minimized = self.root.state() == "iconic"
+            self.root.withdraw()
+        except Exception:
+            pass
+
+    def mostra_da_tray(self):
+        """Ripristina la finestra principale dalla System Tray e riattiva subito la telemetria live."""
+        try:
+            self.root.deiconify()
+            self.root.state("normal")
+            self.root.lift()
+            self.root.focus_force()
+        except Exception:
+            pass
+        self._window_minimized = False
+        self._telemetry_wake.set()
+
+    def _su_chiusura_finestra(self):
+        """Alla pressione di X riduce nella System Tray se attiva; altrimenti chiude l'app."""
+        if self.tray and self.tray.active:
+            self.nascondi_in_tray()
+        else:
+            self.esci_applicazione()
+
+    def _on_root_destroy(self, event=None):
+        if event is None or event.widget is self.root:
+            if self.tray:
+                self.tray.stop()
+
+    def esci_applicazione(self):
+        """Chiude definitivamente PC Agent AI rimuovendo l'icona dalla System Tray."""
+        if self.tray:
+            self.tray.stop()
+        try:
+            self.root.destroy()
+        except Exception:
+            pass
+
+    def _on_window_state_change(self, _event=None):
+        """Sospende il polling telemetria quando la finestra è minimizzata o in tray e lo riattiva subito al ripristino."""
+        try:
+            minimized = self.root.state() in ("iconic", "withdrawn")
         except Exception:
             minimized = False
         if minimized != self._window_minimized:
@@ -601,32 +712,42 @@ class PCAgentGUI:
                     stato_h = salute.get("stato", "Unknown")
                     temp_str = salute.get("temperatura_c", "N/D")
                     health_tag = salute.get("etichetta_breve", "")
+                    base_disk_col = "#ce93d8"
                     try:
                         uso = psutil.disk_usage(f"{lettera}:\\")
                         liberi = round(uso.free / (1024**3), 0)
                         avviso = " [!]" if uso.percent >= config.DISK_CRIT else ""
-                        info = f"{lettera}: {uso.percent}%{avviso} ({int(liberi)}GB)"
+                        uso_col = "#ff5252" if uso.percent >= config.DISK_CRIT else ("#ffb74d" if uso.percent >= config.DISK_WARN else base_disk_col)
+                        segs = [
+                            (f"{lettera}: ", base_disk_col),
+                            (f"{uso.percent}%{avviso}", uso_col),
+                            (f" ({int(liberi)}GB)", base_disk_col),
+                        ]
                         if temp_str and temp_str != "N/D":
                             t_warn = " [!]" if salute.get("temp_alta") else ""
-                            info += f" | {temp_str}{t_warn}"
+                            t_col = "#ff5252" if salute.get("temp_critica") else ("#ffb74d" if salute.get("temp_alta") else base_disk_col)
+                            segs.append((" | ", base_disk_col))
+                            segs.append((f"{temp_str}{t_warn}", t_col))
                         if health_tag and health_tag != "Unknown":
-                            info += f" | {health_tag}"
+                            h_col = "#ff5252" if stato_h == "Bad" else ("#ffb74d" if stato_h == "Caution" else base_disk_col)
+                            segs.append((" | ", base_disk_col))
+                            segs.append((health_tag, h_col))
                         if uso.percent >= config.DISK_CRIT or stato_h == "Bad" or salute.get("temp_critica"):
                             colore = "#ff5252"
                         elif uso.percent >= config.DISK_WARN or stato_h == "Caution" or salute.get("temp_alta"):
                             colore = "#ffb74d"
                         else:
-                            colore = "#ce93d8"
+                            colore = base_disk_col
                     except Exception:
-                        info = f"{lettera}: N/D"
-                        colore = "#ce93d8"
+                        segs = [(f"{lettera}: N/D", base_disk_col)]
+                        colore = base_disk_col
 
                     drive_fisico = mappa_dischi.get(lettera)
                     if drive_fisico and drive_fisico in curr_io and drive_fisico in prev_io:
                         r_mb = round((curr_io[drive_fisico].read_bytes - prev_io[drive_fisico].read_bytes) / dt / (1024 * 1024), 1)
                         w_mb = round((curr_io[drive_fisico].write_bytes - prev_io[drive_fisico].write_bytes) / dt / (1024 * 1024), 1)
-                        info += f" | R {r_mb}/W {w_mb} MB/s"
-                    dischi_items.append((lettera, info, colore))
+                        segs.append((f" | R {r_mb}/W {w_mb} MB/s", base_disk_col))
+                    dischi_items.append((lettera, segs, colore))
 
                 prev_io, prev_time = curr_io, now
 
@@ -637,26 +758,41 @@ class PCAgentGUI:
                 gpu = tools.monitora_gpu()
 
                 cpu_color = _colore_cpu_telemetria(cpu, cpu_temp_num)
+                cpu_load_col = "#ff5252" if cpu >= config.CPU_CRIT else ("#ffb74d" if cpu >= config.CPU_WARN else "#81c784")
+                cpu_temp_col = (
+                    "#ff5252" if (cpu_temp_num is not None and cpu_temp_num >= config.CPU_CRIT)
+                    else ("#ffb74d" if (cpu_temp_num is not None and cpu_temp_num >= config.CPU_WARN) else "#81c784")
+                )
+                cpu_segs = [
+                    (f"CPU: {cpu}%", cpu_load_col),
+                    (" | ", "#81c784"),
+                    (f"{cpu_temp}", cpu_temp_col),
+                    (f" | {cpu_watt}{ventole_str}", "#81c784"),
+                ]
                 ram_color = "#ff5252" if ram.percent >= config.RAM_CRIT else "#4fc3f7"
 
                 if "errore" in gpu:
-                    gpu_text = f"GPU N/D ({gpu['errore'][:45]})"
                     gpu_color = "#ff5252"
+                    gpu_segs = [(f"GPU N/D ({gpu['errore'][:45]})", gpu_color)]
                 else:
                     temp_num = gpu["temperatura_num"]
                     gpu_nome = gpu["gpu"].replace("NVIDIA GeForce ", "").strip()
-                    gpu_text = (
-                        f"{gpu_nome}: {gpu['utilizzo_percent']} | {gpu['temperatura_c']} | "
-                        f"VRAM: {gpu['vram_usata_mb']}/{gpu['vram_totale_mb']} MB | "
-                        f"{gpu['consumo_watt']} | Fan: {gpu['ventola_percent']} | {gpu['clock_mhz']}"
-                    )
                     gpu_color = "#ff5252" if temp_num >= config.GPU_TEMP_CRIT else ("#ffb74d" if temp_num >= config.GPU_TEMP_WARN else "#81c784")
+                    gpu_segs = [
+                        (f"{gpu_nome}: {gpu['utilizzo_percent']} | ", "#81c784"),
+                        (f"{gpu['temperatura_c']}", gpu_color),
+                        (
+                            f" | VRAM: {gpu['vram_usata_mb']}/{gpu['vram_totale_mb']} MB | "
+                            f"{gpu['consumo_watt']} | Fan: {gpu['ventola_percent']} | {gpu['clock_mhz']}",
+                            "#81c784",
+                        ),
+                    ]
 
                 rete = tools.info_rete_attiva()
                 nome_nic = rete["nome"]
                 if nome_nic == "Offline":
-                    net_text = "Rete: Offline"
                     net_color = "#ff5252"
+                    net_segs = [("Rete: Offline", net_color)]
                 else:
                     if ciclo == 1 or ciclo % 3 == 0:
                         ping_res = tools.misura_ping()
@@ -673,8 +809,11 @@ class PCAgentGUI:
                     link_str = f" {rete['link_mbps']} Mbps" if rete["link_mbps"] else ""
                     dl_str = tools.formatta_velocita_rete(dl_bs)
                     ul_str = tools.formatta_velocita_rete(ul_bs)
-                    net_text = f"Rete ({nome_nic}{link_str} | {rete['ip']}): ↓ {dl_str} | ↑ {ul_str} | Ping: {ultimo_ping}"
                     net_color = _colore_ping_telemetria(ultimo_ping_ms, ultimo_ping)
+                    net_segs = [
+                        (f"Rete ({nome_nic}{link_str} | {rete['ip']}): ↓ {dl_str} | ↑ {ul_str} | ", "#4db6ac"),
+                        (f"Ping: {ultimo_ping}", net_color),
+                    ]
                 prev_net = curr_net
 
                 ram_extra = ""
@@ -683,11 +822,11 @@ class PCAgentGUI:
 
                 self.root.after(
                     0, self._aggiorna_barra,
-                    f"CPU: {cpu}% | {cpu_temp} | {cpu_watt}{ventole_str}", cpu_color,
+                    cpu_segs, cpu_color,
                     f"RAM: {ram_used}/{ram_tot} GB ({ram.percent}%){ram_extra}", ram_color,
                     dischi_items,
-                    gpu_text, gpu_color,
-                    net_text, net_color
+                    gpu_segs, gpu_color,
+                    net_segs, net_color
                 )
                 if ciclo == 1 or ciclo % 5 == 0:
                     stato_g = tools.stato_ottimizzazioni_gaming()
@@ -696,11 +835,20 @@ class PCAgentGUI:
                 pass
 
     def _aggiorna_barra(self, cpu_txt, cpu_col, ram_txt, ram_col, dischi_items, gpu_txt, gpu_col, net_txt, net_col):
-        self.lbl_cpu.config(text=cpu_txt, fg=cpu_col)
+        if isinstance(cpu_txt, list):
+            self.lbl_cpu.set_segments(cpu_txt, summary_fg=cpu_col)
+        else:
+            self.lbl_cpu.config(text=cpu_txt, fg=cpu_col)
         self.lbl_ram.config(text=ram_txt, fg=ram_col)
         self._aggiorna_dischi_ui(dischi_items)
-        self.lbl_gpu.config(text=gpu_txt, fg=gpu_col)
-        self.lbl_net.config(text=net_txt, fg=net_col)
+        if isinstance(gpu_txt, list):
+            self.lbl_gpu.set_segments(gpu_txt, summary_fg=gpu_col)
+        else:
+            self.lbl_gpu.config(text=gpu_txt, fg=gpu_col)
+        if isinstance(net_txt, list):
+            self.lbl_net.set_segments(net_txt, summary_fg=net_col)
+        else:
+            self.lbl_net.config(text=net_txt, fg=net_col)
 
     def _aggiorna_dischi_ui(self, dischi_items):
         if self.lbl_disk_placeholder is not None:
@@ -712,17 +860,24 @@ class PCAgentGUI:
             for lbl in self.disk_labels.values():
                 lbl.destroy()
             self.disk_labels = {}
-            for idx, (lettera, testo, colore) in enumerate(dischi_items):
+            for idx, (lettera, contenuto, colore) in enumerate(dischi_items):
                 r, c = divmod(idx, 2)
-                lbl = tk.Label(
-                    self.disk_frame, text=testo, bg="#141414", fg=colore,
-                    font=("Consolas", 10, "bold"), anchor="w"
+                lbl = _RichTelemetryRow(
+                    self.disk_frame, text="", bg="#141414", fg=colore,
+                    font=("Consolas", 10, "bold")
                 )
+                if isinstance(contenuto, list):
+                    lbl.set_segments(contenuto, summary_fg=colore)
+                else:
+                    lbl.config(text=contenuto, fg=colore)
                 lbl.grid(row=r, column=c, sticky="w", padx=(4, 24))
                 self.disk_labels[lettera] = lbl
         else:
-            for lettera, testo, colore in dischi_items:
-                self.disk_labels[lettera].config(text=testo, fg=colore)
+            for lettera, contenuto, colore in dischi_items:
+                if isinstance(contenuto, list):
+                    self.disk_labels[lettera].set_segments(contenuto, summary_fg=colore)
+                else:
+                    self.disk_labels[lettera].config(text=contenuto, fg=colore)
 
     def aggiungi_testo(self, mittente, testo):
         self.chat_area.config(state=tk.NORMAL)
@@ -790,8 +945,24 @@ class PCAgentGUI:
             righe.append("Principali cartelle/cache su C::")
             for c in analisi_c["cartelle_analizzate"]:
                 righe.append(f"  - {c['cartella']}: {c['mb']} MB ({c['percorso']})")
+        cache_c = tools.analizza_cache_pulibili_c()
+        if cache_c.get("cartelle"):
+            righe.append(f"Cache pulibili in sicurezza su C: (totale ~{cache_c['totale_mb']} MB):")
+            for item in cache_c["cartelle"]:
+                if item["mb"] > 0:
+                    righe.append(f"  - {item['nome']}: {item['mb']} MB ({item['percorso']})")
         righe.append("")
         self.root.after(0, self.aggiungi_testo, "Sistema", "\n".join(righe))
+
+        c_pct = next((d["percent"] for d in dischi if str(d.get("unita", "")).upper().startswith("C")), 0)
+        if cache_c.get("totale_mb", 0) >= 50 or (c_pct >= config.DISK_WARN and cache_c.get("totale_mb", 0) >= 10):
+            if self._chiedi_conferma_utente(
+                f"Rilevate cache pulibili in sicurezza su C: per ~{cache_c['totale_mb']} MB "
+                "(DirectX Shader Cache, NVIDIA DX/GLCache, Temp).\n\n"
+                "Vuoi eseguire ora la pulizia mirata (elimina solo file non in uso)?"
+            ):
+                res_clean = tools.pulisci_cache_mirata_c()
+                self.root.after(0, self.aggiungi_testo, "Sistema", f"{res_clean['messaggio']}\n")
 
     def azione_gaming_locale(self):
         res_perf = tools.attiva_modalita_prestazioni()
@@ -799,6 +970,10 @@ class PCAgentGUI:
         checkup = tools.diagnostica_pre_partita(self.ram_info_hw, self.dischi_info_hw or None)
         self.root.after(0, self._imposta_stato_modalita, "gaming")
         self.root.after(0, self.aggiungi_testo, "Sistema", f"{res_perf}\n{res_temp}\n{checkup['testo']}\n")
+
+        servizi_da_pausare: list[str] = []
+        vuole_hags = False
+        vuole_standby_uac = False
 
         attivi = tools.servizi_gaming_attivi()
         hdd_list = checkup.get("hdd_rilevati") or []
@@ -816,8 +991,7 @@ class PCAgentGUI:
             f"{hdd_note}Vuoi mettere in pausa temporaneamente i servizi background di Windows ({', '.join(attivi)}) "
             "per ridurre picchi disco e micro-stutter?\n\nRichiederà conferma UAC (User Account Control / permessi Admin) e verranno riavviati su 'Balance'."
         ):
-            res_svc = tools.pausa_servizi_gaming(attivi)
-            self.root.after(0, self.aggiungi_testo, "Sistema", f"{res_svc}\n")
+            servizi_da_pausare = list(attivi)
         else:
             self.root.after(
                 0, self.aggiungi_testo, "Sistema",
@@ -830,8 +1004,7 @@ class PCAgentGUI:
                 "HAGS (Pianificazione GPU con accelerazione hardware) è attualmente spento.\n\n"
                 "Vuoi abilitarlo automaticamente ora (richiederà conferma UAC — User Account Control — e un riavvio del PC)?"
             ):
-                res_hags = tools.abilita_hags()
-                self.root.after(0, self.aggiungi_testo, "Sistema", f"{res_hags}\n")
+                vuole_hags = True
             else:
                 self.root.after(
                     0, self.aggiungi_testo, "Sistema",
@@ -940,13 +1113,31 @@ class PCAgentGUI:
                 "Vuoi svuotare ora la Standby List (stile ISLC) per ridurre micro-stutter?\n\n"
                 "Richiederà conferma UAC (User Account Control / permessi Admin)."
             ):
-                res_sb = tools.pulisci_standby_list_ram(consenti_uac=True)
-                self.root.after(0, self.aggiungi_testo, "Sistema", f"{res_sb['messaggio']}\n")
+                vuole_standby_uac = True
             else:
                 self.root.after(
                     0, self.aggiungi_testo, "Sistema",
                     f"Standby List RAM ({sb_mb} MB) lasciata invariata su scelta utente ○.\n"
                 )
+
+        uac_count = int(bool(servizi_da_pausare)) + int(vuole_hags) + int(vuole_standby_uac)
+        if uac_count >= 2:
+            res_batch = tools.esegui_batch_uac_gaming(
+                servizi=servizi_da_pausare,
+                abilita_hags_flag=vuole_hags,
+                pulisci_standby=vuole_standby_uac,
+            )
+            if res_batch.get("messaggio"):
+                self.root.after(0, self.aggiungi_testo, "Sistema", f"{res_batch['messaggio']}\n")
+        elif servizi_da_pausare:
+            res_svc = tools.pausa_servizi_gaming(servizi_da_pausare)
+            self.root.after(0, self.aggiungi_testo, "Sistema", f"{res_svc}\n")
+        elif vuole_hags:
+            res_hags = tools.abilita_hags()
+            self.root.after(0, self.aggiungi_testo, "Sistema", f"{res_hags}\n")
+        elif vuole_standby_uac:
+            res_sb = tools.pulisci_standby_list_ram(consenti_uac=True)
+            self.root.after(0, self.aggiungi_testo, "Sistema", f"{res_sb['messaggio']}\n")
 
         self._aggiorna_barra_gaming_async()
 
@@ -1222,6 +1413,16 @@ class SettingsDialog(tk.Toplevel):
             ent.grid(row=r, column=base_c + 1, sticky="ew", padx=(0, 12 if col_pair == 0 else 0), pady=2, ipady=2)
             self.entries[chiave] = ent
 
+        self.var_start_minimized = tk.BooleanVar(value=bool(getattr(config, "START_MINIMIZED", False)))
+        tk.Checkbutton(
+            sec_thr,
+            text="Avvia minimizzato nella System Tray (icona accanto all'orologio)",
+            variable=self.var_start_minimized,
+            bg="#252526", fg="#dcdcdc", selectcolor="#141414",
+            activebackground="#252526", activeforeground="#ffffff",
+            font=("Segoe UI", 9), anchor="w",
+        ).pack(fill=tk.X, pady=(6, 0))
+
         self.lbl_errore = tk.Label(
             body, text="", bg="#1e1e1e", fg="#ff5252",
             font=("Segoe UI", 8), anchor="w"
@@ -1253,11 +1454,13 @@ class SettingsDialog(tk.Toplevel):
             default_val = config.USER_SETTINGS_SCHEMA[chiave]["default"]
             ent.delete(0, tk.END)
             ent.insert(0, str(default_val))
+        self.var_start_minimized.set(bool(config.USER_SETTINGS_SCHEMA["START_MINIMIZED"]["default"]))
         self._mostra_messaggio("Valori predefiniti caricati (clicca Save per applicare).", "#ffb74d")
 
     def salva(self):
         modello_precedente = config.GEMINI_MODEL
         valori = {chiave: ent.get().strip() for chiave, ent in self.entries.items()}
+        valori["START_MINIMIZED"] = bool(self.var_start_minimized.get())
 
         ok_s, msg_s = config.salva_user_settings(valori)
         if not ok_s:
@@ -1286,5 +1489,6 @@ class SettingsDialog(tk.Toplevel):
 
 if __name__ == "__main__":
     root = tk.Tk()
-    app = PCAgentGUI(root)
+    start_min_cli = True if "--minimized" in sys.argv else None
+    app = PCAgentGUI(root, start_minimized=start_min_cli)
     root.mainloop()

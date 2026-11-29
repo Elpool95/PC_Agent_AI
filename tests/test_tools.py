@@ -1012,3 +1012,94 @@ def test_salute_e_temperatura_storage_lhm():
     assert "52°C" in salute["D"]["etichetta"]
     assert salute["X"]["stato"] == "Bad"
     assert "8%" in salute["X"]["etichetta"]
+
+
+def test_tuning_nvidia_low_latency_e_power_management(tmp_path):
+    state_file = str(tmp_path / "gaming_state.json")
+    calls = []
+
+    def _fake_drs(sid, azione, valore=None):
+        calls.append((sid, azione, valore))
+        if azione == "get":
+            if sid == tools._NVAPI_LOW_LATENCY_ID:
+                return True, None  # non impostato -> al ripristino va fatto delete
+            if sid == tools._NVAPI_POWER_MIZER_ID:
+                return True, 5  # Optimal Power -> al ripristino va rimesso 5
+        return True, valore
+
+    with patch("modules.tools.GAMING_STATE_FILE", state_file), \
+         patch("modules.tools._nvapi_drs_setting", side_effect=_fake_drs):
+        res = tools.applica_tuning_nvidia_gaming()
+        assert res["applicato"] is True
+        assert "Low Latency ON" in res["messaggio"]
+        assert "Power Management Max Performance" in res["messaggio"]
+
+        rest = tools.ripristina_tuning_nvidia_gaming()
+        assert "ripristinato" in rest.lower()
+        assert (tools._NVAPI_LOW_LATENCY_ID, "delete", None) in calls
+        assert (tools._NVAPI_POWER_MIZER_ID, "set", 5) in calls
+        assert not os.path.exists(state_file)
+
+
+def test_esegui_batch_uac_gaming_unificato(tmp_path):
+    state_file = str(tmp_path / "gaming_state.json")
+    tools._SERVIZI_IN_PAUSA.clear()
+
+    # Nessuna azione -> nessuna elevazione
+    assert tools.esegui_batch_uac_gaming()["eseguito"] is False
+
+    # Batch unico: servizi + HAGS + Standby (1 sola chiamata ShellExecuteW)
+    with patch("modules.tools.GAMING_STATE_FILE", state_file), \
+         patch("modules.tools.e_amministratore", return_value=False), \
+         patch("modules.tools._leggi_start_type_servizio", return_value="auto"), \
+         patch("ctypes.windll.shell32.ShellExecuteW", return_value=42) as mock_uac:
+        res = tools.esegui_batch_uac_gaming(
+            servizi=["WSearch", "NonValido; calc.exe"],
+            abilita_hags_flag=True,
+            pulisci_standby=True,
+        )
+        assert res["eseguito"] is True
+        assert "1 solo prompt" in res["messaggio"]
+        mock_uac.assert_called_once()
+        cmd = mock_uac.call_args[0][3]
+        assert "sc.exe config WSearch start= disabled" in cmd
+        assert "calc.exe" not in cmd
+        assert "HwSchMode" in cmd
+        assert "_svuota_standby_list_in_process" in cmd
+
+    # Batch annullato in UAC
+    with patch("modules.tools.GAMING_STATE_FILE", state_file), \
+         patch("modules.tools.e_amministratore", return_value=False), \
+         patch("ctypes.windll.shell32.ShellExecuteW", return_value=5):
+        res_no = tools.esegui_batch_uac_gaming(abilita_hags_flag=True, pulisci_standby=True)
+        assert res_no["eseguito"] is False
+        assert "annullato" in res_no["messaggio"].lower()
+
+
+def test_analizza_e_pulisci_cache_mirata_c(tmp_path):
+    dx_dir = tmp_path / "D3DSCache"
+    nv_dir = tmp_path / "DXCache"
+    dx_dir.mkdir()
+    nv_dir.mkdir()
+    (dx_dir / "shader1.bin").write_bytes(b"x" * 2048)
+    (nv_dir / "cache1.bin").write_bytes(b"y" * 4096)
+
+    fake_dirs = [
+        ("dx_shader", "DirectX Shader Cache", str(dx_dir)),
+        ("nvidia_dxcache", "NVIDIA DXCache", str(nv_dir)),
+    ]
+    with patch("modules.tools._cartelle_cache_mirate_c", return_value=fake_dirs):
+        info = tools.analizza_cache_pulibili_c()
+        assert len(info["cartelle"]) == 2
+
+        # DAST: chiave non valida ignorata
+        res_bad = tools.pulisci_cache_mirata_c(["../../Windows/System32"])
+        assert res_bad["rimossi"] == 0
+
+        # Pulizia valida
+        res_ok = tools.pulisci_cache_mirata_c(["dx_shader", "nvidia_dxcache"])
+        assert res_ok["rimossi"] == 2
+        assert not (dx_dir / "shader1.bin").exists()
+        assert not (nv_dir / "cache1.bin").exists()
+        assert dx_dir.exists() and nv_dir.exists()
+

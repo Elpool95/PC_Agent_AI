@@ -17,7 +17,7 @@ def gui_app(tk_root):
     win = tk.Toplevel(tk_root)
     win.withdraw()
     with patch("threading.Thread") as mock_thread:
-        app = PCAgentGUI(win)
+        app = PCAgentGUI(win, enable_tray=False)
     win.update_idletasks()
     yield app, win, mock_thread
     win.destroy()
@@ -221,7 +221,8 @@ def test_gui_local_actions_and_chat_flow(gui_app):
 
     with patch("modules.tools.monitora_archiviazione", return_value=[{"unita": "C:\\", "usati_gb": 200, "totali_gb": 220, "percent": 91.0, "liberi_gb": 20}]), \
          patch("modules.tools.stato_salute_dischi", return_value={"C": {"modello": "Samsung 850 EVO", "tipo": "SSD", "bus": "SATA", "etichetta": "Good 89%", "temperatura_c": "41°C", "power_on_hours": 29000, "data_written_gb": 44870.0}}), \
-         patch("modules.tools.analizza_spazio_disco", return_value={"cartelle_analizzate": [{"cartella": "Temp", "mb": 50.0, "percorso": "C:\\Temp"}]}):
+         patch("modules.tools.analizza_spazio_disco", return_value={"cartelle_analizzate": [{"cartella": "Temp", "mb": 50.0, "percorso": "C:\\Temp"}]}), \
+         patch("modules.tools.analizza_cache_pulibili_c", return_value={"totale_mb": 5.0, "cartelle": [{"id": "dx_shader", "nome": "DirectX Shader Cache", "mb": 5.0, "percorso": "%USERPROFILE%\\D3DSCache"}]}):
         app.azione_dischi_locale()
         root.update()
         txt_disk = app.chat_area.get("1.0", tk.END)
@@ -241,8 +242,7 @@ def test_gui_local_actions_and_chat_flow(gui_app):
          patch("modules.tools._leggi_hags_attivo", return_value=False), \
          patch("modules.tools._leggi_physx_auto", return_value=False), \
          patch.object(app, "_chiedi_conferma_utente", return_value=True), \
-         patch("modules.tools.pausa_servizi_gaming", return_value="Servizi in pausa OK"), \
-         patch("modules.tools.abilita_hags", return_value="HAGS abilitato OK"):
+         patch("modules.tools.esegui_batch_uac_gaming", return_value={"eseguito": True, "messaggio": "Batch UAC (User Account Control) confermato (1 solo prompt): Servizi in pausa OK | HAGS abilitato OK ●."}) as mock_batch:
         app.azione_gaming_locale()
         root.update()
         txt = app.chat_area.get("1.0", tk.END)
@@ -250,6 +250,7 @@ def test_gui_local_actions_and_chat_flow(gui_app):
         assert "Check-up OK" in txt
         assert "Servizi in pausa OK" in txt
         assert "HAGS abilitato OK" in txt
+        mock_batch.assert_called_once_with(servizi=["WSearch"], abilita_hags_flag=True, pulisci_standby=False)
         assert "DLDSR: ATTIVO ●" in txt
         assert "PhysX NVIDIA: GPU dedicata ●" in txt
         assert "Isolamento core): OFF ●" in txt
@@ -620,5 +621,66 @@ def test_colori_telemetria_temperature_e_ping():
     assert _colore_ping_telemetria(101, "101 ms") == "#ffb74d"
     assert _colore_ping_telemetria(150, "150 ms") == "#ff5252"
     assert _colore_ping_telemetria(None, "Timeout") == "#ff5252"
+
+
+def test_rich_telemetry_row_colorazione_granulare(gui_app):
+    app, root, _ = gui_app
+    app.lbl_cpu.set_segments([
+        ("CPU: 25.0%", "#81c784"),
+        (" | ", "#81c784"),
+        ("92,0 °C", "#ff5252"),
+        (" | 45 W", "#81c784"),
+    ], summary_fg="#ff5252")
+    root.update_idletasks()
+    assert app.lbl_cpu.cget("text") == "CPU: 25.0% | 92,0 °C | 45 W"
+    assert app.lbl_cpu.cget("fg") == "#ff5252"
+    # Verifica che SOLO il segmento temperatura sia rosso mentre CPU % resta verde
+    assert app.lbl_cpu._labels[0].cget("fg") == "#81c784"
+    assert app.lbl_cpu._labels[2].cget("fg") == "#ff5252"
+
+
+def test_system_tray_dispatch_e_avvio_minimizzato(gui_app):
+    from modules.tray import WindowsTrayIcon, CMD_SHOW, CMD_GAMING, CMD_BALANCE, CMD_EXIT
+
+    app, root, _ = gui_app
+    called = []
+    tray = WindowsTrayIcon(
+        on_show=lambda: called.append("show"),
+        on_gaming=lambda: called.append("gaming"),
+        on_balance=lambda: called.append("balance"),
+        on_exit=lambda: called.append("exit"),
+    )
+    tray._dispatch_command(CMD_SHOW)
+    tray._dispatch_command(CMD_GAMING)
+    tray._dispatch_command(CMD_BALANCE)
+    tray._dispatch_command(CMD_EXIT)
+    assert called == ["show", "gaming", "balance", "exit"]
+
+    # Nascondi e mostra da tray
+    app.nascondi_in_tray()
+    assert app._window_minimized is True
+    app.mostra_da_tray()
+    assert app._window_minimized is False
+    # Chiusura con tray attiva minimizza invece di distruggere
+    fake_tray = MagicMock()
+    fake_tray.active = True
+    app.tray = fake_tray
+    app._su_chiusura_finestra()
+    assert app._window_minimized is True
+
+    # Test stop e context menu Win32 mockato su WindowsTrayIcon
+    tray._hwnd = 12345
+    tray._running = True
+    assert tray.active is True
+    with patch("ctypes.windll.user32") as mock_u32, patch("ctypes.windll.shell32") as mock_sh32:
+        mock_u32.CreatePopupMenu.return_value = 99
+        mock_u32.TrackPopupMenu.return_value = CMD_GAMING
+        tray._show_context_menu(12345)
+        assert called[-1] == "gaming"
+        tray.stop()
+        mock_sh32.Shell_NotifyIconW.assert_called_once()
+        assert tray.active is False
+
+
 
 

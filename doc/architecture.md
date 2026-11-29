@@ -25,10 +25,11 @@ PC_Agent_AI/
 │   └── testing-and-skills.md
 ├── modules/
 │   ├── __init__.py
-│   ├── agent_win11.py          # GUI Tkinter (PCAgentGUI + SettingsDialog)
+│   ├── agent_win11.py          # GUI Tkinter (PCAgentGUI, _RichTelemetryRow, SettingsDialog)
 │   ├── ai_agent.py             # Client Google Gemini + HITL + fallback modelli
 │   ├── installer.py            # Installer grafico/CLI (.venv, dipendenze, LHM, icona Desktop)
-│   └── tools.py                # Sensori hardware, dischi, rete, powercfg, servizi BG, processi, firewall
+│   ├── tools.py                # Sensori hardware, dischi, rete, NVAPI, powercfg, servizi BG, cache, firewall
+│   └── tray.py                 # Icona nativa Windows System Tray (Shell_NotifyIconW, zero dipendenze)
 ├── reports/                    # Report JUnit XML e log runtime (ignorati da Git)
 ├── tests/                      # Suite di test unitari, sicurezza e GUI
 │   ├── test_ai_agent.py

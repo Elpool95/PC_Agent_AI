@@ -1336,8 +1336,12 @@ def info_monitor_principale() -> dict:
         return {"larghezza": 0, "altezza": 0, "refresh_hz": 0, "risoluzioni_dldsr": [], "dldsr_attivo": False}
 
 
-def _nvapi_drs_frl_fps(azione: str, valore: int | None = None) -> tuple[bool, int | None]:
-    """Legge ('get'), imposta ('set') o rimuove ('delete') il Max Frame Rate globale NVIDIA (FRL_FPS) via nvapi64.dll senza UAC."""
+_NVAPI_LOW_LATENCY_ID = 0x007BA09E   # PRERENDERLIMIT_ID: 1 = Low Latency On (1 frame)
+_NVAPI_POWER_MIZER_ID = 0x1057EB71   # PREFERRED_PSTATE_ID: 1 = Prefer Maximum Performance
+
+
+def _nvapi_drs_setting(setting_id: int, azione: str, valore: int | None = None) -> tuple[bool, int | None]:
+    """Legge ('get'), imposta ('set') o rimuove ('delete') un setting globale NVIDIA DRS via nvapi64.dll senza UAC."""
     try:
         nvapi = ctypes.WinDLL("nvapi64.dll")
         qi = nvapi.nvapi_QueryInterface
@@ -1374,7 +1378,7 @@ def _nvapi_drs_frl_fps(azione: str, valore: int | None = None) -> tuple[bool, in
             setting.version = ctypes.sizeof(_NVDRS_SETTING) | (1 << 16)
 
             if azione == "get":
-                st = c_get(h_session, h_profile, _NVAPI_FRL_FPS_ID, ctypes.byref(setting))
+                st = c_get(h_session, h_profile, setting_id, ctypes.byref(setting))
                 if st == 0:
                     return True, int(setting.current.u32Value)
                 if st == -160:  # NVAPI_SETTING_NOT_FOUND
@@ -1382,16 +1386,16 @@ def _nvapi_drs_frl_fps(azione: str, valore: int | None = None) -> tuple[bool, in
                 return False, None
 
             if azione == "set":
-                fps_val = max(int(valore or 0), 0)
-                setting.settingId = _NVAPI_FRL_FPS_ID
+                u32_val = max(int(valore or 0), 0)
+                setting.settingId = setting_id
                 setting.settingType = 0
-                setting.current.u32Value = fps_val
+                setting.current.u32Value = u32_val
                 if c_set(h_session, h_profile, ctypes.byref(setting)) != 0:
                     return False, None
-                return c_save(h_session) == 0, fps_val
+                return c_save(h_session) == 0, u32_val
 
             if azione == "delete":
-                st = c_del(h_session, h_profile, _NVAPI_FRL_FPS_ID)
+                st = c_del(h_session, h_profile, setting_id)
                 if st not in (0, -160):
                     return False, None
                 return c_save(h_session) == 0, None
@@ -1401,6 +1405,73 @@ def _nvapi_drs_frl_fps(azione: str, valore: int | None = None) -> tuple[bool, in
             c_destroy(h_session)
     except Exception:
         return False, None
+
+
+def _nvapi_drs_frl_fps(azione: str, valore: int | None = None) -> tuple[bool, int | None]:
+    """Legge ('get'), imposta ('set') o rimuove ('delete') il Max Frame Rate globale NVIDIA (FRL_FPS) via nvapi64.dll senza UAC."""
+    return _nvapi_drs_setting(_NVAPI_FRL_FPS_ID, azione, valore)
+
+
+def applica_tuning_nvidia_gaming() -> dict:
+    """Imposta via NVAPI (zero UAC) Low Latency Mode = On e Power Management = Prefer Maximum Performance, salvando lo stato precedente."""
+    targets = (
+        ("low_latency", _NVAPI_LOW_LATENCY_ID, 1, "Low Latency ON"),
+        ("power_mizer", _NVAPI_POWER_MIZER_ID, 1, "Power Management Max Performance"),
+    )
+    stato = _carica_gaming_state()
+    prev_snap = stato.get("prev_nvidia_tuning")
+    snap: dict = dict(prev_snap) if isinstance(prev_snap, dict) else {}
+    applicati = []
+
+    for chiave, sid, target_val, label in targets:
+        ok_get, prev_val = _nvapi_drs_setting(sid, "get")
+        if not ok_get:
+            continue
+        if chiave not in snap:
+            snap[chiave] = {"esisteva": prev_val is not None, "valore": prev_val}
+        ok_set, _ = _nvapi_drs_setting(sid, "set", target_val)
+        if ok_set:
+            applicati.append(label)
+
+    if applicati:
+        stato["prev_nvidia_tuning"] = snap
+        _salva_gaming_state(stato)
+        return {
+            "applicato": True,
+            "impostazioni": applicati,
+            "messaggio": f"Tuning NVIDIA (NVAPI, zero UAC): {', '.join(applicati)}.",
+        }
+    return {"applicato": False, "impostazioni": [], "messaggio": ""}
+
+
+def ripristina_tuning_nvidia_gaming() -> str:
+    """Ripristina Low Latency Mode e Power Management NVIDIA allo stato precedente salvato prima della Gaming Mode."""
+    stato = _carica_gaming_state()
+    snap = stato.get("prev_nvidia_tuning")
+    if not isinstance(snap, dict) or not snap:
+        return ""
+
+    id_map = {
+        "low_latency": _NVAPI_LOW_LATENCY_ID,
+        "power_mizer": _NVAPI_POWER_MIZER_ID,
+    }
+    ripristinati = 0
+    for chiave, sid in id_map.items():
+        info = snap.get(chiave)
+        if not isinstance(info, dict):
+            continue
+        esisteva = bool(info.get("esisteva"))
+        prev_val = info.get("valore")
+        if esisteva and isinstance(prev_val, int):
+            ok, _ = _nvapi_drs_setting(sid, "set", prev_val)
+        else:
+            ok, _ = _nvapi_drs_setting(sid, "delete")
+        if ok:
+            ripristinati += 1
+
+    stato.pop("prev_nvidia_tuning", None)
+    _salva_gaming_state(stato)
+    return " Tuning NVIDIA (Low Latency/Power) ripristinato." if ripristinati else ""
 
 
 def applica_fps_cap_gaming(monitor_info: dict | None = None) -> dict:
@@ -1777,6 +1848,7 @@ def attiva_modalita_prestazioni() -> str:
 
     ottimizzazioni_reg = applica_ottimizzazioni_registro_gaming()
     fps_cap = applica_fps_cap_gaming()
+    nv_tuning = applica_tuning_nvidia_gaming()
     timer_res = imposta_timer_resolution_gaming(True)
     islc_guard = avvia_guardiano_islc()
     imposta_priorita_processo_corrente(True)
@@ -1822,6 +1894,8 @@ def attiva_modalita_prestazioni() -> str:
         righe.append(f"Ottimizzazioni Windows (HKCU): {', '.join(ottimizzazioni_reg)}.")
     if fps_cap.get("applicato") and fps_cap.get("messaggio"):
         righe.append(fps_cap["messaggio"])
+    if nv_tuning.get("applicato") and nv_tuning.get("messaggio"):
+        righe.append(nv_tuning["messaggio"])
     if timer_res.get("messaggio"):
         righe.append(timer_res["messaggio"])
     if islc_guard:
@@ -1858,6 +1932,7 @@ def ripristina_modalita_bilanciata() -> str:
     )
     ripristinati = ripristina_ottimizzazioni_registro_gaming()
     extra_fps = ripristina_fps_cap_gaming()
+    extra_nv = ripristina_tuning_nvidia_gaming()
     timer_rest = imposta_timer_resolution_gaming(False)
     extra_timer = timer_rest.get("messaggio", "") if timer_rest else ""
     ferma_guardiano_islc()
@@ -1870,7 +1945,7 @@ def ripristina_modalita_bilanciata() -> str:
     _salva_gaming_state(stato)
 
     extra_reg = f" Ripristinate {ripristinati} impostazioni Windows (notifiche/GameBar)." if ripristinati else ""
-    return f"Piano energetico riportato su '{target_nome}'.{extra_reg}{extra_fps}{extra_timer} Telemetria standard ({TELEMETRY_INTERVAL_NORMAL}s) e priorità normale ripristinate."
+    return f"Piano energetico riportato su '{target_nome}'.{extra_reg}{extra_fps}{extra_nv}{extra_timer} Telemetria standard ({TELEMETRY_INTERVAL_NORMAL}s) e priorità normale ripristinate."
 
 
 _SERVIZI_IN_PAUSA: list[str] = []
@@ -2211,6 +2286,80 @@ def riavvia_servizi_gaming(servizi: list[str] | None = None) -> str:
         return f"Errore durante il riavvio dei servizi: {e}"
 
 
+def esegui_batch_uac_gaming(
+    servizi: list[str] | None = None,
+    abilita_hags_flag: bool = False,
+    pulisci_standby: bool = False,
+) -> dict:
+    """Esegue in un unico prompt UAC (User Account Control) le azioni elevate confermate in Gaming Mode."""
+    candidati = [s for s in (servizi or []) if s in GAMING_PAUSABLE_SERVICES]
+    if not candidati and not abilita_hags_flag and not pulisci_standby:
+        return {"eseguito": False, "messaggio": ""}
+
+    comandi: list[str] = []
+    descrizioni: list[str] = []
+    stato = _carica_gaming_state()
+    saved_types = stato.get("servizi_start_type")
+    start_types: dict[str, str] = dict(saved_types) if isinstance(saved_types, dict) else {}
+
+    if candidati:
+        for s in candidati:
+            if s not in start_types or start_types[s] not in _VALID_SC_START_TYPES:
+                cur_type = _leggi_start_type_servizio(s)
+                start_types[s] = cur_type if cur_type in _VALID_SC_START_TYPES else _DEFAULT_SERVICE_START_TYPES.get(s, "auto")
+            comandi.append(f"sc.exe config {s} start= disabled | Out-Null")
+        comandi.append(f"Stop-Service -Name {','.join(candidati)} -Force -ErrorAction SilentlyContinue")
+        descrizioni.append(f"Servizi BG in pausa e bloccati ({len(candidati)}): {', '.join(candidati)}")
+
+    if abilita_hags_flag:
+        comandi.append(
+            "reg.exe add HKLM\\SYSTEM\\CurrentControlSet\\Control\\GraphicsDrivers "
+            "/v HwSchMode /t REG_DWORD /d 2 /f | Out-Null"
+        )
+        descrizioni.append("HAGS abilitato (richiede riavvio PC)")
+
+    standby_in_process = False
+    if pulisci_standby:
+        if e_amministratore():
+            standby_in_process = _svuota_standby_list_in_process()
+            if standby_in_process:
+                descrizioni.append("Standby List RAM svuotata (in-process)")
+        else:
+            py_exe = sys.executable.replace("'", "''")
+            comandi.append(
+                f"& '{py_exe}' -c 'from modules.tools import _svuota_standby_list_in_process; _svuota_standby_list_in_process()'"
+            )
+            descrizioni.append("Standby List RAM svuotata (stile ISLC)")
+
+    if not comandi:
+        return {
+            "eseguito": standby_in_process,
+            "messaggio": f"Ottimizzazioni applicate: {'; '.join(descrizioni)} ●." if descrizioni else "",
+        }
+
+    parametri = f'-NoProfile -WindowStyle Hidden -Command "{"; ".join(comandi)}"'
+    try:
+        ret = ctypes.windll.shell32.ShellExecuteW(None, "runas", "powershell.exe", parametri, BASE_DIR, 0)
+        if ret > 32:
+            if candidati:
+                for s in candidati:
+                    if s not in _SERVIZI_IN_PAUSA:
+                        _SERVIZI_IN_PAUSA.append(s)
+                stato["servizi_in_pausa"] = _servizi_salvati_da_riavviare()
+                stato["servizi_start_type"] = start_types
+                _salva_gaming_state(stato)
+            return {
+                "eseguito": True,
+                "messaggio": f"Batch UAC (User Account Control) confermato (1 solo prompt): {' | '.join(descrizioni)} ●.",
+            }
+        return {
+            "eseguito": False,
+            "messaggio": "Batch ottimizzazioni annullato nella finestra UAC (User Account Control) ○.",
+        }
+    except Exception as e:
+        return {"eseguito": False, "messaggio": f"Errore durante il batch UAC: {e}"}
+
+
 def _leggi_hags_attivo() -> bool | None:
     """Legge lo stato di HAGS (Hardware-Accelerated GPU Scheduling) dal registro HKLM (solo lettura)."""
     try:
@@ -2513,6 +2662,105 @@ def pulisci_file_temporanei() -> str:
         except Exception:
             pass
     return f"Pulizia completata: rimossi {rimossi} elementi temporanei."
+
+
+def _dimensione_dir_mb(percorso: str, max_file: int = 6000) -> float:
+    """Calcola la dimensione approssimativa (in MB) di una cartella limitando il numero di file scansionati."""
+    tot_bytes = 0
+    contati = 0
+    try:
+        for radice, _, files in os.walk(percorso):
+            for f in files:
+                contati += 1
+                if contati > max_file:
+                    return tot_bytes / (1024 * 1024)
+                try:
+                    tot_bytes += os.path.getsize(os.path.join(radice, f))
+                except OSError:
+                    pass
+    except Exception:
+        pass
+    return tot_bytes / (1024 * 1024)
+
+
+def _cartelle_cache_mirate_c() -> list[tuple[str, str, str]]:
+    """Allowlist fissa di cartelle cache sicure pulibili su C: (id, nome leggibile, percorso assoluto)."""
+    local_app = os.environ.get("LOCALAPPDATA", "")
+    win_dir = os.environ.get("WINDIR", r"C:\Windows")
+    candidati = [
+        ("dx_shader", "DirectX Shader Cache", os.path.join(local_app, "D3DSCache") if local_app else ""),
+        ("nvidia_dxcache", "NVIDIA DXCache", os.path.join(local_app, "NVIDIA", "DXCache") if local_app else ""),
+        ("nvidia_glcache", "NVIDIA GLCache", os.path.join(local_app, "NVIDIA", "GLCache") if local_app else ""),
+        ("win_temp", "Windows Temp", os.path.join(win_dir, "Temp")),
+        ("user_temp", "Temp Utente", tempfile.gettempdir()),
+    ]
+    return [(cid, nome, path) for cid, nome, path in candidati if path and os.path.isdir(path)]
+
+
+def analizza_cache_pulibili_c() -> dict:
+    """Calcola la dimensione (MB) delle principali cache sicure pulibili su C: (DirectX, NVIDIA DX/GLCache, Temp)."""
+    risultati = []
+    totale_mb = 0.0
+    for cid, nome, path in _cartelle_cache_mirate_c():
+        mb = _dimensione_dir_mb(path, max_file=6000)
+        totale_mb += mb
+        risultati.append({
+            "id": cid,
+            "nome": nome,
+            "mb": round(mb, 1),
+            "percorso": maschera_percorso_utente(path),
+        })
+    risultati.sort(key=lambda x: x["mb"], reverse=True)
+    return {"totale_mb": round(totale_mb, 1), "cartelle": risultati}
+
+
+def pulisci_cache_mirata_c(chiavi: list[str] | None = None) -> dict:
+    """Pulisce in modo sicuro file non in uso nelle cache mirate su C: (allowlist fissa: DirectX, NVIDIA, Temp)."""
+    disponibili = _cartelle_cache_mirate_c()
+    valid_ids = {cid for cid, _, _ in disponibili}
+    selezionate = valid_ids if chiavi is None else {c for c in chiavi if c in valid_ids}
+    if not selezionate:
+        return {"rimossi": 0, "mb_liberati": 0.0, "messaggio": "Nessuna cartella cache valida selezionata."}
+
+    rimossi = 0
+    bytes_liberati = 0
+    pulite = []
+    for cid, nome, path in disponibili:
+        if cid not in selezionate:
+            continue
+        rimossi_dir = 0
+        try:
+            entries = os.listdir(path)
+        except Exception:
+            continue
+        for item in entries:
+            full_p = os.path.join(path, item)
+            try:
+                if os.path.isfile(full_p) or os.path.islink(full_p):
+                    sz = os.path.getsize(full_p) if not os.path.islink(full_p) else 0
+                    os.unlink(full_p)
+                    bytes_liberati += sz
+                    rimossi += 1
+                    rimossi_dir += 1
+                elif os.path.isdir(full_p):
+                    sz = int(_dimensione_dir_mb(full_p, max_file=1500) * 1024 * 1024)
+                    shutil.rmtree(full_p)
+                    bytes_liberati += sz
+                    rimossi += 1
+                    rimossi_dir += 1
+            except Exception:
+                pass
+        if rimossi_dir > 0:
+            pulite.append(nome)
+
+    mb_lib = round(bytes_liberati / (1024 * 1024), 1)
+    dettaglio = f" ({', '.join(pulite)})" if pulite else ""
+    return {
+        "rimossi": rimossi,
+        "mb_liberati": mb_lib,
+        "cartelle_pulite": pulite,
+        "messaggio": f"Pulizia cache mirata su C: completata{dettaglio}: rimossi {rimossi} elementi (~{mb_lib} MB liberati).",
+    }
 
 _REGOLA_FIREWALL_LHM = "PC_Agent_AI_Block_LHM_8085"
 

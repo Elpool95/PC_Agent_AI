@@ -52,6 +52,14 @@ class GeminiAgent:
                 return "Operazione annullata dall'utente."
             return tools.pulisci_file_temporanei()
 
+        def pulisci_cache_mirata_c() -> str:
+            """Pulisce in modo sicuro le cache pesanti su C: (DirectX Shader Cache, NVIDIA DX/GLCache, Temp) previa conferma utente."""
+            if not self._richiedi_conferma(
+                "Eseguire la pulizia mirata delle cache sicure su C: (DirectX Shader Cache, NVIDIA DX/GLCache, Temp)?"
+            ):
+                return "Operazione annullata dall'utente."
+            return tools.pulisci_cache_mirata_c()["messaggio"]
+
         def blocca_lhm_da_lan() -> str:
             """Crea una regola Windows Firewall per bloccare la porta 8085 di LHM dalla LAN previa conferma utente."""
             if not self._richiedi_conferma("Creare una regola Windows Firewall (richiederà UAC — User Account Control) per bloccare l'accesso esterno alla porta 8085 di LibreHardwareMonitor?"):
@@ -65,6 +73,7 @@ class GeminiAgent:
             tools.monitora_archiviazione,
             tools.stato_salute_dischi,
             tools.analizza_spazio_disco,
+            tools.analizza_cache_pulibili_c,
             tools.info_banchi_ram,
             tools.info_rete_attiva,
             tools.misura_ping,
@@ -77,6 +86,7 @@ class GeminiAgent:
             attiva_modalita_prestazioni,
             tools.ripristina_modalita_bilanciata,
             pulisci_file_temporanei,
+            pulisci_cache_mirata_c,
             blocca_lhm_da_lan,
         ]
 
