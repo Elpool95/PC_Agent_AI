@@ -6,6 +6,7 @@ import threading
 import time
 import tkinter as tk
 from tkinter import messagebox, scrolledtext
+import webbrowser
 import psutil
 from config import settings as config
 from modules import tools
@@ -933,11 +934,23 @@ class SettingsDialog(tk.Toplevel):
         )
         self.btn_toggle_key.pack(side=tk.RIGHT)
 
+        hint_row = tk.Frame(sec_ai, bg="#252526")
+        hint_row.pack(fill=tk.X, pady=(0, 8))
         tk.Label(
-            sec_ai,
-            text="Lascia vuoto per mantenere la chiave attuale. Ottienila su aistudio.google.com/apikey",
+            hint_row,
+            text="Lascia vuoto per mantenere la chiave attuale. Ottienila su ",
             bg="#252526", fg="#9e9e9e", font=("Segoe UI", 8), anchor="w"
-        ).pack(fill=tk.X, pady=(0, 8))
+        ).pack(side=tk.LEFT)
+        self.lbl_api_link = tk.Label(
+            hint_row,
+            text="aistudio.google.com/apikey",
+            bg="#252526", fg="#4fc3f7", font=("Segoe UI", 8, "underline"),
+            cursor="hand2"
+        )
+        self.lbl_api_link.pack(side=tk.LEFT)
+        self.lbl_api_link.bind("<Button-1>", lambda _e: self._apri_aistudio())
+        self.lbl_api_link.bind("<Enter>", lambda _e: self.lbl_api_link.config(fg="#81d4fa"))
+        self.lbl_api_link.bind("<Leave>", lambda _e: self.lbl_api_link.config(fg="#4fc3f7"))
 
         mod_row = tk.Frame(sec_ai, bg="#252526")
         mod_row.pack(fill=tk.X)
@@ -992,6 +1005,10 @@ class SettingsDialog(tk.Toplevel):
         self._mostra_key = not self._mostra_key
         self.entry_api_key.config(show="" if self._mostra_key else "•")
         self.btn_toggle_key.config(text="Hide" if self._mostra_key else "Show")
+
+    def _apri_aistudio(self):
+        """Apre la pagina ufficiale di Google AI Studio nel browser predefinito."""
+        webbrowser.open_new_tab("https://aistudio.google.com/apikey")
 
     def ripristina_default(self):
         for chiave, ent in self.entries.items():

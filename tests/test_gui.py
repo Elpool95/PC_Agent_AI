@@ -431,6 +431,12 @@ def test_gui_settings_dialog_flusso_completo(gui_app, tmp_path):
     dlg._toggle_api_key()
     assert dlg.entry_api_key.cget("show") == "•"
 
+    # Link cliccabile Google AI Studio
+    assert dlg.lbl_api_link.cget("cursor") == "hand2"
+    with patch("webbrowser.open_new_tab") as mock_open:
+        dlg._apri_aistudio()
+        mock_open.assert_called_once_with("https://aistudio.google.com/apikey")
+
     # Reset default
     dlg.entries["CPU_WARN"].delete(0, tk.END)
     dlg.entries["CPU_WARN"].insert(0, "77")
