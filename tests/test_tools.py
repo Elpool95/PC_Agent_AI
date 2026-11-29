@@ -1113,3 +1113,68 @@ def test_analizza_e_pulisci_cache_mirata_c(tmp_path):
         assert not (nv_dir / "cache1.bin").exists()
         assert dx_dir.exists() and nv_dir.exists()
 
+
+def test_esegui_trim_ssd_validation_and_dast():
+    # DAST: input vuoti, command injection, path traversal, lettere multiple
+    for bad in ("", "   ", "C & calc", "C; calc.exe", "..\\..", "CD", "1:", "C:\\Windows"):
+        res = tools.esegui_trim_ssd(bad)
+        assert "non valida" in res.lower()
+
+    # Unità non montata
+    with patch("modules.tools.elenca_lettere_dischi", return_value=["C", "D"]):
+        res_missing = tools.esegui_trim_ssd("Z:")
+        assert "non è presente" in res_missing.lower()
+
+    # Blocco su HDD meccanico
+    hdd_info = {"D": {"modello": "Seagate Barracuda", "tipo": "HDD", "bus": "SATA"}}
+    with patch("modules.tools.elenca_lettere_dischi", return_value=["C", "D"]), \
+         patch("modules.tools.mappa_info_dischi_fisici", return_value=hdd_info):
+        res_hdd = tools.esegui_trim_ssd("d:\\")
+        assert "bloccata" in res_hdd.lower()
+        assert "hdd" in res_hdd.lower()
+
+
+def test_esegui_trim_ssd_admin_and_uac():
+    ssd_info = {"C": {"modello": "Samsung SSD 850 EVO", "tipo": "SSD", "bus": "SATA"}}
+
+    # Caso 1: già Amministratore -> subprocess.run(["defrag", "C:", "/L", "/V"], ...)
+    fake_ok = SimpleNamespace(returncode=0, stdout="Operazione completata.\nSpazio ritagliato: 100%", stderr="")
+    with patch("modules.tools.elenca_lettere_dischi", return_value=["C"]), \
+         patch("modules.tools.mappa_info_dischi_fisici", return_value=ssd_info), \
+         patch("modules.tools.e_amministratore", return_value=True), \
+         patch("subprocess.run", return_value=fake_ok) as mock_run:
+        res_admin = tools.esegui_trim_ssd("c:")
+        assert "completato" in res_admin.lower()
+        assert "Samsung SSD 850 EVO" in res_admin
+        assert mock_run.call_args[0][0] == ["defrag", "C:", "/L", "/V"]
+
+    # Caso 2: già Amministratore ma defrag restituisce errore
+    fake_err = SimpleNamespace(returncode=1, stdout="", stderr="Accesso negato")
+    with patch("modules.tools.elenca_lettere_dischi", return_value=["C"]), \
+         patch("modules.tools.mappa_info_dischi_fisici", return_value=ssd_info), \
+         patch("modules.tools.e_amministratore", return_value=True), \
+         patch("subprocess.run", return_value=fake_err):
+        res_err = tools.esegui_trim_ssd("C")
+        assert "errore" in res_err.lower()
+
+    # Caso 3: Utente standard -> elevazione puntuale UAC confermata
+    with patch("modules.tools.elenca_lettere_dischi", return_value=["C"]), \
+         patch("modules.tools.mappa_info_dischi_fisici", return_value=ssd_info), \
+         patch("modules.tools.e_amministratore", return_value=False), \
+         patch("ctypes.windll.shell32.ShellExecuteW", return_value=42) as mock_uac:
+        res_uac = tools.esegui_trim_ssd("C")
+        assert "uac confermata" in res_uac.lower()
+        assert "Samsung SSD 850 EVO" in res_uac
+        assert mock_uac.call_args[0][1] == "runas"
+        assert mock_uac.call_args[0][2] == "defrag.exe"
+        assert mock_uac.call_args[0][3] == "C: /L /V"
+
+    # Caso 4: Utente standard -> UAC annullato
+    with patch("modules.tools.elenca_lettere_dischi", return_value=["C"]), \
+         patch("modules.tools.mappa_info_dischi_fisici", return_value=ssd_info), \
+         patch("modules.tools.e_amministratore", return_value=False), \
+         patch("ctypes.windll.shell32.ShellExecuteW", return_value=5):
+        res_cancel = tools.esegui_trim_ssd("C")
+        assert "annullata" in res_cancel.lower()
+
+

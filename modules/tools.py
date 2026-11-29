@@ -2880,3 +2880,66 @@ def sblocca_lhm_da_lan() -> str:
         return "Operazione annullata dall'utente nella finestra UAC di Windows."
     except Exception as e:
         return f"Errore durante la rimozione della regola Firewall: {e}"
+
+
+def esegui_trim_ssd(lettera: str = "C") -> str:
+    """Esegue il comando TRIM (ReTrim) su un'unità SSD Windows tramite defrag.exe /L (richiede privilegi Admin o UAC)."""
+    raw = str(lettera or "").strip()
+    if not raw:
+        return "Lettera di unità non valida: specificare una singola lettera di disco (es. 'C')."
+
+    # Normalizza formati comuni ('c', 'C:', 'C:\\') rifiutando qualsiasi input anomalo o injection
+    if not re.fullmatch(r"[A-Za-z](?::(?:\\)?)?", raw):
+        return f"Lettera di unità non valida: '{raw}'. Specificare una singola lettera di disco (es. 'C')."
+
+    lettera_clean = raw[0].upper()
+    lettere_montate = elenca_lettere_dischi()
+    if lettera_clean not in lettere_montate:
+        disponibili = ", ".join(lettere_montate) if lettere_montate else "nessuna"
+        return f"L'unità {lettera_clean}: non è presente o non è montata. Unità disponibili: {disponibili}."
+
+    info_dischi = mappa_info_dischi_fisici([lettera_clean])
+    info = info_dischi.get(lettera_clean, {})
+    tipo = str(info.get("tipo") or "").upper()
+    bus = str(info.get("bus") or "").upper()
+    modello = info.get("modello") or f"unità {lettera_clean}:"
+
+    if info and tipo == "HDD" and bus != "NVME":
+        return (
+            f"Operazione bloccata: l'unità {lettera_clean}: ({modello}) è un HDD meccanico, non un SSD. "
+            "Il comando TRIM è riservato agli SSD."
+        )
+
+    if e_amministratore():
+        try:
+            res = subprocess.run(
+                ["defrag", f"{lettera_clean}:", "/L", "/V"],
+                capture_output=True,
+                text=True,
+                encoding="cp850",
+                errors="ignore",
+                timeout=120,
+                creationflags=NO_WINDOW,
+            )
+            if res.returncode == 0:
+                righe = [r.strip() for r in (res.stdout or "").splitlines() if r.strip()]
+                riepilogo = " | ".join(righe[-3:]) if righe else "Operazione completata."
+                return f"TRIM (ReTrim) completato su {lettera_clean}: ({modello}). {riepilogo}"
+            dettaglio = (res.stderr or res.stdout or "").strip() or f"codice {res.returncode}"
+            return f"Errore durante il TRIM su {lettera_clean}: ({modello}): {dettaglio}"
+        except subprocess.TimeoutExpired:
+            return f"Timeout durante l'esecuzione del TRIM su {lettera_clean}: ({modello})."
+        except Exception as e:
+            return f"Errore durante l'esecuzione del TRIM su {lettera_clean}:: {e}"
+
+    parametri = f"{lettera_clean}: /L /V"
+    try:
+        ret = ctypes.windll.shell32.ShellExecuteW(None, "runas", "defrag.exe", parametri, None, 0)
+        if ret > 32:
+            return (
+                f"Richiesta UAC confermata: comando TRIM (ReTrim) avviato su {lettera_clean}: ({modello}) "
+                "tramite defrag.exe /L. L'operazione si completerà in background in pochi secondi."
+            )
+        return "Operazione annullata dall'utente nella finestra UAC di Windows."
+    except Exception as e:
+        return f"Errore durante l'avvio elevato del TRIM su {lettera_clean}:: {e}"

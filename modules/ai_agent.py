@@ -66,6 +66,15 @@ class GeminiAgent:
                 return "Operazione annullata dall'utente."
             return tools.blocca_lhm_da_lan()
 
+        def esegui_trim_ssd(lettera: str = "C") -> str:
+            """Esegue il comando TRIM (ReTrim) su un'unità SSD Windows (es. 'C') previa conferma utente (può richiedere UAC)."""
+            lettera_disp = str(lettera or "").strip().rstrip(":\\").upper() or "?"
+            if not self._richiedi_conferma(
+                f"Eseguire il comando TRIM (ReTrim SSD) sull'unità {lettera_disp}:? (Può richiedere conferma UAC)"
+            ):
+                return "Operazione annullata dall'utente."
+            return tools.esegui_trim_ssd(lettera)
+
         return [
             tools.analizza_sistema,
             tools.leggi_sensori_cpu,
@@ -88,6 +97,7 @@ class GeminiAgent:
             pulisci_file_temporanei,
             pulisci_cache_mirata_c,
             blocca_lhm_da_lan,
+            esegui_trim_ssd,
         ]
 
     def _costruisci_config(self):
@@ -102,11 +112,11 @@ class GeminiAgent:
             f"Sei un Agent AI di ottimizzazione per {win_ver} su un PC con {cpu_nome} ({cpu_core} core), "
             f"{ram_gb} GB di RAM e {gpu_nome}. Rispondi in italiano in modo conciso e pratico. "
             "Usa gli strumenti disponibili per analizzare CPU/RAM/banchi RAM/ventole, monitorare la GPU, "
-            "controllare dischi e spazio occupato, verificare rete e ping, controllare versioni di Windows/driver, "
+            "controllare dischi, spazio occupato ed eseguire TRIM sugli SSD, verificare rete e ping, controllare versioni di Windows/driver, "
             "gestire app all'avvio, terminare processi bloccati in modo sicuro, attivare la modalità prestazioni, "
             "pulire file temporanei o ripristinare il piano bilanciato. Non chiudere né suggerire mai di "
             "disabilitare i processi protetti configurati (es. Riot Vanguard, Riot Client, Discord, Steam). "
-            "Prima di disabilitare un'app all'avvio o terminare un processo, chiedi sempre conferma esplicita all'utente."
+            "Prima di disabilitare un'app all'avvio, terminare un processo o eseguire TRIM su un SSD, chiedi sempre conferma esplicita all'utente."
         )
         return types.GenerateContentConfig(
             system_instruction=istruzioni,
