@@ -1,0 +1,326 @@
+# Copyright (c) 2026 Elpool95
+# SPDX-License-Identifier: MIT
+
+import io
+import json
+import os
+import tkinter as tk
+import zipfile
+from unittest.mock import MagicMock, patch
+
+import pytest
+
+from modules import installer
+
+
+class _FakeHTTPResponse:
+    def __init__(self, data: bytes, url: str = "https://github.com/LibreHardwareMonitor/LibreHardwareMonitor/releases/download/v0.9.4/LibreHardwareMonitor-net472.zip", status: int = 200):
+        self._buf = io.BytesIO(data)
+        self._url = url
+        self.status = status
+        self.headers = {"Content-Length": str(len(data))}
+
+    def read(self, n: int = -1) -> bytes:
+        return self._buf.read(n)
+
+    def geturl(self) -> str:
+        return self._url
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, exc_type, exc, tb):
+        return False
+
+
+def _crea_zip_bytes(entries: dict[str, bytes]) -> bytes:
+    buf = io.BytesIO()
+    with zipfile.ZipFile(buf, "w", zipfile.ZIP_DEFLATED) as zf:
+        for name, content in entries.items():
+            zf.writestr(name, content)
+    return buf.getvalue()
+
+
+def test_is_trusted_https_url_allowlist():
+    assert installer._is_trusted_https_url(
+        "https://api.github.com/repos/LibreHardwareMonitor/LibreHardwareMonitor/releases/latest"
+    )
+    assert installer._is_trusted_https_url(
+        "https://github.com/LibreHardwareMonitor/LibreHardwareMonitor/releases/download/v0.9.4/LHM.zip"
+    )
+    assert installer._is_trusted_https_url("https://objects.githubusercontent.com/file.zip")
+    # DAST: URL non HTTPS, domini esterni o input malformati bloccati
+    assert not installer._is_trusted_https_url("http://github.com/file.zip")
+    assert not installer._is_trusted_https_url("https://evil.example.com/LHM.zip")
+    assert not installer._is_trusted_https_url("file:///C:/Windows/System32/cmd.exe")
+    assert not installer._is_trusted_https_url("")
+    assert not installer._is_trusted_https_url("not a url")
+
+
+def test_trova_lhm_locale_esistente(tmp_path):
+    lhm_exe = tmp_path / "tools" / "LibreHardwareMonitor" / "LibreHardwareMonitor.exe"
+    lhm_exe.parent.mkdir(parents=True)
+    lhm_exe.write_bytes(b"MZ")
+
+    trovato = installer.trova_libre_hardware_monitor(base_dir=str(tmp_path))
+    assert trovato == str(lhm_exe)
+
+
+def test_trova_lhm_non_presente_e_attivo(tmp_path):
+    with (
+        patch.dict(os.environ, {"ProgramFiles": str(tmp_path / "pf"), "ProgramFiles(x86)": str(tmp_path / "pf86"), "LOCALAPPDATA": str(tmp_path / "local"), "SystemDrive": str(tmp_path / "sys")}, clear=False),
+        patch("shutil.which", return_value=None),
+        patch.object(installer, "_lhm_web_server_attivo", return_value=False),
+        patch.object(installer, "_lhm_processo_attivo", return_value=False),
+    ):
+        assert installer.trova_libre_hardware_monitor(base_dir=str(tmp_path)) is None
+
+    with (
+        patch.dict(os.environ, {"ProgramFiles": str(tmp_path / "pf"), "ProgramFiles(x86)": str(tmp_path / "pf86"), "LOCALAPPDATA": str(tmp_path / "local"), "SystemDrive": str(tmp_path / "sys")}, clear=False),
+        patch("shutil.which", return_value=None),
+        patch.object(installer, "_lhm_web_server_attivo", return_value=True),
+    ):
+        assert "8085" in installer.trova_libre_hardware_monitor(base_dir=str(tmp_path))
+
+    with (
+        patch.dict(os.environ, {"ProgramFiles": str(tmp_path / "pf"), "ProgramFiles(x86)": str(tmp_path / "pf86"), "LOCALAPPDATA": str(tmp_path / "local"), "SystemDrive": str(tmp_path / "sys")}, clear=False),
+        patch("shutil.which", return_value=None),
+        patch.object(installer, "_lhm_web_server_attivo", return_value=False),
+        patch.object(installer, "_lhm_processo_attivo", return_value=True),
+    ):
+        assert "esecuzione" in installer.trova_libre_hardware_monitor(base_dir=str(tmp_path))
+
+
+def test_estrai_zip_sicuro_blocca_zip_slip(tmp_path):
+    malicious_zip = tmp_path / "evil.zip"
+    malicious_zip.write_bytes(_crea_zip_bytes({"../../evil.exe": b"bad"}))
+
+    with pytest.raises(ValueError, match="Percorso non sicuro"):
+        installer._estrai_zip_sicuro(str(malicious_zip), str(tmp_path / "out"))
+
+
+def test_scarica_lhm_successo_e_progress(tmp_path):
+    release_json = json.dumps({
+        "tag_name": "v0.9.4",
+        "assets": [
+            {
+                "name": "LibreHardwareMonitor-net472.zip",
+                "browser_download_url": "https://github.com/LibreHardwareMonitor/LibreHardwareMonitor/releases/download/v0.9.4/LibreHardwareMonitor-net472.zip",
+            }
+        ],
+    }).encode("utf-8")
+    zip_bytes = _crea_zip_bytes({
+        "LibreHardwareMonitor.exe": b"MZ_FAKE_EXE",
+        "LibreHardwareMonitorLib.dll": b"DLL",
+    })
+
+    progress_vals = []
+    responses = [
+        _FakeHTTPResponse(release_json, url=installer.LHM_GITHUB_API_LATEST),
+        _FakeHTTPResponse(zip_bytes),
+    ]
+
+    with patch("urllib.request.urlopen", side_effect=responses):
+        res = installer.scarica_libre_hardware_monitor(
+            dest_dir=str(tmp_path / "lhm"),
+            on_progress=progress_vals.append,
+        )
+
+    assert res["ok"] is True
+    assert res["version"] == "v0.9.4"
+    assert res["path"].endswith("LibreHardwareMonitor.exe")
+    assert os.path.isfile(res["path"])
+    assert 100 in progress_vals
+
+
+def test_scarica_lhm_blocca_redirect_non_attendibile(tmp_path):
+    release_json = json.dumps({
+        "tag_name": "v0.9.4",
+        "assets": [
+            {
+                "name": "LibreHardwareMonitor.zip",
+                "browser_download_url": "https://github.com/LibreHardwareMonitor/LibreHardwareMonitor/releases/download/v0.9.4/LibreHardwareMonitor.zip",
+            }
+        ],
+    }).encode("utf-8")
+    responses = [
+        _FakeHTTPResponse(release_json, url=installer.LHM_GITHUB_API_LATEST),
+        _FakeHTTPResponse(b"fake", url="https://malicious.example.org/payload.zip"),
+    ]
+
+    with patch("urllib.request.urlopen", side_effect=responses):
+        res = installer.scarica_libre_hardware_monitor(dest_dir=str(tmp_path / "lhm"))
+
+    assert res["ok"] is False
+    assert "non attendibile" in res["messaggio"]
+
+
+def test_scarica_lhm_errore_rete_controllato(tmp_path):
+    with patch("urllib.request.urlopen", side_effect=OSError("offline")):
+        res = installer.scarica_libre_hardware_monitor(dest_dir=str(tmp_path / "lhm"))
+    assert res["ok"] is False
+    assert "Impossibile interrogare GitHub" in res["messaggio"]
+
+
+def test_step_verifica_lhm_gia_installato_vs_download_vs_offline(tmp_path):
+    logs = []
+    with patch.object(installer, "trova_libre_hardware_monitor", return_value="C:\\LHM\\LibreHardwareMonitor.exe"):
+        stato, msg = installer.step_verifica_lhm(str(tmp_path), log_cb=logs.append)
+    assert stato == "ok"
+    assert "già presente" in msg
+
+    with (
+        patch.object(installer, "trova_libre_hardware_monitor", return_value=None),
+        patch.object(installer, "scarica_libre_hardware_monitor", return_value={"ok": True, "path": "x", "version": "v1", "messaggio": "ok"}),
+    ):
+        stato, _ = installer.step_verifica_lhm(str(tmp_path), log_cb=logs.append)
+    assert stato == "ok"
+
+    with (
+        patch.object(installer, "trova_libre_hardware_monitor", return_value=None),
+        patch.object(installer, "scarica_libre_hardware_monitor", return_value={"ok": False, "path": None, "version": None, "messaggio": "offline"}),
+    ):
+        stato, msg = installer.step_verifica_lhm(str(tmp_path), log_cb=logs.append)
+    assert stato == "warn"
+    assert "opzionale" in msg
+
+
+def test_steps_venv_deps_env_shortcut(tmp_path):
+    # .env creation
+    cfg_dir = tmp_path / "config"
+    cfg_dir.mkdir()
+    (cfg_dir / ".env.example").write_text("GEMINI_API_KEY=\n", encoding="utf-8")
+    ok, _ = installer.step_configura_env(str(tmp_path))
+    assert ok is True
+    assert (cfg_dir / ".env").is_file()
+    # Seconda chiamata: già presente
+    ok2, msg2 = installer.step_configura_env(str(tmp_path))
+    assert ok2 is True and "già configurato" in msg2
+
+    # .venv già presente
+    venv_py = tmp_path / ".venv" / "Scripts" / "python.exe"
+    venv_py.parent.mkdir(parents=True)
+    venv_py.write_bytes(b"")
+    ok_v, msg_v = installer.step_crea_venv(str(tmp_path))
+    assert ok_v is True and "già presente" in msg_v
+
+    # Dipendenze
+    (tmp_path / "requirements.txt").write_text("psutil\n", encoding="utf-8")
+    mock_ok = MagicMock(returncode=0, stdout="", stderr="")
+    with patch("subprocess.run", return_value=mock_ok):
+        ok_d, _ = installer.step_installa_dipendenze(str(tmp_path))
+        stato_lnk, _ = installer.step_crea_collegamento_desktop(str(tmp_path))
+    assert ok_d is True
+    assert stato_lnk == "ok"
+
+
+def test_esegui_cli_successo(tmp_path):
+    with (
+        patch.object(installer, "step_crea_venv", return_value=(True, "ok")),
+        patch.object(installer, "step_installa_dipendenze", return_value=(True, "ok")),
+        patch.object(installer, "step_verifica_lhm", return_value=("ok", "ok")),
+        patch.object(installer, "step_configura_env", return_value=(True, "ok")),
+        patch.object(installer, "step_crea_collegamento_desktop", return_value=("ok", "ok")),
+    ):
+        assert installer.esegui_cli(str(tmp_path)) == 0
+
+
+@pytest.fixture(scope="module")
+def tk_root():
+    root = tk.Tk()
+    root.withdraw()
+    yield root
+    root.destroy()
+
+
+def test_installer_gui_layout_e_avanzamento(tk_root, tmp_path):
+    win = tk.Toplevel(tk_root)
+    win.withdraw()
+    try:
+        gui = installer.InstallerGUI(win, base_dir=str(tmp_path), auto_start=False)
+        win.update_idletasks()
+
+        # Tutti i 5 step devono essere presenti nella UI
+        assert set(gui.step_labels.keys()) == {"venv", "deps", "lhm", "env", "shortcut"}
+        assert gui.lbl_percentuale.cget("text") == "0%"
+        assert gui.btn_chiudi.master.pack_info()["side"] == "bottom"
+
+        # Verifica aggiornamento progress bar e stati step
+        gui._aggiorna_progresso_ui(65, "[3/5] Download LibreHardwareMonitor (32%)...")
+        gui._aggiorna_step_ui("venv", "ok")
+        gui._aggiorna_step_ui("lhm", "running")
+        gui._scrivi_log_ui("Test log installazione")
+        win.update_idletasks()
+
+        assert gui.lbl_percentuale.cget("text") == "65%"
+        assert gui.progress["value"] == 65
+        assert gui.step_labels["venv"][0].cget("text") == "✓"
+        assert gui.step_labels["lhm"][0].cget("text") == "⏳"
+        assert "Test log installazione" in gui.txt_log.get("1.0", tk.END)
+    finally:
+        win.destroy()
+
+
+def test_installer_gui_pipeline_completa(tk_root, tmp_path):
+    win = tk.Toplevel(tk_root)
+    win.withdraw()
+    try:
+        gui = installer.InstallerGUI(win, base_dir=str(tmp_path), auto_start=False)
+        # Esegue root.after(0, ...) in modo sincrono per il test
+        gui.root.after = lambda _delay, fn, *args: fn(*args)
+
+        with (
+            patch.object(installer, "step_crea_venv", return_value=(True, "venv ok")),
+            patch.object(installer, "step_installa_dipendenze", return_value=(True, "deps ok")),
+            patch.object(installer, "step_verifica_lhm", return_value=("ok", "lhm ok")),
+            patch.object(installer, "step_configura_env", return_value=(True, "env ok")),
+            patch.object(installer, "step_crea_collegamento_desktop", return_value=("ok", "lnk ok")),
+        ):
+            gui._esegui_pipeline()
+
+        assert gui._install_ok is True
+        assert gui.lbl_percentuale.cget("text") == "100%"
+        assert str(gui.btn_avvia.cget("state")) == "normal"
+        assert str(gui.btn_chiudi.cget("state")) == "normal"
+    finally:
+        win.destroy()
+
+
+def test_installer_gui_errore_pipeline_e_avvio_app(tk_root, tmp_path):
+    win = tk.Toplevel(tk_root)
+    win.withdraw()
+    try:
+        gui = installer.InstallerGUI(win, base_dir=str(tmp_path), auto_start=False)
+        gui.root.after = lambda _delay, fn, *args: fn(*args)
+
+        with patch.object(installer, "step_crea_venv", return_value=(False, "errore venv")):
+            gui._esegui_pipeline()
+
+        assert gui._install_ok is False
+        assert "errore venv" in gui.lbl_stato.cget("text")
+        assert str(gui.btn_avvia.cget("state")) == "disabled"
+        assert str(gui.btn_chiudi.cget("state")) == "normal"
+
+        with patch("subprocess.Popen") as mock_popen:
+            gui._avvia_applicazione()
+            mock_popen.assert_called_once()
+    finally:
+        if win.winfo_exists():
+            win.destroy()
+
+
+def test_installer_errori_step_e_main_cli(tmp_path):
+    # Creazione venv fallita
+    mock_fail = MagicMock(returncode=1, stdout="", stderr="venv fail")
+    with patch("subprocess.run", return_value=mock_fail):
+        ok_v, msg_v = installer.step_crea_venv(str(tmp_path), python_exe="python")
+    assert ok_v is False and "venv fail" in msg_v
+
+    # Dipendenze senza venv
+    ok_d, msg_d = installer.step_installa_dipendenze(str(tmp_path))
+    assert ok_d is False and "non trovato" in msg_d
+
+    # main --cli
+    with patch.object(installer, "esegui_cli", return_value=0) as mock_cli:
+        assert installer.main(["--cli"]) == 0
+        mock_cli.assert_called_once()

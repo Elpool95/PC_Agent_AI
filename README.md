@@ -4,7 +4,7 @@
 
 # Elpool Agent PC (PC Agent AI)
 
-**Versione corrente:** `v1.0.0` *(Semantic Versioning `MAJOR.MINOR.PATCH` — aggiornata a ogni patch, minor o major release; fonte unica in `config/settings.py` → `APP_VERSION`)*
+**Versione corrente:** `v1.1.0` *(Semantic Versioning `MAJOR.MINOR.PATCH` — aggiornata a ogni patch, minor o major release; fonte unica in `config/settings.py` → `APP_VERSION`)*
 
 Assistente desktop leggero per **Windows 10/11** nato con lo scopo di **ottimizzare al massimo la Gaming Mode e la telemetria hardware soprattutto su PC con componenti datati o configurazioni sbilanciate** (es. CPU di vecchia generazione / 4-core abbinate a GPU moderne, dischi SATA/HDD con molte ore di utilizzo), affiancato da un chatbot AI basato su **Google Gemini** con esecuzione sicura di strumenti locali.
 
@@ -59,11 +59,13 @@ Su PC con componenti non più recentissimi ogni singolo ciclo di CPU, picco di I
    git clone https://github.com/Elpool95/PC_Agent_AI.git
    cd PC_Agent_AI
    ```
-2. Fai doppio clic su **`install.bat`**:
-   - Crea un ambiente virtuale isolato (`.venv`)
-   - Installa le dipendenze da `requirements.txt`
-   - Crea il file `config/.env` da `config/.env.example`
-   - Crea automaticamente l'icona di avvio **"PC Agent AI"** sul Desktop
+2. Fai doppio clic su **`install.bat`**: si apre una piccola interfaccia grafica con barra di avanzamento, stato dei singoli passaggi e log in tempo reale che esegue automaticamente:
+   - Creazione dell'ambiente virtuale isolato (`.venv`)
+   - Installazione delle dipendenze da `requirements.txt`
+   - **Verifica di LibreHardwareMonitor**: controlla se è già installato o attivo sul PC, altrimenti scarica automaticamente l'ultima release ufficiale da GitHub in `tools/LibreHardwareMonitor/`
+   - Creazione del file `config/.env` da `config/.env.example`
+   - Creazione automatica dell'icona di avvio **"PC Agent AI"** sul Desktop
+   *(È disponibile anche la modalità console con `install.bat --cli`).*
 3. Apri il file `config/.env` e inserisci la tua API Key:
    ```env
    GEMINI_API_KEY=la_tua_chiave_api

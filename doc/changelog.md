@@ -2,9 +2,11 @@
 
 Riepilogo cronologico delle funzionalità, ottimizzazioni e hardening sviluppati.
 
-## 1. Avvio & Portabilità
+## 1. Avvio & Portabilità (`v1.1.0`)
+- Aggiunto installer grafico dedicato (`modules/installer.py`) avviato da `install.bat` con finestra di avanzamento (progress bar, checklist dei 5 step, log live e pulsante `Launch App`, più fallback `--cli`).
+- Aggiunta verifica automatica di **LibreHardwareMonitor** durante l'installazione: rileva installazioni/processi già presenti e, se assente, scarica in sicurezza l'ultima release ufficiale da GitHub in `tools/LibreHardwareMonitor/` (con validazione HTTPS/host e protezione Zip Slip).
 - Corretto `avvia_agent.bat` con percorsi relativi (`%~dp0`) e rilevamento automatico di `.venv\Scripts\pythonw.exe`, `pythonw` e `pyw`.
-- Creato `install.bat` per installazione automatica (`.venv`, `requirements.txt`, `config/.env`, collegamento automatico sul Desktop con icona Windows).
+- Creato `install.bat` per installazione automatica (`.venv`, `requirements.txt`, `LibreHardwareMonitor`, `config/.env`, collegamento automatico sul Desktop con icona Windows).
 - Rimossi tutti i riferimenti personali e hardware hardcoded: rilevamento dinamico di CPU, core, RAM, GPU, dischi e versione Windows.
 - Aggiunto loader nativo per `.env` / `config/.env` in `config/settings.py`.
 

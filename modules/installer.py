@@ -1,0 +1,792 @@
+# Copyright (c) 2026 Elpool95
+# SPDX-License-Identifier: MIT
+
+"""Installer grafico e CLI per PC Agent AI con verifica/download automatico di LibreHardwareMonitor."""
+
+import json
+import os
+import shutil
+import subprocess
+import sys
+import tempfile
+import threading
+import tkinter as tk
+from tkinter import scrolledtext, ttk
+import urllib.error
+import urllib.parse
+import urllib.request
+import zipfile
+
+from config.settings import APP_VERSION, BASE_DIR, NO_WINDOW
+
+LHM_GITHUB_API_LATEST = (
+    "https://api.github.com/repos/LibreHardwareMonitor/LibreHardwareMonitor/releases/latest"
+)
+LHM_TRUSTED_HOSTS = frozenset({
+    "api.github.com",
+    "github.com",
+    "objects.githubusercontent.com",
+    "release-assets.githubusercontent.com",
+})
+LHM_LOCAL_REL_DIR = os.path.join("tools", "LibreHardwareMonitor")
+HTTP_TIMEOUT_SEC = 15
+LHM_DOWNLOAD_TIMEOUT_SEC = 60
+LHM_MAX_DOWNLOAD_BYTES = 100 * 1024 * 1024  # 100 MB
+
+INSTALL_STEPS = [
+    ("venv", "Creazione ambiente virtuale (.venv)"),
+    ("deps", "Installazione dipendenze (requirements.txt)"),
+    ("lhm", "Verifica / download LibreHardwareMonitor"),
+    ("env", "Configurazione file config\\.env"),
+    ("shortcut", "Creazione collegamento sul Desktop"),
+]
+
+
+def _is_trusted_https_url(url: str) -> bool:
+    """Verifica che l'URL usi HTTPS e punti a un host GitHub affidabile."""
+    if not isinstance(url, str) or not url.strip():
+        return False
+    try:
+        parsed = urllib.parse.urlparse(url.strip())
+    except ValueError:
+        return False
+    host = (parsed.hostname or "").lower()
+    return parsed.scheme == "https" and host in LHM_TRUSTED_HOSTS
+
+
+def _lhm_web_server_attivo() -> bool:
+    """Verifica se il Web Server locale di LibreHardwareMonitor risponde su localhost:8085."""
+    try:
+        # URL locale fisso http://localhost:8085/data.json (nessun input utente)
+        with urllib.request.urlopen("http://localhost:8085/data.json", timeout=0.5) as resp:  # nosec B310
+            return getattr(resp, "status", 200) == 200
+    except Exception:
+        return False
+
+
+def _lhm_processo_attivo() -> bool:
+    """Verifica tramite tasklist se LibreHardwareMonitor.exe è già in esecuzione."""
+    try:
+        res = subprocess.run(
+            ["tasklist", "/FI", "IMAGENAME eq LibreHardwareMonitor.exe", "/NH"],
+            capture_output=True,
+            text=True,
+            timeout=5,
+            creationflags=NO_WINDOW,
+        )
+        return "librehardwaremonitor.exe" in (res.stdout or "").lower()
+    except Exception:
+        return False
+
+
+def trova_libre_hardware_monitor(base_dir: str = BASE_DIR) -> str | None:
+    """Cerca LibreHardwareMonitor già installato o in esecuzione sul sistema.
+
+    Restituisce il percorso dell'eseguibile trovato (o un'indicazione di esecuzione attiva),
+    oppure None se non presente.
+    """
+    candidati = [
+        os.path.join(base_dir, LHM_LOCAL_REL_DIR, "LibreHardwareMonitor.exe"),
+    ]
+    for env_var, sub in (
+        ("ProgramFiles", ("LibreHardwareMonitor", "LibreHardwareMonitor.exe")),
+        ("ProgramFiles(x86)", ("LibreHardwareMonitor", "LibreHardwareMonitor.exe")),
+        ("LOCALAPPDATA", ("LibreHardwareMonitor", "LibreHardwareMonitor.exe")),
+        ("LOCALAPPDATA", ("Programs", "LibreHardwareMonitor", "LibreHardwareMonitor.exe")),
+    ):
+        root_dir = os.environ.get(env_var, "").strip()
+        if root_dir:
+            candidati.append(os.path.join(root_dir, *sub))
+
+    sys_drive = os.environ.get("SystemDrive", "C:").rstrip("\\/") + os.sep
+    candidati.append(os.path.join(sys_drive, "LibreHardwareMonitor", "LibreHardwareMonitor.exe"))
+
+    for path in candidati:
+        if path and os.path.isfile(path):
+            return path
+
+    in_path = shutil.which("LibreHardwareMonitor.exe")
+    if in_path:
+        return in_path
+
+    if _lhm_web_server_attivo():
+        return "http://localhost:8085 (già attivo)"
+
+    if _lhm_processo_attivo():
+        return "LibreHardwareMonitor.exe (in esecuzione)"
+
+    return None
+
+
+def _estrai_zip_sicuro(zip_path: str, dest_dir: str) -> None:
+    """Estrae un archivio ZIP impedendo attacchi Zip Slip e zip bomb."""
+    os.makedirs(dest_dir, exist_ok=True)
+    dest_real = os.path.realpath(dest_dir)
+    total_size = 0
+
+    with zipfile.ZipFile(zip_path, "r") as zf:
+        for member in zf.infolist():
+            total_size += max(0, member.file_size)
+            if total_size > LHM_MAX_DOWNLOAD_BYTES:
+                raise ValueError("Archivio ZIP supera il limite di sicurezza consentito.")
+            target_path = os.path.realpath(os.path.join(dest_real, member.filename))
+            if target_path != dest_real and not target_path.startswith(dest_real + os.sep):
+                raise ValueError(f"Percorso non sicuro rilevato nell'archivio ZIP: {member.filename}")
+        zf.extractall(dest_real)
+
+
+def _seleziona_asset_lhm_zip(release_data: dict) -> tuple[str | None, str]:
+    """Estrae URL del pacchetto ZIP e tag versione dal JSON GitHub Releases di LHM."""
+    tag = str(release_data.get("tag_name") or "latest")
+    assets = release_data.get("assets") or []
+    fallback_zip = None
+    for asset in assets:
+        if not isinstance(asset, dict):
+            continue
+        name = str(asset.get("name") or "")
+        url = str(asset.get("browser_download_url") or "")
+        name_low = name.lower()
+        if not name_low.endswith(".zip") or not _is_trusted_https_url(url):
+            continue
+        if "librehardwaremonitor" in name_low and "symbol" not in name_low:
+            return url, tag
+        if fallback_zip is None:
+            fallback_zip = url
+    return fallback_zip, tag
+
+
+def _trova_eseguibile_in_cartella(dest_dir: str, nome_exe: str = "LibreHardwareMonitor.exe") -> str | None:
+    """Trova un eseguibile nella cartella di destinazione (anche in eventuali sottocartelle)."""
+    target_low = nome_exe.lower()
+    for root, _dirs, files in os.walk(dest_dir):
+        for fname in files:
+            if fname.lower() == target_low:
+                return os.path.join(root, fname)
+    return None
+
+
+def scarica_libre_hardware_monitor(
+    dest_dir: str | None = None,
+    on_progress=None,
+) -> dict:
+    """Scarica l'ultima release ufficiale di LibreHardwareMonitor da GitHub e la estrae in dest_dir."""
+    target_dir = dest_dir or os.path.join(BASE_DIR, LHM_LOCAL_REL_DIR)
+    if not _is_trusted_https_url(LHM_GITHUB_API_LATEST):
+        return {"ok": False, "path": None, "version": None, "messaggio": "Endpoint API non valido."}
+
+    headers = {
+        "User-Agent": f"PC-Agent-AI-Installer/{APP_VERSION}",
+        "Accept": "application/vnd.github+json",
+    }
+
+    try:
+        req = urllib.request.Request(LHM_GITHUB_API_LATEST, headers=headers)
+        with urllib.request.urlopen(req, timeout=HTTP_TIMEOUT_SEC) as resp:  # nosec B310
+            release_data = json.loads(resp.read().decode("utf-8", errors="replace"))
+    except Exception as exc:
+        return {
+            "ok": False,
+            "path": None,
+            "version": None,
+            "messaggio": f"Impossibile interrogare GitHub per LibreHardwareMonitor: {exc}",
+        }
+
+    download_url, version = _seleziona_asset_lhm_zip(release_data)
+    if not download_url or not _is_trusted_https_url(download_url):
+        return {
+            "ok": False,
+            "path": None,
+            "version": version,
+            "messaggio": "Nessun archivio ZIP valido trovato nella release di LibreHardwareMonitor.",
+        }
+
+    try:
+        with tempfile.TemporaryDirectory(prefix="lhm_dl_") as tmp_dir:
+            zip_path = os.path.join(tmp_dir, "LibreHardwareMonitor.zip")
+            dl_req = urllib.request.Request(download_url, headers={"User-Agent": headers["User-Agent"]})
+            with urllib.request.urlopen(dl_req, timeout=LHM_DOWNLOAD_TIMEOUT_SEC) as resp:  # nosec B310
+                final_url = resp.geturl()
+                if final_url and not _is_trusted_https_url(final_url):
+                    return {
+                        "ok": False,
+                        "path": None,
+                        "version": version,
+                        "messaggio": "Redirect verso dominio non attendibile bloccato.",
+                    }
+                total_header = resp.headers.get("Content-Length")
+                total_bytes = int(total_header) if (total_header and total_header.isdigit()) else 0
+                downloaded = 0
+                with open(zip_path, "wb") as out_f:
+                    while True:
+                        chunk = resp.read(65536)
+                        if not chunk:
+                            break
+                        downloaded += len(chunk)
+                        if downloaded > LHM_MAX_DOWNLOAD_BYTES:
+                            raise ValueError("Download interrotto: file troppo grande.")
+                        out_f.write(chunk)
+                        if on_progress and total_bytes > 0:
+                            pct = min(100, int(downloaded * 100 / total_bytes))
+                            on_progress(pct)
+
+            if on_progress:
+                on_progress(100)
+            _estrai_zip_sicuro(zip_path, target_dir)
+
+        exe_path = _trova_eseguibile_in_cartella(target_dir)
+        if not exe_path:
+            return {
+                "ok": False,
+                "path": None,
+                "version": version,
+                "messaggio": "Archivio estratto ma LibreHardwareMonitor.exe non trovato.",
+            }
+        return {
+            "ok": True,
+            "path": exe_path,
+            "version": version,
+            "messaggio": f"LibreHardwareMonitor {version} scaricato in {exe_path}",
+        }
+    except Exception as exc:
+        return {
+            "ok": False,
+            "path": None,
+            "version": version,
+            "messaggio": f"Errore durante il download/estrazione di LibreHardwareMonitor: {exc}",
+        }
+
+
+def step_crea_venv(base_dir: str = BASE_DIR, python_exe: str | None = None, log_cb=None) -> tuple[bool, str]:
+    """Crea l'ambiente virtuale .venv se non esiste già."""
+    venv_python = os.path.join(base_dir, ".venv", "Scripts", "python.exe")
+    if os.path.isfile(venv_python):
+        msg = "Ambiente virtuale .venv già presente."
+        if log_cb:
+            log_cb(msg)
+        return True, msg
+
+    py_cmd = python_exe or sys.executable
+    if log_cb:
+        log_cb(f"Creazione ambiente virtuale con {py_cmd}...")
+    try:
+        res = subprocess.run(
+            [py_cmd, "-m", "venv", os.path.join(base_dir, ".venv")],
+            capture_output=True,
+            text=True,
+            timeout=120,
+            creationflags=NO_WINDOW,
+        )
+        if res.returncode != 0:
+            err = (res.stderr or res.stdout or "errore sconosciuto").strip()
+            return False, f"Impossibile creare .venv: {err}"
+        return True, "Ambiente virtuale .venv creato con successo."
+    except Exception as exc:
+        return False, f"Errore creazione .venv: {exc}"
+
+
+def step_installa_dipendenze(base_dir: str = BASE_DIR, log_cb=None) -> tuple[bool, str]:
+    """Aggiorna pip e installa le dipendenze da requirements.txt nel .venv."""
+    venv_python = os.path.join(base_dir, ".venv", "Scripts", "python.exe")
+    req_file = os.path.join(base_dir, "requirements.txt")
+    if not os.path.isfile(venv_python):
+        return False, "Interprete .venv\\Scripts\\python.exe non trovato."
+    if not os.path.isfile(req_file):
+        return False, "File requirements.txt non trovato."
+
+    try:
+        if log_cb:
+            log_cb("Aggiornamento pip in corso...")
+        subprocess.run(
+            [venv_python, "-m", "pip", "install", "--upgrade", "pip"],
+            capture_output=True,
+            text=True,
+            timeout=180,
+            creationflags=NO_WINDOW,
+        )
+
+        if log_cb:
+            log_cb("Installazione pacchetti da requirements.txt...")
+        res = subprocess.run(
+            [venv_python, "-m", "pip", "install", "-r", req_file],
+            capture_output=True,
+            text=True,
+            timeout=300,
+            creationflags=NO_WINDOW,
+        )
+        if res.returncode != 0:
+            err = (res.stderr or res.stdout or "errore pip").strip()
+            return False, f"Errore installazione dipendenze: {err[:300]}"
+        return True, "Dipendenze installate correttamente."
+    except Exception as exc:
+        return False, f"Errore durante pip install: {exc}"
+
+
+def step_verifica_lhm(base_dir: str = BASE_DIR, log_cb=None, progress_cb=None) -> tuple[str, str]:
+    """Verifica se LibreHardwareMonitor è installato, altrimenti lo scarica.
+
+    Restituisce (stato, messaggio) dove stato è 'ok' oppure 'warn' (LHM è opzionale).
+    """
+    if log_cb:
+        log_cb("Ricerca di LibreHardwareMonitor sul sistema...")
+    trovato = trova_libre_hardware_monitor(base_dir=base_dir)
+    if trovato:
+        msg = f"LibreHardwareMonitor già presente: {trovato}"
+        if log_cb:
+            log_cb(msg)
+        if progress_cb:
+            progress_cb(100)
+        return "ok", msg
+
+    if log_cb:
+        log_cb("LibreHardwareMonitor non trovato. Avvio download dell'ultima release ufficiale...")
+    dest_dir = os.path.join(base_dir, LHM_LOCAL_REL_DIR)
+    res = scarica_libre_hardware_monitor(dest_dir=dest_dir, on_progress=progress_cb)
+    if res["ok"]:
+        msg = res["messaggio"]
+        if log_cb:
+            log_cb(msg)
+            log_cb("Nota: avvia LibreHardwareMonitor come Amministratore con Web Server attivo su porta 8085.")
+        return "ok", msg
+
+    warn_msg = (
+        f"Avviso (opzionale): {res['messaggio']} "
+        "L'app funzionerà comunque senza sensori CPU/ventole LHM."
+    )
+    if log_cb:
+        log_cb(warn_msg)
+    return "warn", warn_msg
+
+
+def step_configura_env(base_dir: str = BASE_DIR, log_cb=None) -> tuple[bool, str]:
+    """Crea config/.env da config/.env.example se non già presente."""
+    env_config = os.path.join(base_dir, "config", ".env")
+    env_root = os.path.join(base_dir, ".env")
+    env_example = os.path.join(base_dir, "config", ".env.example")
+
+    if os.path.isfile(env_config) or os.path.isfile(env_root):
+        msg = "File .env già configurato."
+        if log_cb:
+            log_cb(msg)
+        return True, msg
+
+    if not os.path.isfile(env_example):
+        msg = "Template config\\.env.example non trovato (passaggio saltato)."
+        if log_cb:
+            log_cb(msg)
+        return True, msg
+
+    try:
+        shutil.copyfile(env_example, env_config)
+        msg = "File config\\.env creato da config\\.env.example. Inserisci la tua GEMINI_API_KEY."
+        if log_cb:
+            log_cb(msg)
+        return True, msg
+    except Exception as exc:
+        return False, f"Errore creazione config\\.env: {exc}"
+
+
+def step_crea_collegamento_desktop(base_dir: str = BASE_DIR, log_cb=None) -> tuple[str, str]:
+    """Crea il collegamento 'PC Agent AI.lnk' sul Desktop Windows."""
+    target_bat = os.path.join(base_dir, "avvia_agent.bat")
+    icon_assets = os.path.join(base_dir, "doc", "assets", "icon.ico")
+    icon_root = os.path.join(base_dir, "icon.ico")
+    icon_path = icon_assets if os.path.isfile(icon_assets) else (icon_root if os.path.isfile(icon_root) else "")
+
+    ps_script = (
+        "$s = New-Object -ComObject WScript.Shell; "
+        "$lnk = $s.CreateShortcut([Environment]::GetFolderPath('Desktop') + '\\PC Agent AI.lnk'); "
+        f"$lnk.TargetPath = '{target_bat.replace(chr(39), chr(39)*2)}'; "
+        f"$lnk.WorkingDirectory = '{base_dir.replace(chr(39), chr(39)*2)}'; "
+        "$lnk.WindowStyle = 7; "
+        "$lnk.Description = 'PC Agent AI - Monitor & Optimizer'; "
+        + (
+            f"$lnk.IconLocation = '{icon_path.replace(chr(39), chr(39)*2)}'; "
+            if icon_path
+            else "$lnk.IconLocation = $env:SystemRoot + '\\System32\\imageres.dll,109'; "
+        )
+        + "$lnk.Save()"
+    )
+    try:
+        res = subprocess.run(
+            ["powershell", "-NoProfile", "-Command", ps_script],
+            capture_output=True,
+            text=True,
+            timeout=20,
+            creationflags=NO_WINDOW,
+        )
+        if res.returncode == 0:
+            msg = "Collegamento 'PC Agent AI' creato sul Desktop."
+            if log_cb:
+                log_cb(msg)
+            return "ok", msg
+        msg = "Avviso: impossibile creare automaticamente il collegamento sul Desktop."
+        if log_cb:
+            log_cb(msg)
+        return "warn", msg
+    except Exception as exc:
+        msg = f"Avviso: collegamento Desktop non creato ({exc})."
+        if log_cb:
+            log_cb(msg)
+        return "warn", msg
+
+
+class InstallerGUI:
+    """Piccola interfaccia grafica Tkinter che mostra lo stato di avanzamento dell'installazione."""
+
+    BG_DARK = "#1e1e1e"
+    BG_PANEL = "#252526"
+    BG_LOG = "#141414"
+    FG_TEXT = "#f0f0f0"
+    FG_MUTED = "#9e9e9e"
+    ACCENT = "#007acc"
+    COLOR_OK = "#4ec9b0"
+    COLOR_WARN = "#ffb74d"
+    COLOR_ERR = "#ff5252"
+
+    def __init__(self, root: tk.Tk | tk.Toplevel, base_dir: str = BASE_DIR, auto_start: bool = True):
+        self.root = root
+        self.base_dir = base_dir
+        self._in_corso = False
+        self._install_ok = False
+        self.step_labels: dict[str, tuple[tk.Label, tk.Label]] = {}
+
+        self.root.title(f"PC Agent AI v{APP_VERSION} — Installazione")
+        self.root.geometry("580x460")
+        self.root.minsize(520, 420)
+        self.root.configure(bg=self.BG_DARK)
+
+        icon_path = os.path.join(self.base_dir, "doc", "assets", "icon.ico")
+        if os.path.isfile(icon_path):
+            try:
+                self.root.iconbitmap(icon_path)
+            except Exception:
+                pass
+
+        self._costruisci_ui()
+
+        if auto_start:
+            self.root.after(150, self.avvia_installazione)
+
+    def _costruisci_ui(self) -> None:
+        # Intestazione
+        header = tk.Frame(self.root, bg=self.BG_PANEL, padx=16, pady=12)
+        header.pack(fill=tk.X)
+        tk.Label(
+            header,
+            text="Elpool Agent PC — Installazione Automatica",
+            font=("Segoe UI", 12, "bold"),
+            bg=self.BG_PANEL,
+            fg=self.FG_TEXT,
+        ).pack(anchor="w")
+        tk.Label(
+            header,
+            text=f"Versione {APP_VERSION} • Configurazione ambiente e LibreHardwareMonitor",
+            font=("Segoe UI", 9),
+            bg=self.BG_PANEL,
+            fg=self.FG_MUTED,
+        ).pack(anchor="w", pady=(2, 0))
+
+        # Barra bottoni inferiore (ancorata in basso prima dell'area log)
+        footer = tk.Frame(self.root, bg=self.BG_PANEL, padx=14, pady=10)
+        footer.pack(side=tk.BOTTOM, fill=tk.X)
+
+        self.btn_chiudi = tk.Button(
+            footer,
+            text="Close",
+            width=12,
+            bg="#3a3a3d",
+            fg=self.FG_TEXT,
+            activebackground="#4c4c50",
+            activeforeground="#ffffff",
+            relief=tk.FLAT,
+            state=tk.DISABLED,
+            command=self.root.destroy,
+        )
+        self.btn_chiudi.pack(side=tk.RIGHT, padx=(8, 0))
+
+        self.btn_avvia = tk.Button(
+            footer,
+            text="Launch App",
+            width=14,
+            bg=self.ACCENT,
+            fg="#ffffff",
+            activebackground="#1a8cd8",
+            activeforeground="#ffffff",
+            relief=tk.FLAT,
+            state=tk.DISABLED,
+            command=self._avvia_applicazione,
+        )
+        self.btn_avvia.pack(side=tk.RIGHT)
+
+        # Stato corrente + progress bar
+        prog_frame = tk.Frame(self.root, bg=self.BG_DARK, padx=16, pady=10)
+        prog_frame.pack(fill=tk.X)
+
+        top_prog = tk.Frame(prog_frame, bg=self.BG_DARK)
+        top_prog.pack(fill=tk.X)
+
+        self.lbl_stato = tk.Label(
+            top_prog,
+            text="Preparazione installazione...",
+            font=("Segoe UI", 9, "bold"),
+            bg=self.BG_DARK,
+            fg=self.FG_TEXT,
+            anchor="w",
+        )
+        self.lbl_stato.pack(side=tk.LEFT, fill=tk.X, expand=True)
+
+        self.lbl_percentuale = tk.Label(
+            top_prog,
+            text="0%",
+            font=("Segoe UI", 9, "bold"),
+            bg=self.BG_DARK,
+            fg=self.COLOR_OK,
+            anchor="e",
+        )
+        self.lbl_percentuale.pack(side=tk.RIGHT)
+
+        style = ttk.Style(self.root)
+        try:
+            style.theme_use("clam")
+        except Exception:
+            pass
+        style.configure(
+            "Install.Horizontal.TProgressbar",
+            troughcolor=self.BG_PANEL,
+            background=self.ACCENT,
+            bordercolor=self.BG_PANEL,
+            lightcolor=self.ACCENT,
+            darkcolor=self.ACCENT,
+        )
+        self.progress = ttk.Progressbar(
+            prog_frame,
+            style="Install.Horizontal.TProgressbar",
+            orient=tk.HORIZONTAL,
+            mode="determinate",
+            maximum=100,
+            value=0,
+        )
+        self.progress.pack(fill=tk.X, pady=(6, 0))
+
+        # Lista step con icone stato
+        steps_frame = tk.Frame(self.root, bg=self.BG_PANEL, padx=14, pady=8)
+        steps_frame.pack(fill=tk.X, padx=16, pady=(2, 8))
+
+        for step_id, titolo in INSTALL_STEPS:
+            row = tk.Frame(steps_frame, bg=self.BG_PANEL)
+            row.pack(fill=tk.X, pady=2)
+            lbl_icon = tk.Label(
+                row,
+                text="○",
+                width=3,
+                font=("Segoe UI", 9, "bold"),
+                bg=self.BG_PANEL,
+                fg=self.FG_MUTED,
+            )
+            lbl_icon.pack(side=tk.LEFT)
+            lbl_txt = tk.Label(
+                row,
+                text=titolo,
+                font=("Segoe UI", 9),
+                bg=self.BG_PANEL,
+                fg=self.FG_MUTED,
+                anchor="w",
+            )
+            lbl_txt.pack(side=tk.LEFT, fill=tk.X, expand=True)
+            self.step_labels[step_id] = (lbl_icon, lbl_txt)
+
+        # Log dettagliato
+        log_frame = tk.Frame(self.root, bg=self.BG_DARK, padx=16)
+        log_frame.pack(fill=tk.BOTH, expand=True, pady=(0, 10))
+
+        self.txt_log = scrolledtext.ScrolledText(
+            log_frame,
+            height=8,
+            bg=self.BG_LOG,
+            fg="#dcdcdc",
+            font=("Consolas", 9),
+            relief=tk.FLAT,
+            state=tk.DISABLED,
+            wrap=tk.WORD,
+        )
+        self.txt_log.pack(fill=tk.BOTH, expand=True)
+
+    def _aggiorna_progresso_ui(self, valore: float, stato_testo: str | None = None) -> None:
+        pct = max(0, min(100, int(round(valore))))
+        self.progress["value"] = pct
+        self.lbl_percentuale.config(text=f"{pct}%")
+        if stato_testo is not None:
+            self.lbl_stato.config(text=stato_testo)
+
+    def _aggiorna_step_ui(self, step_id: str, stato: str) -> None:
+        if step_id not in self.step_labels:
+            return
+        lbl_icon, lbl_txt = self.step_labels[step_id]
+        mappa = {
+            "pending": ("○", self.FG_MUTED),
+            "running": ("⏳", "#4fc1ff"),
+            "ok": ("✓", self.COLOR_OK),
+            "warn": ("⚠", self.COLOR_WARN),
+            "error": ("✗", self.COLOR_ERR),
+        }
+        icona, colore = mappa.get(stato, ("○", self.FG_MUTED))
+        lbl_icon.config(text=icona, fg=colore)
+        lbl_txt.config(fg=self.FG_TEXT if stato in ("running", "ok", "warn", "error") else self.FG_MUTED)
+
+    def _scrivi_log_ui(self, messaggio: str) -> None:
+        self.txt_log.config(state=tk.NORMAL)
+        self.txt_log.insert(tk.END, messaggio + "\n")
+        self.txt_log.see(tk.END)
+        self.txt_log.config(state=tk.DISABLED)
+
+    def _log(self, messaggio: str) -> None:
+        self.root.after(0, self._scrivi_log_ui, messaggio)
+
+    def _set_step(self, step_id: str, stato: str) -> None:
+        self.root.after(0, self._aggiorna_step_ui, step_id, stato)
+
+    def _set_progress(self, valore: float, stato_testo: str | None = None) -> None:
+        self.root.after(0, self._aggiorna_progresso_ui, valore, stato_testo)
+
+    def avvia_installazione(self) -> None:
+        """Avvia la pipeline di installazione su thread daemon."""
+        if self._in_corso:
+            return
+        self._in_corso = True
+        threading.Thread(target=self._esegui_pipeline, daemon=True).start()
+
+    def _esegui_pipeline(self) -> None:
+        try:
+            # Step 1: .venv (0% -> 20%)
+            self._set_step("venv", "running")
+            self._set_progress(5, "[1/5] Creazione ambiente virtuale (.venv)...")
+            ok, msg = step_crea_venv(self.base_dir, log_cb=self._log)
+            self._set_step("venv", "ok" if ok else "error")
+            if not ok:
+                self._termina(False, msg)
+                return
+            self._set_progress(20)
+
+            # Step 2: dipendenze (20% -> 55%)
+            self._set_step("deps", "running")
+            self._set_progress(25, "[2/5] Installazione dipendenze Python...")
+            ok, msg = step_installa_dipendenze(self.base_dir, log_cb=self._log)
+            self._set_step("deps", "ok" if ok else "error")
+            if not ok:
+                self._termina(False, msg)
+                return
+            self._set_progress(55)
+
+            # Step 3: LibreHardwareMonitor (55% -> 80%)
+            self._set_step("lhm", "running")
+            self._set_progress(58, "[3/5] Verifica / download LibreHardwareMonitor...")
+
+            def _on_lhm_progress(sub_pct: int) -> None:
+                tot = 58 + (sub_pct * 22 / 100.0)
+                self._set_progress(tot, f"[3/5] Download LibreHardwareMonitor ({sub_pct}%)...")
+
+            stato_lhm, _ = step_verifica_lhm(
+                self.base_dir,
+                log_cb=self._log,
+                progress_cb=_on_lhm_progress,
+            )
+            self._set_step("lhm", stato_lhm)
+            self._set_progress(80)
+
+            # Step 4: config/.env (80% -> 90%)
+            self._set_step("env", "running")
+            self._set_progress(82, "[4/5] Configurazione file config\\.env...")
+            ok, msg = step_configura_env(self.base_dir, log_cb=self._log)
+            self._set_step("env", "ok" if ok else "error")
+            if not ok:
+                self._termina(False, msg)
+                return
+            self._set_progress(90)
+
+            # Step 5: Collegamento Desktop (90% -> 100%)
+            self._set_step("shortcut", "running")
+            self._set_progress(92, "[5/5] Creazione collegamento sul Desktop...")
+            stato_lnk, _ = step_crea_collegamento_desktop(self.base_dir, log_cb=self._log)
+            self._set_step("shortcut", stato_lnk)
+
+            self._termina(True, "Installazione completata con successo!")
+        except Exception as exc:
+            self._termina(False, f"Errore imprevisto durante l'installazione: {exc}")
+
+    def _termina(self, successo: bool, messaggio: str) -> None:
+        self._in_corso = False
+        self._install_ok = successo
+
+        def _fine_ui() -> None:
+            if successo:
+                self._aggiorna_progresso_ui(100, messaggio)
+                self.lbl_stato.config(fg=self.COLOR_OK)
+                self._scrivi_log_ui("\n=== Installazione completata! ===")
+                self._scrivi_log_ui("Ricorda di inserire GEMINI_API_KEY in config\\.env per il chatbot AI.")
+                self.btn_avvia.config(state=tk.NORMAL)
+            else:
+                self.lbl_stato.config(text=f"Errore: {messaggio}", fg=self.COLOR_ERR)
+                self._scrivi_log_ui(f"\n[ERRORE] {messaggio}")
+            self.btn_chiudi.config(state=tk.NORMAL)
+
+        self.root.after(0, _fine_ui)
+
+    def _avvia_applicazione(self) -> None:
+        venv_pythonw = os.path.join(self.base_dir, ".venv", "Scripts", "pythonw.exe")
+        try:
+            if os.path.isfile(venv_pythonw):
+                subprocess.Popen(
+                    [venv_pythonw, "-m", "modules.agent_win11"],
+                    cwd=self.base_dir,
+                    creationflags=NO_WINDOW,
+                )
+            else:
+                subprocess.Popen(
+                    [sys.executable, "-m", "modules.agent_win11"],
+                    cwd=self.base_dir,
+                    creationflags=NO_WINDOW,
+                )
+        except Exception as exc:
+            self._scrivi_log_ui(f"[AVVISO] Impossibile avviare l'app automaticamente: {exc}")
+            return
+        self.root.destroy()
+
+
+def esegui_cli(base_dir: str = BASE_DIR) -> int:
+    """Modalità fallback da console (--cli o se Tkinter non è disponibile)."""
+    print(f"=== PC Agent AI v{APP_VERSION} - Installazione Automatica ===")
+    ok, msg = step_crea_venv(base_dir, log_cb=print)
+    if not ok:
+        print(f"[ERRORE] {msg}")
+        return 1
+    ok, msg = step_installa_dipendenze(base_dir, log_cb=print)
+    if not ok:
+        print(f"[ERRORE] {msg}")
+        return 1
+    step_verifica_lhm(base_dir, log_cb=print)
+    ok, msg = step_configura_env(base_dir, log_cb=print)
+    if not ok:
+        print(f"[ERRORE] {msg}")
+        return 1
+    step_crea_collegamento_desktop(base_dir, log_cb=print)
+    print("\nInstallazione completata!")
+    return 0
+
+
+def main(argv: list[str] | None = None) -> int:
+    args = argv if argv is not None else sys.argv[1:]
+    if "--cli" in args:
+        return esegui_cli(BASE_DIR)
+
+    try:
+        root = tk.Tk()
+    except Exception:
+        return esegui_cli(BASE_DIR)
+
+    InstallerGUI(root, base_dir=BASE_DIR, auto_start=True)
+    root.mainloop()
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
