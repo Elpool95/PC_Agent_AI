@@ -404,11 +404,14 @@ def leggi_sensori_lhm() -> dict:
         with urllib.request.urlopen("http://localhost:8085/data.json", timeout=0.4) as resp:  # nosec B310
             dati = json.loads(resp.read().decode("utf-8"))
             temp = _cerca_temp_cpu(dati) or "N/D"
+            m_temp = re.search(r"(-?\d+(?:[.,]\d+)?)", str(temp))
+            temp_num = float(m_temp.group(1).replace(",", ".")) if m_temp else None
             watt = _cerca_potenza_cpu(dati, "CPU Package") or _cerca_potenza_cpu(dati, "CPU Cores") or "N/D"
             ventole = _cerca_ventole_attive(dati)
             dischi = _estrai_sensori_dischi_lhm(dati)
             return {
                 "temperatura_c": temp,
+                "temperatura_num": temp_num,
                 "potenza_w": watt,
                 "ventole_rpm": ventole,
                 "dischi_lhm": dischi,
@@ -416,6 +419,7 @@ def leggi_sensori_lhm() -> dict:
     except Exception:
         return {
             "temperatura_c": "-- °C (avvia LHM)",
+            "temperatura_num": None,
             "potenza_w": "-- W",
             "ventole_rpm": [],
             "dischi_lhm": {},
@@ -571,6 +575,7 @@ def _valuta_salute_disco(info_disco: dict, sensori_lhm: dict) -> dict:
         "temp_num": temp_num,
         "temperatura_c": sensori_lhm.get("temperatura_c", "N/D"),
         "temp_alta": temp_num is not None and temp_num >= temp_warn,
+        "temp_critica": temp_num is not None and temp_num >= temp_crit,
         "life_percent": life_pct,
         "power_on_hours": sensori_lhm.get("power_on_hours"),
         "data_written_gb": sensori_lhm.get("data_written_gb"),

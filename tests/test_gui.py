@@ -594,3 +594,31 @@ def test_gui_settings_dialog_flusso_completo(gui_app, tmp_path):
     assert not dlg.winfo_exists()
     assert "GEMINI_API_KEY aggiornata" in app.chat_area.get("1.0", tk.END)
 
+
+def test_colori_telemetria_temperature_e_ping():
+    from modules.agent_win11 import (
+        _estrai_numero_float,
+        _colore_cpu_telemetria,
+        _colore_ping_telemetria,
+    )
+
+    assert _estrai_numero_float("38,5 °C") == 38.5
+    assert _estrai_numero_float("72.0 °C") == 72.0
+    assert _estrai_numero_float("<1 ms") == 1.0
+    assert _estrai_numero_float(105) == 105.0
+    assert _estrai_numero_float(None) is None
+    assert _estrai_numero_float("N/D") is None
+
+    # CPU: colore guidato anche dalla temperatura (°C) oltre che dal carico (%)
+    assert _colore_cpu_telemetria(20.0, 45.0) == "#81c784"
+    assert _colore_cpu_telemetria(20.0, 72.0) == "#ffb74d"
+    assert _colore_cpu_telemetria(20.0, 92.0) == "#ff5252"
+
+    # Ping: > 100ms arancione, >= 150ms o Timeout rosso, <= 100ms ciano
+    assert _colore_ping_telemetria(41, "41 ms") == "#4db6ac"
+    assert _colore_ping_telemetria(100, "100 ms") == "#4db6ac"
+    assert _colore_ping_telemetria(101, "101 ms") == "#ffb74d"
+    assert _colore_ping_telemetria(150, "150 ms") == "#ff5252"
+    assert _colore_ping_telemetria(None, "Timeout") == "#ff5252"
+
+

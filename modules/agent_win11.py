@@ -2,6 +2,7 @@
 # SPDX-License-Identifier: MIT
 
 import os
+import re
 import threading
 import time
 import tkinter as tk
@@ -11,6 +12,39 @@ import psutil
 from config import settings as config
 from modules import tools
 from modules.ai_agent import GeminiAgent
+
+
+def _estrai_numero_float(valore) -> float | None:
+    """Estrae il primo numero (supportando virgola o punto decimale) da un valore numerico o stringa sensore."""
+    if isinstance(valore, (int, float)) and not isinstance(valore, bool):
+        return float(valore)
+    if valore is None:
+        return None
+    m = re.search(r"(-?\d+(?:[.,]\d+)?)", str(valore))
+    return float(m.group(1).replace(",", ".")) if m else None
+
+
+def _colore_cpu_telemetria(cpu_percent: float, cpu_temp_num: float | None) -> str:
+    """Calcola il colore della barra CPU considerando sia carico (%) sia temperatura (°C)."""
+    crit = cpu_percent >= config.CPU_CRIT or (cpu_temp_num is not None and cpu_temp_num >= config.CPU_CRIT)
+    if crit:
+        return "#ff5252"
+    warn = cpu_percent >= config.CPU_WARN or (cpu_temp_num is not None and cpu_temp_num >= config.CPU_WARN)
+    if warn:
+        return "#ffb74d"
+    return "#81c784"
+
+
+def _colore_ping_telemetria(ping_ms: float | None, ping_stato: str) -> str:
+    """Calcola il colore della barra Rete in base alla latenza ping (ms) o timeout."""
+    if str(ping_stato).strip().lower() == "timeout":
+        return "#ff5252"
+    if ping_ms is not None:
+        if ping_ms >= config.PING_CRIT_MS:
+            return "#ff5252"
+        if ping_ms > config.PING_WARN_MS:
+            return "#ffb74d"
+    return "#4db6ac"
 
 class PCAgentGUI:
     def __init__(self, root):
@@ -528,6 +562,7 @@ class PCAgentGUI:
         prev_net = psutil.net_io_counters(pernic=True)
         prev_time = time.time()
         ultimo_ping = "-- ms"
+        ultimo_ping_ms: float | None = None
         ciclo = 0
 
         while True:
@@ -552,6 +587,9 @@ class PCAgentGUI:
                 cpu = psutil.cpu_percent(interval=None)
                 sensori_lhm = tools.leggi_sensori_lhm()
                 cpu_temp = sensori_lhm["temperatura_c"]
+                cpu_temp_num = sensori_lhm.get("temperatura_num")
+                if cpu_temp_num is None:
+                    cpu_temp_num = _estrai_numero_float(cpu_temp)
                 cpu_watt = sensori_lhm["potenza_w"]
                 ventole = sensori_lhm["ventole_rpm"]
                 ventole_str = f"  |  {' '.join(ventole[:3])}" if ventole else ""
@@ -573,9 +611,9 @@ class PCAgentGUI:
                             info += f" | {temp_str}{t_warn}"
                         if health_tag and health_tag != "Unknown":
                             info += f" | {health_tag}"
-                        if uso.percent >= config.DISK_CRIT or stato_h == "Bad":
+                        if uso.percent >= config.DISK_CRIT or stato_h == "Bad" or salute.get("temp_critica"):
                             colore = "#ff5252"
-                        elif uso.percent >= config.DISK_WARN or stato_h == "Caution":
+                        elif uso.percent >= config.DISK_WARN or stato_h == "Caution" or salute.get("temp_alta"):
                             colore = "#ffb74d"
                         else:
                             colore = "#ce93d8"
@@ -598,7 +636,7 @@ class PCAgentGUI:
 
                 gpu = tools.monitora_gpu()
 
-                cpu_color = "#ff5252" if cpu >= config.CPU_CRIT else ("#ffb74d" if cpu >= config.CPU_WARN else "#81c784")
+                cpu_color = _colore_cpu_telemetria(cpu, cpu_temp_num)
                 ram_color = "#ff5252" if ram.percent >= config.RAM_CRIT else "#4fc3f7"
 
                 if "errore" in gpu:
@@ -621,7 +659,11 @@ class PCAgentGUI:
                     net_color = "#ff5252"
                 else:
                     if ciclo == 1 or ciclo % 3 == 0:
-                        ultimo_ping = tools.misura_ping()["stato"]
+                        ping_res = tools.misura_ping()
+                        ultimo_ping = ping_res["stato"]
+                        ultimo_ping_ms = ping_res.get("ms")
+                        if ultimo_ping_ms is None:
+                            ultimo_ping_ms = _estrai_numero_float(ultimo_ping)
                     if nome_nic in curr_net and nome_nic in prev_net:
                         dl_bs = (curr_net[nome_nic].bytes_recv - prev_net[nome_nic].bytes_recv) / dt
                         ul_bs = (curr_net[nome_nic].bytes_sent - prev_net[nome_nic].bytes_sent) / dt
@@ -632,7 +674,7 @@ class PCAgentGUI:
                     dl_str = tools.formatta_velocita_rete(dl_bs)
                     ul_str = tools.formatta_velocita_rete(ul_bs)
                     net_text = f"Rete ({nome_nic}{link_str} | {rete['ip']}): ↓ {dl_str} | ↑ {ul_str} | Ping: {ultimo_ping}"
-                    net_color = "#4db6ac"
+                    net_color = _colore_ping_telemetria(ultimo_ping_ms, ultimo_ping)
                 prev_net = curr_net
 
                 ram_extra = ""
@@ -1013,13 +1055,15 @@ class SettingsDialog(tk.Toplevel):
         ("CPU_CRIT", "CPU Crit (°C)"),
         ("GPU_TEMP_WARN", "GPU Warn (°C)"),
         ("GPU_TEMP_CRIT", "GPU Crit (°C)"),
-        ("RAM_CRIT", "RAM Crit (%)"),
         ("DISK_WARN", "Disk Warn (%)"),
         ("DISK_CRIT", "Disk Crit (%)"),
+        ("PING_WARN_MS", "Ping Warn (ms)"),
+        ("PING_CRIT_MS", "Ping Crit (ms)"),
         ("TELEMETRY_INTERVAL_NORMAL", "Telemetria Normal (s)"),
         ("TELEMETRY_INTERVAL_GAMING", "Telemetria Gaming (s)"),
         ("FPS_CAP_MARGIN_HZ", "FPS Cap Margin (Hz)"),
         ("FPS_CAP_MIN", "FPS Cap Min (FPS)"),
+        ("RAM_CRIT", "RAM Crit (%)"),
     ]
 
     def __init__(self, parent, on_saved=None):

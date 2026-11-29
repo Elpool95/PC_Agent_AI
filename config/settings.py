@@ -46,17 +46,19 @@ GEMINI_FALLBACK_MODELS = [
 GEMINI_TIMEOUT_MS = 30000
 
 # Soglie di allerta per la telemetria live
-CPU_WARN = 65
-CPU_CRIT = 85
+CPU_WARN = 70
+CPU_CRIT = 90
 GPU_TEMP_WARN = 70
-GPU_TEMP_CRIT = 80
+GPU_TEMP_CRIT = 90
 RAM_CRIT = 85
-DISK_WARN = 80
-DISK_CRIT = 90
+DISK_WARN = 50
+DISK_CRIT = 65
 DISK_TEMP_WARN_HDD = 50
 DISK_TEMP_CRIT_HDD = 60
 DISK_TEMP_WARN_SSD = 60
 DISK_TEMP_CRIT_SSD = 70
+PING_WARN_MS = 100
+PING_CRIT_MS = 150
 
 # Intervalli di aggiornamento telemetria live (secondi)
 TELEMETRY_INTERVAL_NORMAL = 1
@@ -126,6 +128,8 @@ USER_SETTINGS_SCHEMA = {
     "RAM_CRIT": {"type": int, "min": 50, "max": 99, "default": RAM_CRIT},
     "DISK_WARN": {"type": int, "min": 50, "max": 98, "default": DISK_WARN},
     "DISK_CRIT": {"type": int, "min": 60, "max": 99, "default": DISK_CRIT},
+    "PING_WARN_MS": {"type": int, "min": 20, "max": 500, "default": PING_WARN_MS},
+    "PING_CRIT_MS": {"type": int, "min": 50, "max": 1000, "default": PING_CRIT_MS},
     "TELEMETRY_INTERVAL_NORMAL": {"type": float, "min": 0.5, "max": 10.0, "default": float(TELEMETRY_INTERVAL_NORMAL)},
     "TELEMETRY_INTERVAL_GAMING": {"type": float, "min": 1.0, "max": 15.0, "default": float(TELEMETRY_INTERVAL_GAMING)},
     "FPS_CAP_MARGIN_HZ": {"type": int, "min": 0, "max": 30, "default": FPS_CAP_MARGIN_HZ},
