@@ -7,7 +7,7 @@ Ogni volta che viene scritto o modificato codice in questo repository, applicare
 - **Segreti & Credenziali**: mai inserire API key, token, password o percorsi personali nel codice; usare solo variabili d'ambiente / `config/.env` (escluso in `.gitignore`).
 - **Funzioni pericolose**: vietato usare `eval()`, `exec()`, `pickle` su dati non fidati o deserializzazioni insicure.
 - **Rete & Timeout**: ogni chiamata HTTP/rete (`urllib`, client Gemini) deve avere un `timeout` esplicito e puntare solo a endpoint attesi (es. `http://localhost:8085/data.json` per LHM).
-- **Controllo statico**: eseguire sempre `python -m py_compile` sui file modificati (e `bandit -r modules config` se `bandit` è installato nell'ambiente).
+- **Controllo statico**: eseguire sempre `python -m py_compile` sui file modificati (e `bandit -r modules config` se `bandit` è installato nell'ambiente). Quando il plugin **SonarQube** è configurato e attivo, eseguire anche la skill `sonar-analyze` sui file modificati per intercettare bug, vulnerabilità e secret leak, risolvendo eventuali issue Blocker/Critical/High (anche tramite `sonar-fix-issue`) prima di chiudere il task.
 
 ## 2. DAST (Dynamic Application Security Testing)
 - **Test con input anomali**: testare i tool esposti all'AI con input malformati o limite (es. stringhe vuote, PID inesistenti, metacaratteri shell `foo & calc`, path traversal `..\..`, processi protetti/di sistema) verificando che restituiscano errori controllati senza crash.
@@ -21,5 +21,5 @@ Ogni volta che viene scritto o modificato codice in questo repository, applicare
 ## 4. Hardening (Irrobustimento)
 - **Minimo privilegio**: l'app deve funzionare da utente standard gestendo `PermissionError` / `AccessDenied` senza crashare.
 - **Logging sicuro**: non scrivere mai chiavi API, token o dati sensibili in console o in `reports/*.log`.
-- **Supply chain & isolamento**: mantenere dipendenze essenziali in `requirements.txt`, usare l'ambiente virtuale isolato `.venv` e verificare le CVE delle dipendenze con `pip-audit` (e `.github/dependabot.yml` su GitHub).
+- **Supply chain & isolamento**: mantenere dipendenze essenziali in `requirements.txt`, usare l'ambiente virtuale isolato `.venv` e verificare le CVE delle dipendenze con `pip-audit`, `.github/dependabot.yml` su GitHub e (quando il repo è collegato a SonarQube) le skill `sonar-dependency-risks` / `sonar-triage-dependency-risks`.
 - **Superficie di attacco ridotta**: esporre a `GeminiAgent` solo i tool strettamente necessari, con type hints chiari e output minimi.

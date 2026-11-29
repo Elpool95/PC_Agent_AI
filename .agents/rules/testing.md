@@ -17,7 +17,11 @@ Ogni volta che si sviluppa una nuova funzionalità, un task o un bugfix in quest
    - Tutti i test passino (`0 failed`, `0 errors`).
    - Il report JUnit XML sia rigenerato correttamente in `reports/junit.xml`.
    - La copertura totale resti **`>= 80%`** su `config` e `modules`.
-3. Non dichiarare mai completato un task o un fix con test falliti o copertura sotto l'80%.
+3. **Verifica SonarQube (quando configurato/attivo)**:
+   - Eseguire la skill `sonar-analyze` sui file Python modificati verificando l'assenza di nuove issue **Blocker / Critical / High** o vulnerabilità.
+   - Prima di una release o di un merge rilevante su un repository collegato a SonarQube, verificare anche `sonar-quality-gate` (stato PASS), `sonar-coverage` e `sonar-duplication`.
+   - Se SonarQube non è ancora inizializzato (`sonar-integrate` / `sonar-onboard`) o il server/container non è attivo, segnalarlo esplicitamente e assicurare comunque il superamento del Quality Gate locale (`pytest`, coverage `>= 80%`, `py_compile`, `bandit`).
+4. Non dichiarare mai completato un task o un fix con test falliti, copertura sotto l'80% o issue SonarQube bloccanti aperte.
 
 ## 3. Quality Gate per le Skill (`.agents/skills/`)
 - Ogni volta che si crea o modifica una skill in `.agents/skills/`, è obbligatorio:

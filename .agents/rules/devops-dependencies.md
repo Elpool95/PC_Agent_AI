@@ -11,7 +11,7 @@ Quando l'Agent lavora su questo repository (sviluppo di nuove feature, bugfix o 
 - **Patch (`x.y.Z`) e Minor (`x.Y.0`)**:
   - Se l'aggiornamento risolve CVE o porta miglioramenti retrocompatibili, aggiornare il pacchetto nel `.venv` e aggiornare il vincolo minimo in `requirements.txt` / `requirements-dev.txt` quando opportuno.
 - **Major (`X.0.0`)**:
-  - Valutare prima l'impatto architetturale e le eventuali breaking change (es. cambio API `google-genai` o `psutil`), segnalare i rischi all'utente e procedere all'upgrade adattando codice e test.
+  - Valutare prima l'impatto architetturale e le eventuali breaking change verificando la documentazione aggiornata tramite **Context7** (e la documentazione/skill ufficiale **Gemini API** per `google-genai`), segnalare i rischi all'utente e procedere all'upgrade adattando codice e test.
 - **Dipendenze minimali**: mantenere in `requirements.txt` solo pacchetti strettamente necessari al runtime; tutti gli strumenti di test, SAST e SCA (`pytest`, `pytest-cov`, `pip-audit`, `bandit`) vanno solo in `requirements-dev.txt`.
 
 ## 3. Verifica post-upgrade obbligatoria (Quality Gate)

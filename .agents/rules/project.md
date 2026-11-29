@@ -21,6 +21,7 @@ Progetto desktop Python/Tkinter per Windows 10/11: telemetria hardware live + ot
 - **UI non bloccante e resiliente**: inizializzazione di `GeminiAgent`, query WMI e azioni rapide girano su thread daemon; l'app deve aprirsi e mostrare la telemetria anche offline o senza `GEMINI_API_KEY`.
 - **Layout Tkinter**: `footer_frame` e `input_frame` restano ancorati con `side=tk.BOTTOM` prima dell'area chat (`expand=True`) così non vengono mai spinti fuori schermo.
 - **Lingua**: etichette pulsanti in inglese breve (`Top Process`, `Storage`, `Gaming Mode`, `Balance`, `Start App`, `RAM Detail`, `Clear`, `Send`); messaggi di sistema, chat e commenti in italiano.
+- **API `google-genai` e librerie aggiornate**: prima di modificare `modules/ai_agent.py`, `modules/tools.py` o aggiornare `google-genai` (e librerie come `psutil`, `nvidia-ml-py`, `pytest`), verificare sempre la documentazione aggiornata tramite **Context7** (`context7`) e la skill/documentazione ufficiale **Gemini API** (`gemini-api-dev` / `gemini_search_docs`), evitando metodi o SDK deprecati.
 
 ## Vincoli di sicurezza
 
