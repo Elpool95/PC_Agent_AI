@@ -54,7 +54,7 @@ class GeminiAgent:
 
         def blocca_lhm_da_lan() -> str:
             """Crea una regola Windows Firewall per bloccare la porta 8085 di LHM dalla LAN previa conferma utente."""
-            if not self._richiedi_conferma("Creare una regola Windows Firewall (richiederà UAC) per bloccare l'accesso esterno alla porta 8085 di LibreHardwareMonitor?"):
+            if not self._richiedi_conferma("Creare una regola Windows Firewall (richiederà UAC — User Account Control) per bloccare l'accesso esterno alla porta 8085 di LibreHardwareMonitor?"):
                 return "Operazione annullata dall'utente."
             return tools.blocca_lhm_da_lan()
 

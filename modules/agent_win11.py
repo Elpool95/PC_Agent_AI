@@ -380,7 +380,7 @@ class PCAgentGUI:
                 msg = res.get("messaggio", "")
             elif self._chiedi_conferma_utente(
                 "Vuoi svuotare ora la Standby List RAM (stile ISLC) per liberare cache memoria?\n\n"
-                "Richiederà conferma UAC."
+                "Richiederà conferma UAC (User Account Control / permessi Admin)."
             ):
                 res = tools.pulisci_standby_list_ram(consenti_uac=True)
                 msg = res.get("messaggio", "")
@@ -395,7 +395,7 @@ class PCAgentGUI:
             if attivi:
                 if self._chiedi_conferma_utente(
                     f"Vuoi mettere in pausa i servizi background Windows ({', '.join(attivi)}) "
-                    "per ridurre picchi disco e CPU?\n\nRichiederà conferma UAC."
+                    "per ridurre picchi disco e CPU?\n\nRichiederà conferma UAC (User Account Control / permessi Admin)."
                 ):
                     msg = tools.pausa_servizi_gaming(attivi)
                     uac_refresh = True
@@ -404,7 +404,7 @@ class PCAgentGUI:
             elif in_pausa:
                 if self._chiedi_conferma_utente(
                     f"Vuoi riavviare i servizi background Windows in pausa ({', '.join(in_pausa)})?\n\n"
-                    "Richiederà conferma UAC."
+                    "Richiederà conferma UAC (User Account Control / permessi Admin)."
                 ):
                     msg = tools.riavvia_servizi_gaming(in_pausa)
                     uac_refresh = True
@@ -418,7 +418,7 @@ class PCAgentGUI:
             if hags_on is True:
                 if self._chiedi_conferma_utente(
                     "HAGS (Hardware-Accelerated GPU Scheduling) è attualmente ON.\n\n"
-                    "Vuoi disattivarlo? Richiederà conferma UAC e un riavvio del PC."
+                    "Vuoi disattivarlo? Richiederà conferma UAC (User Account Control) e un riavvio del PC."
                 ):
                     msg = tools.disabilita_hags()
                     uac_refresh = True
@@ -427,7 +427,7 @@ class PCAgentGUI:
             else:
                 if self._chiedi_conferma_utente(
                     "HAGS (Hardware-Accelerated GPU Scheduling) è attualmente OFF.\n\n"
-                    "Vuoi attivarlo? Richiederà conferma UAC e un riavvio del PC."
+                    "Vuoi attivarlo? Richiederà conferma UAC (User Account Control) e un riavvio del PC."
                 ):
                     msg = tools.abilita_hags()
                     uac_refresh = True
@@ -466,7 +466,7 @@ class PCAgentGUI:
             if lhm_sec.get("protetto_firewall"):
                 if self._chiedi_conferma_utente(
                     "La porta 8085 di LibreHardwareMonitor è attualmente bloccata dalla LAN via Windows Firewall.\n\n"
-                    "Vuoi rimuovere la regola Firewall? Richiederà conferma UAC."
+                    "Vuoi rimuovere la regola Firewall? Richiederà conferma UAC (User Account Control / permessi Admin)."
                 ):
                     msg = tools.sblocca_lhm_da_lan()
                     uac_refresh = True
@@ -474,7 +474,7 @@ class PCAgentGUI:
                     msg = "Rimozione regola Firewall LHM annullata dall'utente."
             else:
                 if self._chiedi_conferma_utente(
-                    "Creare una regola Windows Firewall (richiederà UAC) per bloccare l'accesso esterno (LAN) "
+                    "Creare una regola Windows Firewall (richiederà UAC — User Account Control) per bloccare l'accesso esterno (LAN) "
                     "alla porta 8085 di LibreHardwareMonitor?\n\nPC Agent AI continuerà a funzionare normalmente su localhost."
                 ):
                     msg = tools.blocca_lhm_da_lan()
@@ -772,7 +772,7 @@ class PCAgentGUI:
             )
         elif self._chiedi_conferma_utente(
             f"{hdd_note}Vuoi mettere in pausa temporaneamente i servizi background di Windows ({', '.join(attivi)}) "
-            "per ridurre picchi disco e micro-stutter?\n\nRichiederà conferma UAC e verranno riavviati su 'Balance'."
+            "per ridurre picchi disco e micro-stutter?\n\nRichiederà conferma UAC (User Account Control / permessi Admin) e verranno riavviati su 'Balance'."
         ):
             res_svc = tools.pausa_servizi_gaming(attivi)
             self.root.after(0, self.aggiungi_testo, "Sistema", f"{res_svc}\n")
@@ -786,7 +786,7 @@ class PCAgentGUI:
         if hags_stato is False:
             if self._chiedi_conferma_utente(
                 "HAGS (Pianificazione GPU con accelerazione hardware) è attualmente spento.\n\n"
-                "Vuoi abilitarlo automaticamente ora (richiederà conferma UAC e un riavvio del PC)?"
+                "Vuoi abilitarlo automaticamente ora (richiederà conferma UAC — User Account Control — e un riavvio del PC)?"
             ):
                 res_hags = tools.abilita_hags()
                 self.root.after(0, self.aggiungi_testo, "Sistema", f"{res_hags}\n")
@@ -895,7 +895,8 @@ class PCAgentGUI:
                 self.root.after(0, self.aggiungi_testo, "Sistema", f"{res_sb['messaggio']}\n")
             elif self._chiedi_conferma_utente(
                 f"Standby List RAM elevata ({sb_mb} MB) con poca RAM libera.\n"
-                "Vuoi svuotare ora la Standby List (stile ISLC) per ridurre micro-stutter?\n\nRichiederà conferma UAC."
+                "Vuoi svuotare ora la Standby List (stile ISLC) per ridurre micro-stutter?\n\n"
+                "Richiederà conferma UAC (User Account Control / permessi Admin)."
             ):
                 res_sb = tools.pulisci_standby_list_ram(consenti_uac=True)
                 self.root.after(0, self.aggiungi_testo, "Sistema", f"{res_sb['messaggio']}\n")

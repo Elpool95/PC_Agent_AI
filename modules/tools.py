@@ -1869,6 +1869,41 @@ def ripristina_modalita_bilanciata() -> str:
 
 
 _SERVIZI_IN_PAUSA: list[str] = []
+_VALID_SC_START_TYPES = frozenset({"auto", "delayed-auto", "demand"})
+_DEFAULT_SERVICE_START_TYPES: dict[str, str] = {
+    "WSearch": "delayed-auto",
+    "SysMain": "auto",
+    "DiagTrack": "auto",
+}
+
+
+def _leggi_start_type_servizio(nome: str) -> str | None:
+    """Legge da HKLM il tipo di avvio Windows del servizio ('auto', 'delayed-auto', 'demand', 'disabled') senza UAC."""
+    if nome not in GAMING_PAUSABLE_SERVICES:
+        return None
+    try:
+        with winreg.OpenKey(
+            winreg.HKEY_LOCAL_MACHINE,
+            rf"SYSTEM\CurrentControlSet\Services\{nome}",
+            0,
+            winreg.KEY_READ,
+        ) as key:
+            start_val, _ = winreg.QueryValueEx(key, "Start")
+            if start_val == 2:
+                try:
+                    delayed, _ = winreg.QueryValueEx(key, "DelayedAutostart")
+                    if delayed == 1:
+                        return "delayed-auto"
+                except FileNotFoundError:
+                    pass
+                return "auto"
+            if start_val == 3:
+                return "demand"
+            if start_val == 4:
+                return "disabled"
+    except Exception:
+        pass
+    return None
 
 
 def _servizi_salvati_da_riavviare() -> list[str]:
@@ -1926,11 +1961,13 @@ GAMING_BADGE_TOOLTIPS: dict[str, str] = {
     ),
     "svc": (
         "Servizi background Windows (WSearch, SysMain, DiagTrack): metterli in pausa durante il gioco "
-        "riduce picchi improvvisi di disco e CPU.\nClicca per mettere in pausa o riavviare (richiede UAC)."
+        "riduce picchi improvvisi di disco e CPU.\n"
+        "Clicca per mettere in pausa o riavviare (richiede UAC — User Account Control)."
     ),
     "hags": (
         "HAGS (Hardware-Accelerated GPU Scheduling): delega alla GPU la gestione della memoria video "
-        "per ridurre la latenza (richiesto per DLSS Frame Gen).\nClicca per attivare o disattivare (UAC + riavvio)."
+        "per ridurre la latenza (richiesto per DLSS Frame Gen).\n"
+        "Clicca per attivare o disattivare (UAC — User Account Control + riavvio)."
     ),
     "dldsr": (
         "DLDSR NVIDIA (Deep Learning DSR): renderizza i giochi a risoluzione maggiore e li scala con AI "
@@ -1948,7 +1985,7 @@ GAMING_BADGE_TOOLTIPS: dict[str, str] = {
     "lhm": (
         "LHM Lock (Windows Firewall porta 8085): blocca l'accesso esterno dalla LAN al server web "
         "di LibreHardwareMonitor, mantenendolo attivo solo in locale (localhost).\n"
-        "Clicca per attivare o disattivare la regola Firewall (richiede UAC)."
+        "Clicca per attivare o disattivare la regola Firewall (richiede UAC — User Account Control)."
     ),
 }
 
@@ -2076,33 +2113,46 @@ def stato_ottimizzazioni_gaming() -> dict:
 
 
 def pausa_servizi_gaming(servizi: list[str] | None = None) -> str:
-    """Mette temporaneamente in pausa i servizi pesanti di Windows (richiede UAC) usando allowlist fissa."""
+    """Mette temporaneamente in pausa i servizi pesanti di Windows (richiede UAC) disabilitandone l'avvio per evitare riavvii automatici."""
     candidati = servizi_gaming_attivi() if servizi is None else [s for s in servizi if s in GAMING_PAUSABLE_SERVICES]
     if not candidati:
         return "Nessun servizio background pesante attivo da mettere in pausa."
 
+    stato = _carica_gaming_state()
+    saved_types = stato.get("servizi_start_type")
+    start_types: dict[str, str] = dict(saved_types) if isinstance(saved_types, dict) else {}
+    for s in candidati:
+        if s not in start_types or start_types[s] not in _VALID_SC_START_TYPES:
+            cur_type = _leggi_start_type_servizio(s)
+            if cur_type in _VALID_SC_START_TYPES:
+                start_types[s] = cur_type
+            else:
+                start_types[s] = _DEFAULT_SERVICE_START_TYPES.get(s, "auto")
+
     nomi_ps = ",".join(candidati)
-    parametri = (
-        f'-NoProfile -WindowStyle Hidden -Command '
-        f'"Stop-Service -Name {nomi_ps} -Force -ErrorAction SilentlyContinue"'
-    )
+    comandi = [f"sc.exe config {s} start= disabled | Out-Null" for s in candidati]
+    comandi.append(f"Stop-Service -Name {nomi_ps} -Force -ErrorAction SilentlyContinue")
+    parametri = f'-NoProfile -WindowStyle Hidden -Command "{"; ".join(comandi)}"'
     try:
         ret = ctypes.windll.shell32.ShellExecuteW(None, "runas", "powershell.exe", parametri, None, 0)
         if ret > 32:
             for s in candidati:
                 if s not in _SERVIZI_IN_PAUSA:
                     _SERVIZI_IN_PAUSA.append(s)
-            stato = _carica_gaming_state()
             stato["servizi_in_pausa"] = _servizi_salvati_da_riavviare()
+            stato["servizi_start_type"] = start_types
             _salva_gaming_state(stato)
-            return f"Servizi messi in pausa (UAC confermato): {', '.join(candidati)} ●. Verranno riavviati con Balance."
+            return (
+                f"Servizi messi in pausa e bloccati contro il riavvio automatico (UAC confermato): "
+                f"{', '.join(candidati)} ●. Verranno ripristinati e riavviati con Balance."
+            )
         return "Pausa servizi annullata dall'utente nella finestra UAC (servizi lasciati attivi ○)."
     except Exception as e:
         return f"Errore durante la pausa dei servizi: {e}"
 
 
 def riavvia_servizi_gaming(servizi: list[str] | None = None) -> str:
-    """Riavvia i servizi messi in pausa durante la Gaming Mode (o quelli specificati dall'allowlist fissa)."""
+    """Ripristina il tipo di avvio originale e riavvia i servizi messi in pausa durante la Gaming Mode."""
     da_riavviare = (
         _servizi_salvati_da_riavviare()
         if servizi is None
@@ -2111,25 +2161,37 @@ def riavvia_servizi_gaming(servizi: list[str] | None = None) -> str:
     if not da_riavviare:
         return ""
 
+    stato = _carica_gaming_state()
+    saved_types = stato.get("servizi_start_type")
+    start_types: dict[str, str] = dict(saved_types) if isinstance(saved_types, dict) else {}
+
+    comandi = []
+    for s in da_riavviare:
+        orig_type = start_types.get(s)
+        if orig_type not in _VALID_SC_START_TYPES:
+            orig_type = _DEFAULT_SERVICE_START_TYPES.get(s, "auto")
+        comandi.append(f"sc.exe config {s} start= {orig_type} | Out-Null")
     nomi_ps = ",".join(da_riavviare)
-    parametri = (
-        f'-NoProfile -WindowStyle Hidden -Command '
-        f'"Start-Service -Name {nomi_ps} -ErrorAction SilentlyContinue"'
-    )
+    comandi.append(f"Start-Service -Name {nomi_ps} -ErrorAction SilentlyContinue")
+    parametri = f'-NoProfile -WindowStyle Hidden -Command "{"; ".join(comandi)}"'
     try:
         ret = ctypes.windll.shell32.ShellExecuteW(None, "runas", "powershell.exe", parametri, None, 0)
         if ret > 32:
             for s in da_riavviare:
                 if s in _SERVIZI_IN_PAUSA:
                     _SERVIZI_IN_PAUSA.remove(s)
-            stato = _carica_gaming_state()
+                start_types.pop(s, None)
             residui = [s for s in _servizi_salvati_da_riavviare() if s not in da_riavviare]
             if residui:
                 stato["servizi_in_pausa"] = residui
             else:
                 stato.pop("servizi_in_pausa", None)
+            if start_types:
+                stato["servizi_start_type"] = start_types
+            else:
+                stato.pop("servizi_start_type", None)
             _salva_gaming_state(stato)
-            return f"Servizi Windows riavviati (UAC confermato): {', '.join(da_riavviare)} ○."
+            return f"Servizi Windows ripristinati e riavviati (UAC confermato): {', '.join(da_riavviare)} ○."
         return "Riavvio servizi annullato nella finestra UAC (servizi ancora in pausa)."
     except Exception as e:
         return f"Errore durante il riavvio dei servizi: {e}"

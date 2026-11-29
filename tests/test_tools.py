@@ -466,14 +466,23 @@ def test_pausa_e_riavvio_servizi_gaming_and_dast(tmp_path):
 
     # Pausa UAC confermata (> 32), simulazione riavvio app (clear RAM), poi riavvio servizi da snapshot disco
     with patch("modules.tools.GAMING_STATE_FILE", state_file), \
-         patch("ctypes.windll.shell32.ShellExecuteW", return_value=42):
+         patch("modules.tools._leggi_start_type_servizio", side_effect=lambda s: "delayed-auto" if s == "WSearch" else "auto"), \
+         patch("ctypes.windll.shell32.ShellExecuteW", return_value=42) as mock_uac:
         res_ok = tools.pausa_servizi_gaming(["WSearch", "SysMain"])
         assert "messi in pausa" in res_ok
+        pause_cmd = mock_uac.call_args[0][3]
+        assert "sc.exe config WSearch start= disabled" in pause_cmd
+        assert "sc.exe config SysMain start= disabled" in pause_cmd
+        assert "Stop-Service -Name WSearch,SysMain -Force" in pause_cmd
         tools._SERVIZI_IN_PAUSA.clear()  # simula chiusura e riapertura app
         assert tools.ha_servizi_gaming_in_pausa() is True
 
         res_restart = tools.riavvia_servizi_gaming()
         assert "riavviati" in res_restart
+        restart_cmd = mock_uac.call_args[0][3]
+        assert "sc.exe config WSearch start= delayed-auto" in restart_cmd
+        assert "sc.exe config SysMain start= auto" in restart_cmd
+        assert "Start-Service -Name WSearch,SysMain" in restart_cmd
         assert tools.ha_servizi_gaming_in_pausa() is False
         assert not os.path.exists(state_file)
 
@@ -486,6 +495,48 @@ def test_pausa_e_riavvio_servizi_gaming_and_dast(tmp_path):
          patch("ctypes.windll.shell32.ShellExecuteW", return_value=5):
         assert "annullata" in tools.pausa_servizi_gaming(["WSearch"]).lower()
         assert tools.ha_servizi_gaming_in_pausa() is False
+
+
+def test_leggi_start_type_servizio_e_fallback_riavvio(tmp_path):
+    assert tools._leggi_start_type_servizio("ServizioNonValido") is None
+
+    def _fake_query(start_val, delayed=None):
+        def _qv(_key, name):
+            if name == "Start":
+                return (start_val, 4)
+            if name == "DelayedAutostart":
+                if delayed is None:
+                    raise FileNotFoundError
+                return (delayed, 4)
+            raise FileNotFoundError
+        return _qv
+
+    fake_key = MagicMock()
+    fake_key.__enter__.return_value = fake_key
+    with patch("winreg.OpenKey", return_value=fake_key):
+        with patch("winreg.QueryValueEx", side_effect=_fake_query(2, 1)):
+            assert tools._leggi_start_type_servizio("WSearch") == "delayed-auto"
+        with patch("winreg.QueryValueEx", side_effect=_fake_query(2, None)):
+            assert tools._leggi_start_type_servizio("SysMain") == "auto"
+        with patch("winreg.QueryValueEx", side_effect=_fake_query(3)):
+            assert tools._leggi_start_type_servizio("DiagTrack") == "demand"
+        with patch("winreg.QueryValueEx", side_effect=_fake_query(4)):
+            assert tools._leggi_start_type_servizio("WSearch") == "disabled"
+
+    # DAST: valore corrotto/iniettato nello snapshot viene ignorato a favore del default sicuro
+    state_file = str(tmp_path / "gaming_state.json")
+    with patch("modules.tools.GAMING_STATE_FILE", state_file), \
+         patch("modules.tools._carica_gaming_state", return_value={
+             "servizi_in_pausa": ["WSearch"],
+             "servizi_start_type": {"WSearch": "auto; calc.exe"},
+         }), \
+         patch("modules.tools._salva_gaming_state"), \
+         patch("ctypes.windll.shell32.ShellExecuteW", return_value=42) as mock_uac:
+        res = tools.riavvia_servizi_gaming(["WSearch"])
+        assert "riavviati" in res
+        cmd = mock_uac.call_args[0][3]
+        assert "calc.exe" not in cmd
+        assert "sc.exe config WSearch start= delayed-auto" in cmd
 
 
 def test_snapshot_persistente_piano_personalizzato(tmp_path):
