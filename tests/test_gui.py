@@ -34,8 +34,10 @@ def test_gui_usability_labels_and_bottom_anchor(gui_app):
             collect_buttons(child)
     collect_buttons(root)
 
-    expected = {"Top Process", "Storage", "Gaming Mode", "Balance", "Start App", "RAM Detail", "⚙", "Clear", "Send"}
+    expected = {"Top Process", "Storage", "Ram Detail", "StartUp App", "Gaming Mode", "Balance Mode", "⚙", "Clear", "Send"}
     assert expected.issubset(set(buttons))
+    # Verifica ordine esatto dei pulsanti rapidi a sinistra
+    assert buttons[:6] == ["Top Process", "Storage", "Ram Detail", "StartUp App", "Gaming Mode", "Balance Mode"]
     assert app.lbl_footer.master.pack_info()["side"] == "bottom"
     assert app.entry.master.pack_info()["side"] == "bottom"
 
@@ -69,7 +71,7 @@ def test_gui_mode_toggle_and_clear_console(gui_app):
     with patch("modules.tools.imposta_priorita_processo_corrente", return_value=True) as mock_prio:
         app._imposta_stato_modalita("gaming")
         assert "●" in app.btn_gaming.cget("text")
-        assert app.btn_bilanciato.cget("text") == "Balance"
+        assert app.btn_bilanciato.cget("text") == "Balance Mode"
         assert app._telemetry_interval == 2.5
         mock_prio.assert_called_with(True)
 

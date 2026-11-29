@@ -109,6 +109,20 @@ class PCAgentGUI:
             command=lambda: threading.Thread(target=self.azione_dischi_locale, daemon=True).start()
         ).pack(side=tk.LEFT, padx=4)
 
+        tk.Button(
+            btn_frame, text="Ram Detail", bg="#2d2d30", fg="#ffffff",
+            activebackground="#3e3e42", activeforeground="#ffffff",
+            relief=tk.FLAT, padx=10, pady=5,
+            command=lambda: threading.Thread(target=self.azione_ram_locale, daemon=True).start()
+        ).pack(side=tk.LEFT, padx=4)
+
+        tk.Button(
+            btn_frame, text="StartUp App", bg="#2d2d30", fg="#ffffff",
+            activebackground="#3e3e42", activeforeground="#ffffff",
+            relief=tk.FLAT, padx=10, pady=5,
+            command=lambda: threading.Thread(target=self.azione_avvio_locale, daemon=True).start()
+        ).pack(side=tk.LEFT, padx=4)
+
         self.btn_gaming = tk.Button(
             btn_frame, text="Gaming Mode", bg="#2d2d30", fg="#ffffff",
             activebackground="#3e3e42", activeforeground="#ffffff",
@@ -118,26 +132,12 @@ class PCAgentGUI:
         self.btn_gaming.pack(side=tk.LEFT, padx=4)
 
         self.btn_bilanciato = tk.Button(
-            btn_frame, text="Balance", bg="#2d2d30", fg="#ffffff",
+            btn_frame, text="Balance Mode", bg="#2d2d30", fg="#ffffff",
             activebackground="#3e3e42", activeforeground="#ffffff",
             relief=tk.FLAT, padx=10, pady=5,
             command=lambda: threading.Thread(target=self.azione_bilanciato_locale, daemon=True).start()
         )
         self.btn_bilanciato.pack(side=tk.LEFT, padx=4)
-
-        tk.Button(
-            btn_frame, text="Start App", bg="#2d2d30", fg="#ffffff",
-            activebackground="#3e3e42", activeforeground="#ffffff",
-            relief=tk.FLAT, padx=10, pady=5,
-            command=lambda: threading.Thread(target=self.azione_avvio_locale, daemon=True).start()
-        ).pack(side=tk.LEFT, padx=4)
-
-        tk.Button(
-            btn_frame, text="RAM Detail", bg="#2d2d30", fg="#ffffff",
-            activebackground="#3e3e42", activeforeground="#ffffff",
-            relief=tk.FLAT, padx=10, pady=5,
-            command=lambda: threading.Thread(target=self.azione_ram_locale, daemon=True).start()
-        ).pack(side=tk.LEFT, padx=4)
 
         tk.Button(
             btn_frame, text="Clear", bg="#3a2626", fg="#ffffff",
@@ -508,13 +508,13 @@ class PCAgentGUI:
     def _imposta_stato_modalita(self, modalita):
         if modalita == "gaming":
             self.btn_gaming.config(text="Gaming Mode ●", bg="#2e7d32", activebackground="#388e3c")
-            self.btn_bilanciato.config(text="Balance", bg="#2d2d30", activebackground="#3e3e42")
+            self.btn_bilanciato.config(text="Balance Mode", bg="#2d2d30", activebackground="#3e3e42")
             self._telemetry_interval = config.TELEMETRY_INTERVAL_GAMING
             tools.imposta_priorita_processo_corrente(True)
             self._telemetry_wake.set()
         elif modalita == "bilanciato":
             self.btn_gaming.config(text="Gaming Mode", bg="#2d2d30", activebackground="#3e3e42")
-            self.btn_bilanciato.config(text="Balance ●", bg="#0277bd", activebackground="#0288d1")
+            self.btn_bilanciato.config(text="Balance Mode ●", bg="#0277bd", activebackground="#0288d1")
             self._telemetry_interval = config.TELEMETRY_INTERVAL_NORMAL
             tools.imposta_priorita_processo_corrente(False)
             self._telemetry_wake.set()
