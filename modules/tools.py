@@ -1945,6 +1945,11 @@ GAMING_BADGE_TOOLTIPS: dict[str, str] = {
         "e migliora le prestazioni/FPS nei giochi (verde = OFF). Nota: alcuni anti-cheat (es. Riot Vanguard) "
         "possono richiederlo attivo.\nClicca per aprire Sicurezza di Windows > Isolamento core."
     ),
+    "lhm": (
+        "LHM Lock (Windows Firewall porta 8085): blocca l'accesso esterno dalla LAN al server web "
+        "di LibreHardwareMonitor, mantenendolo attivo solo in locale (localhost).\n"
+        "Clicca per attivare o disattivare la regola Firewall (richiede UAC)."
+    ),
 }
 
 
@@ -1962,6 +1967,8 @@ def stato_ottimizzazioni_gaming() -> dict:
     physx_auto = _leggi_physx_auto()
     vbs_info = _leggi_stato_vbs_hvci()
     vbs_on = vbs_info.get("attivo")
+    lhm_sec = stato_sicurezza_lhm()
+    lhm_locked = bool(lhm_sec.get("protetto_firewall"))
     mon = info_monitor_principale()
     dldsr_on = bool(mon.get("dldsr_attivo", False))
     dldsr_res = mon.get("risoluzioni_dldsr", [])
@@ -1995,6 +2002,7 @@ def stato_ottimizzazioni_gaming() -> dict:
         dldsr_txt = "DLDSR: OFF ○"
     physx_txt = "PhysX: GPU ●" if physx_auto is False else ("PhysX: Auto ○" if physx_auto is True else "PhysX: N/D")
     vbs_txt = "VBS/CoreIso: OFF ●" if vbs_on is False else ("VBS/CoreIso: ON ○" if vbs_on is True else "VBS/CoreIso: N/D")
+    lhm_txt = "LHM Lock: ON ●" if lhm_locked else "LHM Lock: OFF ○"
 
     if timer_ms is not None:
         timer_txt = f"Timer: {timer_ms:.2f}ms {'●' if timer_opt else '○'}"
@@ -2030,6 +2038,7 @@ def stato_ottimizzazioni_gaming() -> dict:
         _badge("dldsr", dldsr_txt, dldsr_on),
         _badge("physx", physx_txt, physx_auto is False),
         _badge("vbs", vbs_txt, vbs_on is False),
+        _badge("lhm", lhm_txt, lhm_locked),
     ]
 
     attivi_count = sum([
@@ -2057,10 +2066,11 @@ def stato_ottimizzazioni_gaming() -> dict:
         "vbs_attivo": vbs_info.get("vbs_attivo"),
         "hvci_attivo": vbs_info.get("hvci_attivo"),
         "vbs_hvci_attivo": vbs_on,
+        "lhm_locked": lhm_locked,
         "dldsr_attivo": dldsr_on,
         "risoluzioni_dldsr": dldsr_res,
         "badges": badges,
-        "testo_barra": f"Gaming: {fps_txt} | {timer_txt} | {standby_txt} | {svc_txt} | {hags_txt} | {dldsr_txt} | {physx_txt} | {vbs_txt}",
+        "testo_barra": f"Gaming: {fps_txt} | {timer_txt} | {standby_txt} | {svc_txt} | {hags_txt} | {dldsr_txt} | {physx_txt} | {vbs_txt} | {lhm_txt}",
         "colore": colore,
     }
 
@@ -2486,3 +2496,20 @@ def blocca_lhm_da_lan() -> str:
         return "Operazione annullata dall'utente nella finestra UAC di Windows."
     except Exception as e:
         return f"Errore durante la creazione della regola Firewall: {e}"
+
+
+def sblocca_lhm_da_lan() -> str:
+    """Rimuove la regola Windows Firewall di blocco LAN sulla porta 8085 di LHM (richiede UAC)."""
+    stato = stato_sicurezza_lhm()
+    if not stato["protetto_firewall"]:
+        return f"La regola Windows Firewall '{_REGOLA_FIREWALL_LHM}' non è attiva."
+    parametri = f'advfirewall firewall delete rule name="{_REGOLA_FIREWALL_LHM}"'
+    try:
+        ret = ctypes.windll.shell32.ShellExecuteW(None, "runas", "netsh.exe", parametri, None, 0)
+        if ret > 32:
+            return (
+                f"Richiesta UAC confermata: regola Windows Firewall '{_REGOLA_FIREWALL_LHM}' rimossa ○."
+            )
+        return "Operazione annullata dall'utente nella finestra UAC di Windows."
+    except Exception as e:
+        return f"Errore durante la rimozione della regola Firewall: {e}"

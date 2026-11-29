@@ -16,8 +16,8 @@ class PCAgentGUI:
     def __init__(self, root):
         self.root = root
         self.root.title("PC Agent AI — Windows Monitor & Optimizer")
-        self.root.geometry("900x760")
-        self.root.minsize(820, 620)
+        self.root.geometry("850x670")
+        self.root.minsize(780, 580)
         self.root.configure(bg="#1e1e1e")
         icon_path = os.path.join(config.BASE_DIR, "doc", "assets", "icon.ico")
         if os.path.isfile(icon_path):
@@ -80,6 +80,8 @@ class PCAgentGUI:
         row5.pack(fill=tk.X, padx=8, pady=(2, 6))
 
         self.gaming_grid_frame = row5
+        for _col in range(3):
+            self.gaming_grid_frame.columnconfigure(_col, weight=1, uniform="gaming_badge")
         self.gaming_badges = {}
         self.gaming_badge_meta = {}
         self._badge_tooltip_win = None
@@ -137,14 +139,6 @@ class PCAgentGUI:
             command=lambda: threading.Thread(target=self.azione_ram_locale, daemon=True).start()
         ).pack(side=tk.LEFT, padx=4)
 
-        self.btn_lhm_lock = tk.Button(
-            btn_frame, text="Lock LHM", bg="#2d2d30", fg="#ffffff",
-            activebackground="#3e3e42", activeforeground="#ffffff",
-            relief=tk.FLAT, padx=10, pady=5,
-            command=lambda: threading.Thread(target=self.azione_blocca_lhm_locale, daemon=True).start()
-        )
-        self.btn_lhm_lock.pack(side=tk.LEFT, padx=4)
-
         tk.Button(
             btn_frame, text="Clear", bg="#3a2626", fg="#ffffff",
             activebackground="#5a3434", activeforeground="#ffffff",
@@ -153,9 +147,9 @@ class PCAgentGUI:
         ).pack(side=tk.RIGHT, padx=4)
 
         self.btn_settings = tk.Button(
-            btn_frame, text="Settings", bg="#2d2d30", fg="#ffffff",
+            btn_frame, text="⚙", bg="#2d2d30", fg="#ffffff",
             activebackground="#3e3e42", activeforeground="#ffffff",
-            relief=tk.FLAT, padx=10, pady=5,
+            font=("Segoe UI Symbol", 11), relief=tk.FLAT, padx=10, pady=2,
             command=self.apri_settings
         )
         self.btn_settings.pack(side=tk.RIGHT, padx=4)
@@ -253,12 +247,11 @@ class PCAgentGUI:
             self.root.after(0, self.aggiungi_testo, "Sistema", f"Avviso Agent AI offline ({err}). La telemetria locale resta attiva.\n")
 
         lhm_sec = tools.stato_sicurezza_lhm()
-        self.root.after(0, self._aggiorna_stato_lhm_btn, lhm_sec)
         if lhm_sec["attivo"] and not lhm_sec["sicuro"]:
             self.root.after(
                 0, self.aggiungi_testo, "Sistema",
                 "Avviso sicurezza: LibreHardwareMonitor (porta 8085) è esposto sulla LAN. "
-                "Clicca il pulsante 'Lock LHM' per proteggerlo via Windows Firewall.\n"
+                "Clicca il badge 'LHM Lock' nella barra superiore per proteggerlo via Windows Firewall.\n"
             )
 
         self._aggiorna_barra_gaming_async()
@@ -274,7 +267,7 @@ class PCAgentGUI:
                 self.lbl_gaming_status.grid_remove()
             for idx, b in enumerate(badges):
                 bid = b["id"]
-                r, c = divmod(idx, 4)
+                r, c = divmod(idx, 3)
                 bg_col = b.get("bg", "#202020")
                 fg_col = b.get("fg", colore)
                 attivo = bool(b.get("attivo", bg_col == "#1a2b1d"))
@@ -287,10 +280,10 @@ class PCAgentGUI:
                     lbl = tk.Label(
                         self.gaming_grid_frame,
                         text=b["testo"], bg=bg_col, fg=fg_col,
-                        font=("Consolas", 9, "bold"), padx=7, pady=2, anchor="w",
+                        font=("Consolas", 9, "bold"), padx=8, pady=3, anchor="w",
                         bd=1, relief=tk.SOLID, cursor="hand2",
                     )
-                    lbl.grid(row=r, column=c, sticky="w", padx=(0, 6), pady=2)
+                    lbl.grid(row=r, column=c, sticky="ew", padx=3, pady=2)
                     lbl.bind("<Enter>", lambda _e, b_id=bid, w=lbl: self._on_gaming_badge_enter(b_id, w))
                     lbl.bind("<Leave>", lambda _e, b_id=bid, w=lbl: self._on_gaming_badge_leave(b_id, w))
                     lbl.bind("<Button-1>", lambda _e, b_id=bid: self._on_gaming_badge_click(b_id))
@@ -468,19 +461,32 @@ class PCAgentGUI:
             else:
                 msg = "Impossibile aprire automaticamente Isolamento core: vai in Sicurezza di Windows > Sicurezza dispositivi > Isolamento core."
 
+        elif bid == "lhm":
+            lhm_sec = tools.stato_sicurezza_lhm()
+            if lhm_sec.get("protetto_firewall"):
+                if self._chiedi_conferma_utente(
+                    "La porta 8085 di LibreHardwareMonitor è attualmente bloccata dalla LAN via Windows Firewall.\n\n"
+                    "Vuoi rimuovere la regola Firewall? Richiederà conferma UAC."
+                ):
+                    msg = tools.sblocca_lhm_da_lan()
+                    uac_refresh = True
+                else:
+                    msg = "Rimozione regola Firewall LHM annullata dall'utente."
+            else:
+                if self._chiedi_conferma_utente(
+                    "Creare una regola Windows Firewall (richiederà UAC) per bloccare l'accesso esterno (LAN) "
+                    "alla porta 8085 di LibreHardwareMonitor?\n\nPC Agent AI continuerà a funzionare normalmente su localhost."
+                ):
+                    msg = tools.blocca_lhm_da_lan()
+                    uac_refresh = True
+                else:
+                    msg = "Creazione regola Firewall LHM annullata dall'utente."
+
         if msg:
             self.root.after(0, self.aggiungi_testo, "Sistema", f"{msg}\n")
         self._aggiorna_barra_gaming_async()
         if uac_refresh:
             self.root.after(1500, lambda: threading.Thread(target=self._aggiorna_barra_gaming_async, daemon=True).start())
-
-    def _aggiorna_stato_lhm_btn(self, lhm_sec: dict):
-        if lhm_sec.get("sicuro"):
-            self.btn_lhm_lock.config(text="LHM Locked ●", bg="#2e7d32", activebackground="#388e3c")
-        elif lhm_sec.get("attivo"):
-            self.btn_lhm_lock.config(text="Lock LHM !", bg="#8c5a00", activebackground="#a86d00")
-        else:
-            self.btn_lhm_lock.config(text="Lock LHM", bg="#2d2d30", activebackground="#3e3e42")
 
     def _chiedi_conferma_utente(self, messaggio: str) -> bool:
         """Mostra un popup nativo sul thread GUI per confermare azioni sensibili richieste dall'AI."""
@@ -934,18 +940,6 @@ class PCAgentGUI:
             )
         righe.append("")
         self.root.after(0, self.aggiungi_testo, "Sistema", "\n".join(righe))
-
-    def azione_blocca_lhm_locale(self):
-        if not self._chiedi_conferma_utente(
-            "Creare una regola Windows Firewall (richiederà UAC) per bloccare l'accesso esterno (LAN) "
-            "alla porta 8085 di LibreHardwareMonitor?\n\nPC Agent AI continuerà a funzionare normalmente su localhost."
-        ):
-            self.root.after(0, self.aggiungi_testo, "Sistema", "Operazione annullata.\n")
-            return
-        res = tools.blocca_lhm_da_lan()
-        lhm_sec = tools.stato_sicurezza_lhm()
-        self.root.after(0, self._aggiorna_stato_lhm_btn, lhm_sec)
-        self.root.after(0, self.aggiungi_testo, "Sistema", f"{res}\n")
 
     # --- IMPOSTAZIONI & GEMINI API KEY ---
 

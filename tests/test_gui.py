@@ -34,7 +34,7 @@ def test_gui_usability_labels_and_bottom_anchor(gui_app):
             collect_buttons(child)
     collect_buttons(root)
 
-    expected = {"Top Process", "Storage", "Gaming Mode", "Balance", "Start App", "RAM Detail", "Lock LHM", "Settings", "Clear", "Send"}
+    expected = {"Top Process", "Storage", "Gaming Mode", "Balance", "Start App", "RAM Detail", "⚙", "Clear", "Send"}
     assert expected.issubset(set(buttons))
     assert app.lbl_footer.master.pack_info()["side"] == "bottom"
     assert app.entry.master.pack_info()["side"] == "bottom"
@@ -323,48 +323,33 @@ def test_gui_chiedi_conferma_utente(gui_app):
         assert app._chiedi_conferma_utente("Confermi?") is False
 
 
-def test_gui_lock_lhm_button_and_action(gui_app):
-    app, root, _ = gui_app
-    app._aggiorna_stato_lhm_btn({"attivo": True, "sicuro": False})
-    assert app.btn_lhm_lock.cget("text") == "Lock LHM !"
-
-    app._aggiorna_stato_lhm_btn({"attivo": True, "sicuro": True})
-    assert "Locked" in app.btn_lhm_lock.cget("text")
-
-    with patch.object(app, "_chiedi_conferma_utente", return_value=False):
-        app.azione_blocca_lhm_locale()
-        root.update()
-        assert "annullata" in app.chat_area.get("1.0", tk.END).lower()
-
-    with patch.object(app, "_chiedi_conferma_utente", return_value=True), \
-         patch("modules.tools.blocca_lhm_da_lan", return_value="Regola creata OK"), \
-         patch("modules.tools.stato_sicurezza_lhm", return_value={"attivo": True, "sicuro": True}):
-        app.azione_blocca_lhm_locale()
-        root.update()
-        assert "Regola creata OK" in app.chat_area.get("1.0", tk.END)
-        assert "Locked" in app.btn_lhm_lock.cget("text")
-
-
 def test_gui_gaming_badges_grid_layout(gui_app):
     app, root, _ = gui_app
     badges = [
-        {"id": "fps", "testo": "FPS Cap 72 ●", "fg": "#81c784", "bg": "#1a2b1d"},
-        {"id": "timer", "testo": "Timer: 0.50ms ●", "fg": "#81c784", "bg": "#1a2b1d"},
-        {"id": "standby", "testo": "Standby: 420 MB ●", "fg": "#81c784", "bg": "#1a2b1d"},
-        {"id": "svc", "testo": "Servizi BG: Pausa (3/3) ●", "fg": "#81c784", "bg": "#1a2b1d"},
-        {"id": "hags", "testo": "HAGS: ON ●", "fg": "#81c784", "bg": "#1a2b1d"},
-        {"id": "dldsr", "testo": "DLDSR: ON (3413x1440) ●", "fg": "#81c784", "bg": "#1a2b1d"},
-        {"id": "physx", "testo": "PhysX: GPU ●", "fg": "#81c784", "bg": "#1a2b1d"},
-        {"id": "vbs", "testo": "VBS/CoreIso: ON ●", "fg": "#81c784", "bg": "#1a2b1d"},
+        {"id": "fps", "testo": "FPS Cap 72 ●", "attivo": True, "fg": "#81c784", "bg": "#1a2b1d"},
+        {"id": "timer", "testo": "Timer: 0.50ms ●", "attivo": True, "fg": "#81c784", "bg": "#1a2b1d"},
+        {"id": "standby", "testo": "Standby: 420 MB ●", "attivo": True, "fg": "#81c784", "bg": "#1a2b1d"},
+        {"id": "svc", "testo": "Servizi BG: Pausa (3/3) ●", "attivo": True, "fg": "#81c784", "bg": "#1a2b1d"},
+        {"id": "hags", "testo": "HAGS: ON ●", "attivo": True, "fg": "#81c784", "bg": "#1a2b1d"},
+        {"id": "dldsr", "testo": "DLDSR: ON (3413x1440) ●", "attivo": True, "fg": "#81c784", "bg": "#1a2b1d"},
+        {"id": "physx", "testo": "PhysX: GPU ●", "attivo": True, "fg": "#81c784", "bg": "#1a2b1d"},
+        {"id": "vbs", "testo": "VBS/CoreIso: OFF ●", "attivo": True, "fg": "#81c784", "bg": "#1a2b1d"},
+        {"id": "lhm", "testo": "LHM Lock: ON ●", "attivo": True, "fg": "#81c784", "bg": "#1a2b1d"},
     ]
     app._aggiorna_stato_gaming_ui("Gaming: OK", "#81c784", badges)
     root.update_idletasks()
-    assert len(app.gaming_badges) == 8
+    assert len(app.gaming_badges) == 9
     assert app.gaming_badges["timer"].cget("text") == "Timer: 0.50ms ●"
     assert app.gaming_badges["standby"].cget("fg") == "#81c784"
+    assert app.gaming_badges["lhm"].cget("text") == "LHM Lock: ON ●"
     assert app.gaming_badges["fps"].cget("cursor") == "hand2"
-    # Verifica che la griglia 2x4 rientri comodamente nella larghezza minima finestra (820px)
+    # Verifica che la griglia uniforme 3x3 rientri comodamente nella larghezza minima finestra (820px)
     assert app.gaming_grid_frame.winfo_reqwidth() <= 820
+    # Verifica che tutte le 3 colonne abbiano uniform width configurata
+    for col in range(3):
+        cfg_col = app.gaming_grid_frame.columnconfigure(col)
+        assert cfg_col["uniform"] == "gaming_badge"
+        assert cfg_col["weight"] == 1
 
     # Verifica hover tooltip e cambio colore
     app._on_gaming_badge_enter("fps", app.gaming_badges["fps"])
@@ -473,6 +458,25 @@ def test_gui_gaming_badges_click_toggles(gui_app):
         app._toggle_gaming_badge("vbs")
         root.update()
         mock_vbs.assert_called_once()
+
+    # LHM Lock toggle OFF -> ON e ON -> OFF
+    with patch("modules.tools.stato_sicurezza_lhm", return_value={"protetto_firewall": False}), \
+         patch.object(app, "_chiedi_conferma_utente", return_value=True), \
+         patch("modules.tools.blocca_lhm_da_lan", return_value="Regola LHM creata OK") as mock_lhm_on, \
+         patch("modules.tools.stato_ottimizzazioni_gaming", return_value=fake_status):
+        app._toggle_gaming_badge("lhm")
+        root.update()
+        mock_lhm_on.assert_called_once()
+        assert "Regola LHM creata OK" in app.chat_area.get("1.0", tk.END)
+
+    with patch("modules.tools.stato_sicurezza_lhm", return_value={"protetto_firewall": True}), \
+         patch.object(app, "_chiedi_conferma_utente", return_value=True), \
+         patch("modules.tools.sblocca_lhm_da_lan", return_value="Regola LHM rimossa OK") as mock_lhm_off, \
+         patch("modules.tools.stato_ottimizzazioni_gaming", return_value=fake_status):
+        app._toggle_gaming_badge("lhm")
+        root.update()
+        mock_lhm_off.assert_called_once()
+        assert "Regola LHM rimossa OK" in app.chat_area.get("1.0", tk.END)
 
 
 def test_gui_minimized_pauses_and_resumes_telemetry(gui_app):

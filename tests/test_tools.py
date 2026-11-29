@@ -726,6 +726,7 @@ def test_stato_ottimizzazioni_gaming():
          patch("modules.tools._leggi_hags_attivo", return_value=True), \
          patch("modules.tools._leggi_physx_auto", return_value=False), \
          patch("modules.tools._leggi_stato_vbs_hvci", return_value={"vbs_attivo": False, "hvci_attivo": False, "attivo": False}), \
+         patch("modules.tools.stato_sicurezza_lhm", return_value={"attivo": True, "esposto_lan": True, "protetto_firewall": True, "sicuro": True}), \
          patch("modules.tools.leggi_timer_resolution_ms", return_value=0.5), \
          patch("modules.tools.leggi_memoria_standby", return_value={"standby_mb": 420, "free_mb": 4096}), \
          patch("modules.tools.info_monitor_principale", return_value={"dldsr_attivo": True, "risoluzioni_dldsr": ["3413x1440"]}):
@@ -738,7 +739,8 @@ def test_stato_ottimizzazioni_gaming():
     assert "DLDSR: ON (3413x1440) ●" in st_on["testo_barra"]
     assert "PhysX: GPU ●" in st_on["testo_barra"]
     assert "VBS/CoreIso: OFF ●" in st_on["testo_barra"]
-    assert len(st_on["badges"]) == 8
+    assert "LHM Lock: ON ●" in st_on["testo_barra"]
+    assert len(st_on["badges"]) == 9
     assert st_on["colore"] == "#81c784"
     for b in st_on["badges"]:
         assert b["attivo"] is True
@@ -752,6 +754,7 @@ def test_stato_ottimizzazioni_gaming():
          patch("modules.tools._leggi_hags_attivo", return_value=False), \
          patch("modules.tools._leggi_physx_auto", return_value=True), \
          patch("modules.tools._leggi_stato_vbs_hvci", return_value={"vbs_attivo": True, "hvci_attivo": True, "attivo": True}), \
+         patch("modules.tools.stato_sicurezza_lhm", return_value={"attivo": True, "esposto_lan": True, "protetto_firewall": False, "sicuro": False}), \
          patch("modules.tools.leggi_timer_resolution_ms", return_value=15.63), \
          patch("modules.tools.leggi_memoria_standby", return_value={"standby_mb": 2048, "free_mb": 200}), \
          patch("modules.tools.info_monitor_principale", return_value={"dldsr_attivo": False, "risoluzioni_dldsr": []}):
@@ -764,7 +767,8 @@ def test_stato_ottimizzazioni_gaming():
     assert "DLDSR: OFF ○" in st_off["testo_barra"]
     assert "PhysX: Auto ○" in st_off["testo_barra"]
     assert "VBS/CoreIso: ON ○" in st_off["testo_barra"]
-    assert len(st_off["badges"]) == 8
+    assert "LHM Lock: OFF ○" in st_off["testo_barra"]
+    assert len(st_off["badges"]) == 9
     assert st_off["colore"] == "#9e9e9e"
     for b in st_off["badges"]:
         assert b["attivo"] is False
@@ -805,6 +809,16 @@ def test_disattiva_fps_cap_e_disabilita_hags_e_riavvia_servizi_espliciti():
         res = tools.riavvia_servizi_gaming(["WSearch", "NonEsistente"])
     assert "WSearch" in res
     assert "NonEsistente" not in res
+
+    # sblocca_lhm_da_lan: già non attiva, UAC ok, UAC annullata
+    with patch("modules.tools.stato_sicurezza_lhm", return_value={"protetto_firewall": False}):
+        assert "non è attiva" in tools.sblocca_lhm_da_lan().lower()
+    with patch("modules.tools.stato_sicurezza_lhm", return_value={"protetto_firewall": True}), \
+         patch("ctypes.windll.shell32.ShellExecuteW", return_value=42):
+        assert "rimossa" in tools.sblocca_lhm_da_lan().lower()
+    with patch("modules.tools.stato_sicurezza_lhm", return_value={"protetto_firewall": True}), \
+         patch("ctypes.windll.shell32.ShellExecuteW", return_value=5):
+        assert "annullata" in tools.sblocca_lhm_da_lan().lower()
 
 
 def test_islc_timer_resolution_e_standby_list():
