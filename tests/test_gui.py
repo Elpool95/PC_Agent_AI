@@ -108,16 +108,19 @@ def test_gui_carica_info_hw_and_chiama_gemini(gui_app):
     assert "ChA-0" in app.lbl_ram_banchi.cget("text")
     assert "porta 8085" in app.chat_area.get("1.0", tk.END)
 
-    # Verifica che all'avvio la Gaming Mode NON venga mai attivata in automatico
+    # Verifica che all'avvio la Gaming Mode NON venga mai attivata in automatico e che LHM venga avviato silenziosamente se spento
     app.btn_gaming.config(text="Gaming Mode", bg="#2d2d30")
     with patch("modules.tools.info_versioni_sistema", return_value={"windows": "Win11", "driver_gpu": "621.40"}), \
          patch("modules.tools.piano_energetico_attivo", return_value={"modalita": "gaming"}), \
          patch("modules.tools.info_banchi_ram", return_value={"banchi": [], "frequenza_mhz": 0, "tipo": "RAM", "modalita_canale": "", "totale_gb": 0}), \
          patch("modules.agent_win11.GeminiAgent", return_value=mock_agent), \
-         patch("modules.tools.stato_sicurezza_lhm", return_value={"attivo": False, "sicuro": False}):
+         patch("modules.tools.stato_sicurezza_lhm", return_value={"attivo": False, "sicuro": False}), \
+         patch("modules.installer.avvia_libre_hardware_monitor", return_value=(True, "ok")) as mock_lhm_start:
         app._carica_info_hw()
         root.update()
     assert app.btn_gaming.cget("text") == "Gaming Mode"
+    mock_lhm_start.assert_called_once()
+    assert mock_lhm_start.call_args.kwargs.get("silenzioso") is True
     assert "●" not in app.btn_gaming.cget("text")
 
     app._chiama_gemini("domanda")

@@ -3,8 +3,10 @@
 
 """Installer grafico e CLI per PC Agent AI con verifica/download automatico di LibreHardwareMonitor."""
 
+import ctypes
 import json
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -29,6 +31,15 @@ LHM_TRUSTED_HOSTS = frozenset({
     "release-assets.githubusercontent.com",
 })
 LHM_LOCAL_REL_DIR = os.path.join("tools", "LibreHardwareMonitor")
+LHM_AUTOSTART_TASK_NAME = "PC_Agent_AI_LHM_AutoStart"
+LHM_DEFAULT_SETTINGS = (
+    ("startMinMenuItem", "true"),
+    ("minTrayMenuItem", "true"),
+    ("minCloseMenuItem", "true"),
+    ("runWebServerMenuItem", "true"),
+    ("listenerIp", "127.0.0.1"),
+    ("listenerPort", "8085"),
+)
 HTTP_TIMEOUT_SEC = 15
 LHM_DOWNLOAD_TIMEOUT_SEC = 60
 LHM_MAX_DOWNLOAD_BYTES = 100 * 1024 * 1024  # 100 MB
@@ -71,6 +82,8 @@ def _lhm_processo_attivo() -> bool:
             ["tasklist", "/FI", "IMAGENAME eq LibreHardwareMonitor.exe", "/NH"],
             capture_output=True,
             text=True,
+            encoding="cp850",
+            errors="ignore",
             timeout=5,
             creationflags=NO_WINDOW,
         )
@@ -321,8 +334,181 @@ def step_installa_dipendenze(base_dir: str = BASE_DIR, log_cb=None) -> tuple[boo
         return False, f"Errore durante pip install: {exc}"
 
 
+def configura_lhm_config(exe_path: str) -> tuple[bool, str]:
+    """Crea o aggiorna LibreHardwareMonitor.config con Web Server su 127.0.0.1:8085 e avvio minimizzato."""
+    if not exe_path or not isinstance(exe_path, str):
+        return False, "Percorso eseguibile LibreHardwareMonitor non valido."
+    lhm_dir = os.path.dirname(os.path.abspath(exe_path))
+    if not os.path.isdir(lhm_dir):
+        return False, f"Cartella LibreHardwareMonitor non trovata: {lhm_dir}"
+
+    config_path = os.path.join(lhm_dir, "LibreHardwareMonitor.config")
+    default_xml = (
+        '<?xml version="1.0" encoding="utf-8"?>\n'
+        "<configuration>\n"
+        "  <appSettings>\n"
+        + "".join(f'    <add key="{k}" value="{v}" />\n' for k, v in LHM_DEFAULT_SETTINGS)
+        + "  </appSettings>\n"
+        "</configuration>\n"
+    )
+    try:
+        if os.path.isfile(config_path):
+            with open(config_path, "r", encoding="utf-8", errors="ignore") as f:
+                content = f.read()
+            if "</appSettings>" in content:
+                updated = content
+                for key, val in LHM_DEFAULT_SETTINGS:
+                    pattern = rf'<add\s+key="{re.escape(key)}"\s+value="[^"]*"\s*/?>'
+                    replacement = f'<add key="{key}" value="{val}" />'
+                    if re.search(pattern, updated):
+                        updated = re.sub(pattern, replacement, updated, count=1)
+                    else:
+                        updated = updated.replace("</appSettings>", f"    {replacement}\n  </appSettings>", 1)
+                with open(config_path, "w", encoding="utf-8") as f:
+                    f.write(updated)
+                return True, f"Configurazione LHM aggiornata (127.0.0.1:8085, minimizzato): {config_path}"
+
+        with open(config_path, "w", encoding="utf-8") as f:
+            f.write(default_xml)
+        return True, f"Configurazione LHM creata (127.0.0.1:8085, minimizzato): {config_path}"
+    except Exception as exc:
+        return False, f"Impossibile configurare LibreHardwareMonitor.config: {exc}"
+
+
+def _task_avvio_lhm_esiste() -> bool:
+    """Verifica se l'attività pianificata Windows di avvio automatico LHM è già registrata."""
+    try:
+        res = subprocess.run(
+            ["schtasks", "/Query", "/TN", LHM_AUTOSTART_TASK_NAME],
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+            timeout=5,
+            creationflags=NO_WINDOW,
+        )
+        return res.returncode == 0
+    except Exception:
+        return False
+
+
+def registra_avvio_automatico_lhm(exe_path: str, avvia_subito: bool = False) -> tuple[bool, str]:
+    """Registra un'attività pianificata Windows (ONLOGON, privilegi elevati) per avviare LHM senza UAC al login.
+
+    Se avvia_subito=True, esegue anche immediatamente l'attività nella stessa elevazione UAC (1 solo click).
+    """
+    if not exe_path or not isinstance(exe_path, str) or not os.path.isfile(exe_path):
+        return False, "Eseguibile LibreHardwareMonitor.exe non valido per l'avvio automatico."
+
+    exe_abs = os.path.abspath(exe_path)
+    if any(ch in exe_abs for ch in ('"', "&", "|", ";", "^", "%", "<", ">", "\n", "\r")):
+        return False, "Percorso eseguibile LibreHardwareMonitor non valido."
+
+    if _task_avvio_lhm_esiste():
+        if avvia_subito:
+            avvia_libre_hardware_monitor(silenzioso=True)
+        return True, f"Avvio automatico LHM ('{LHM_AUTOSTART_TASK_NAME}') già registrato all'avvio di Windows."
+
+    try:
+        is_admin = bool(ctypes.windll.shell32.IsUserAnAdmin())
+    except Exception:
+        is_admin = False
+
+    if is_admin:
+        try:
+            res = subprocess.run(
+                [
+                    "schtasks", "/Create",
+                    "/TN", LHM_AUTOSTART_TASK_NAME,
+                    "/TR", f'"{exe_abs}"',
+                    "/SC", "ONLOGON",
+                    "/RL", "HIGHEST",
+                    "/F",
+                ],
+                capture_output=True,
+                text=True,
+                encoding="cp850",
+                errors="ignore",
+                timeout=15,
+                creationflags=NO_WINDOW,
+            )
+            if res.returncode == 0:
+                if avvia_subito:
+                    subprocess.run(
+                        ["schtasks", "/Run", "/TN", LHM_AUTOSTART_TASK_NAME],
+                        stdout=subprocess.DEVNULL,
+                        stderr=subprocess.DEVNULL,
+                        timeout=5,
+                        creationflags=NO_WINDOW,
+                    )
+                return True, f"Avvio automatico LHM registrato ('{LHM_AUTOSTART_TASK_NAME}'): partirà minimizzato senza UAC al login."
+            err = (res.stderr or res.stdout or f"codice {res.returncode}").strip()
+            return False, f"Impossibile registrare l'avvio automatico LHM: {err}"
+        except Exception as exc:
+            return False, f"Errore registrazione avvio automatico LHM: {exc}"
+
+    create_args = f'/Create /TN "{LHM_AUTOSTART_TASK_NAME}" /TR "\\"{exe_abs}\\"" /SC ONLOGON /RL HIGHEST /F'
+    try:
+        if avvia_subito:
+            cmd_args = f'/c schtasks.exe {create_args} && schtasks.exe /Run /TN "{LHM_AUTOSTART_TASK_NAME}"'
+            ret = ctypes.windll.shell32.ShellExecuteW(None, "runas", "cmd.exe", cmd_args, None, 0)
+        else:
+            ret = ctypes.windll.shell32.ShellExecuteW(None, "runas", "schtasks.exe", create_args, None, 0)
+        if ret > 32:
+            return True, (
+                f"Avvio automatico LHM registrato ('{LHM_AUTOSTART_TASK_NAME}'): "
+                "ai prossimi avvii di Windows partirà da solo, minimizzato e senza UAC."
+            )
+        return False, "Registrazione avvio automatico LHM annullata nella finestra UAC di Windows."
+    except Exception as exc:
+        return False, f"Errore durante la registrazione UAC dell'avvio automatico LHM: {exc}"
+
+
+def avvia_libre_hardware_monitor(base_dir: str = BASE_DIR, silenzioso: bool = False) -> tuple[bool, str]:
+    """Avvia LibreHardwareMonitor.exe minimizzato in background (prima via task senza UAC, poi via UAC se consentito)."""
+    if _lhm_web_server_attivo():
+        return True, "LibreHardwareMonitor è già attivo su http://localhost:8085."
+    if _lhm_processo_attivo():
+        return True, "LibreHardwareMonitor è già in esecuzione."
+
+    exe_path = trova_libre_hardware_monitor(base_dir=base_dir)
+    if not exe_path or not os.path.isfile(exe_path):
+        return False, "LibreHardwareMonitor.exe non trovato. Esegui l'installer per scaricarlo automaticamente."
+
+    local_dir = os.path.realpath(os.path.join(base_dir, LHM_LOCAL_REL_DIR))
+    if os.path.realpath(exe_path).startswith(local_dir + os.sep):
+        configura_lhm_config(exe_path)
+
+    # Avvio zero-click senza UAC tramite attività pianificata (se registrata)
+    if _task_avvio_lhm_esiste():
+        try:
+            res = subprocess.run(
+                ["schtasks", "/Run", "/TN", LHM_AUTOSTART_TASK_NAME],
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+                timeout=5,
+                creationflags=NO_WINDOW,
+            )
+            if res.returncode == 0:
+                return True, f"LibreHardwareMonitor avviato automaticamente in background (senza UAC): {exe_path}"
+        except Exception:
+            pass
+
+    if silenzioso:
+        return False, "Avvio automatico silenzioso LHM non ancora configurato (esegui install.bat per registrarlo)."
+
+    try:
+        # SW_SHOWMINNOACTIVE = 7: avvia minimizzato senza rubare il focus
+        ret = ctypes.windll.shell32.ShellExecuteW(
+            None, "runas", exe_path, None, os.path.dirname(exe_path), 7
+        )
+        if ret > 32:
+            return True, f"LibreHardwareMonitor avviato in background (minimizzato): {exe_path}"
+        return False, "Avvio di LibreHardwareMonitor annullato nella finestra UAC di Windows."
+    except Exception as exc:
+        return False, f"Errore durante l'avvio di LibreHardwareMonitor: {exc}"
+
+
 def step_verifica_lhm(base_dir: str = BASE_DIR, log_cb=None, progress_cb=None) -> tuple[str, str]:
-    """Verifica se LibreHardwareMonitor è installato, altrimenti lo scarica.
+    """Verifica se LibreHardwareMonitor è installato, altrimenti lo scarica, configura 127.0.0.1:8085 e registra l'avvio automatico.
 
     Restituisce (stato, messaggio) dove stato è 'ok' oppure 'warn' (LHM è opzionale).
     """
@@ -330,6 +516,16 @@ def step_verifica_lhm(base_dir: str = BASE_DIR, log_cb=None, progress_cb=None) -
         log_cb("Ricerca di LibreHardwareMonitor sul sistema...")
     trovato = trova_libre_hardware_monitor(base_dir=base_dir)
     if trovato:
+        local_dir = os.path.realpath(os.path.join(base_dir, LHM_LOCAL_REL_DIR))
+        if os.path.isfile(trovato):
+            if os.path.realpath(trovato).startswith(local_dir + os.sep):
+                ok_cfg, cfg_msg = configura_lhm_config(trovato)
+                if ok_cfg and log_cb:
+                    log_cb(cfg_msg)
+            ok_auto, auto_msg = registra_avvio_automatico_lhm(trovato)
+            if log_cb:
+                log_cb(auto_msg if ok_auto else f"Avviso avvio automatico LHM: {auto_msg}")
+            avvia_libre_hardware_monitor(base_dir=base_dir, silenzioso=True)
         msg = f"LibreHardwareMonitor già presente: {trovato}"
         if log_cb:
             log_cb(msg)
@@ -345,7 +541,16 @@ def step_verifica_lhm(base_dir: str = BASE_DIR, log_cb=None, progress_cb=None) -
         msg = res["messaggio"]
         if log_cb:
             log_cb(msg)
-            log_cb("Nota: avvia LibreHardwareMonitor come Amministratore con Web Server attivo su porta 8085.")
+        if res.get("path"):
+            ok_cfg, cfg_msg = configura_lhm_config(res["path"])
+            if log_cb:
+                log_cb(cfg_msg if ok_cfg else f"Avviso configurazione LHM: {cfg_msg}")
+            ok_auto, auto_msg = registra_avvio_automatico_lhm(res["path"])
+            if log_cb:
+                log_cb(auto_msg if ok_auto else f"Avviso avvio automatico LHM: {auto_msg}")
+            avvia_libre_hardware_monitor(base_dir=base_dir, silenzioso=True)
+        if log_cb:
+            log_cb("Web Server LHM preconfigurato su 127.0.0.1:8085 (solo localhost) con avvio automatico minimizzato.")
         return "ok", msg
 
     warn_msg = (

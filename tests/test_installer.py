@@ -172,6 +172,9 @@ def test_step_verifica_lhm_gia_installato_vs_download_vs_offline(tmp_path):
     with (
         patch.object(installer, "trova_libre_hardware_monitor", return_value=None),
         patch.object(installer, "scarica_libre_hardware_monitor", return_value={"ok": True, "path": "x", "version": "v1", "messaggio": "ok"}),
+        patch.object(installer, "configura_lhm_config", return_value=(True, "cfg ok")),
+        patch.object(installer, "registra_avvio_automatico_lhm", return_value=(True, "auto ok")),
+        patch.object(installer, "avvia_libre_hardware_monitor", return_value=(True, "run ok")),
     ):
         stato, _ = installer.step_verifica_lhm(str(tmp_path), log_cb=logs.append)
     assert stato == "ok"
@@ -324,3 +327,177 @@ def test_installer_errori_step_e_main_cli(tmp_path):
     with patch.object(installer, "esegui_cli", return_value=0) as mock_cli:
         assert installer.main(["--cli"]) == 0
         mock_cli.assert_called_once()
+
+
+def test_configura_lhm_config_crea_e_aggiorna(tmp_path):
+    lhm_dir = tmp_path / "tools" / "LibreHardwareMonitor"
+    lhm_dir.mkdir(parents=True)
+    exe_path = lhm_dir / "LibreHardwareMonitor.exe"
+    exe_path.write_bytes(b"MZ")
+    cfg_path = lhm_dir / "LibreHardwareMonitor.config"
+
+    # 1. Creazione da zero
+    ok, msg = installer.configura_lhm_config(str(exe_path))
+    assert ok is True
+    assert "creata" in msg.lower()
+    content = cfg_path.read_text(encoding="utf-8")
+    assert 'key="runWebServerMenuItem" value="true"' in content
+    assert 'key="listenerIp" value="127.0.0.1"' in content
+    assert 'key="listenerPort" value="8085"' in content
+    assert 'key="startMinMenuItem" value="true"' in content
+
+    # 2. Aggiornamento preservando impostazioni custom esistenti
+    cfg_path.write_text(
+        '<?xml version="1.0" encoding="utf-8"?>\n'
+        "<configuration>\n  <appSettings>\n"
+        '    <add key="customUserKey" value="keepMe" />\n'
+        '    <add key="listenerIp" value="0.0.0.0" />\n'
+        '    <add key="runWebServerMenuItem" value="false" />\n'
+        "  </appSettings>\n</configuration>\n",
+        encoding="utf-8",
+    )
+    ok2, msg2 = installer.configura_lhm_config(str(exe_path))
+    assert ok2 is True
+    assert "aggiornata" in msg2.lower()
+    updated = cfg_path.read_text(encoding="utf-8")
+    assert 'key="customUserKey" value="keepMe"' in updated
+    assert 'key="listenerIp" value="127.0.0.1"' in updated
+    assert 'key="runWebServerMenuItem" value="true"' in updated
+    assert 'key="listenerPort" value="8085"' in updated
+
+    # 3. DAST: percorso non valido
+    ok_bad, _ = installer.configura_lhm_config("")
+    assert ok_bad is False
+
+
+def test_avvia_libre_hardware_monitor_stati(tmp_path):
+    # Già attivo su 8085
+    with patch.object(installer, "_lhm_web_server_attivo", return_value=True):
+        ok, msg = installer.avvia_libre_hardware_monitor(str(tmp_path))
+    assert ok is True and "8085" in msg
+
+    # Non installato
+    with (
+        patch.object(installer, "_lhm_web_server_attivo", return_value=False),
+        patch.object(installer, "_lhm_processo_attivo", return_value=False),
+        patch.object(installer, "trova_libre_hardware_monitor", return_value=None),
+    ):
+        ok_none, msg_none = installer.avvia_libre_hardware_monitor(str(tmp_path))
+    assert ok_none is False and "non trovato" in msg_none.lower()
+
+    # Installato localmente -> avvio zero-click via task pianificato (senza UAC)
+    lhm_dir = tmp_path / "tools" / "LibreHardwareMonitor"
+    lhm_dir.mkdir(parents=True)
+    exe_path = lhm_dir / "LibreHardwareMonitor.exe"
+    exe_path.write_bytes(b"MZ")
+
+    with (
+        patch.object(installer, "_lhm_web_server_attivo", return_value=False),
+        patch.object(installer, "_lhm_processo_attivo", return_value=False),
+        patch.object(installer, "trova_libre_hardware_monitor", return_value=str(exe_path)),
+        patch.object(installer, "_task_avvio_lhm_esiste", return_value=True),
+        patch("subprocess.run", return_value=MagicMock(returncode=0)) as mock_schtasks,
+    ):
+        ok_task, msg_task = installer.avvia_libre_hardware_monitor(str(tmp_path), silenzioso=True)
+    assert ok_task is True
+    assert "senza uac" in msg_task.lower()
+    assert mock_schtasks.call_args[0][0] == ["schtasks", "/Run", "/TN", installer.LHM_AUTOSTART_TASK_NAME]
+
+    # Silenzioso senza task registrato -> non apre UAC
+    with (
+        patch.object(installer, "_lhm_web_server_attivo", return_value=False),
+        patch.object(installer, "_lhm_processo_attivo", return_value=False),
+        patch.object(installer, "trova_libre_hardware_monitor", return_value=str(exe_path)),
+        patch.object(installer, "_task_avvio_lhm_esiste", return_value=False),
+    ):
+        ok_sil, _ = installer.avvia_libre_hardware_monitor(str(tmp_path), silenzioso=True)
+    assert ok_sil is False
+
+    # Installato localmente senza task -> configura e avvia con UAC minimizzato (modalità interattiva)
+    with (
+        patch.object(installer, "_lhm_web_server_attivo", return_value=False),
+        patch.object(installer, "_lhm_processo_attivo", return_value=False),
+        patch.object(installer, "trova_libre_hardware_monitor", return_value=str(exe_path)),
+        patch.object(installer, "_task_avvio_lhm_esiste", return_value=False),
+        patch("ctypes.windll.shell32.ShellExecuteW", return_value=42) as mock_uac,
+    ):
+        ok_run, msg_run = installer.avvia_libre_hardware_monitor(str(tmp_path), silenzioso=False)
+    assert ok_run is True
+    assert "minimizzato" in msg_run.lower()
+    assert (lhm_dir / "LibreHardwareMonitor.config").is_file()
+    assert mock_uac.call_args[0][1] == "runas"
+    assert mock_uac.call_args[0][2] == str(exe_path)
+    assert mock_uac.call_args[0][5] == 7
+
+    # UAC annullato
+    with (
+        patch.object(installer, "_lhm_web_server_attivo", return_value=False),
+        patch.object(installer, "_lhm_processo_attivo", return_value=False),
+        patch.object(installer, "trova_libre_hardware_monitor", return_value=str(exe_path)),
+        patch.object(installer, "_task_avvio_lhm_esiste", return_value=False),
+        patch("ctypes.windll.shell32.ShellExecuteW", return_value=5),
+    ):
+        ok_cancel, msg_cancel = installer.avvia_libre_hardware_monitor(str(tmp_path), silenzioso=False)
+    assert ok_cancel is False and "annullato" in msg_cancel.lower()
+
+
+def test_registra_avvio_automatico_lhm(tmp_path):
+    # DAST: eseguibile inesistente
+    ok_bad, _ = installer.registra_avvio_automatico_lhm(str(tmp_path / "missing.exe"))
+    assert ok_bad is False
+
+    exe_path = tmp_path / "LibreHardwareMonitor.exe"
+    exe_path.write_bytes(b"MZ")
+
+    # Già registrato
+    with patch.object(installer, "_task_avvio_lhm_esiste", return_value=True):
+        ok_exists, msg_exists = installer.registra_avvio_automatico_lhm(str(exe_path))
+    assert ok_exists is True and "già registrato" in msg_exists.lower()
+
+    # Registrazione da Admin (subprocess schtasks /Create)
+    with (
+        patch.object(installer, "_task_avvio_lhm_esiste", return_value=False),
+        patch("ctypes.windll.shell32.IsUserAnAdmin", return_value=1),
+        patch("subprocess.run", return_value=MagicMock(returncode=0)) as mock_create,
+    ):
+        ok_adm, msg_adm = installer.registra_avvio_automatico_lhm(str(exe_path))
+    assert ok_adm is True and "registrato" in msg_adm.lower()
+    cmd = mock_create.call_args[0][0]
+    assert "/SC" in cmd and "ONLOGON" in cmd and "HIGHEST" in cmd
+
+    # Registrazione da utente standard (UAC una tantum + avvio immediato)
+    with (
+        patch.object(installer, "_task_avvio_lhm_esiste", return_value=False),
+        patch("ctypes.windll.shell32.IsUserAnAdmin", return_value=0),
+        patch("ctypes.windll.shell32.ShellExecuteW", return_value=42) as mock_uac,
+    ):
+        ok_uac, _ = installer.registra_avvio_automatico_lhm(str(exe_path))
+    assert ok_uac is True
+    assert mock_uac.call_args[0][2] == "schtasks.exe"
+
+    with (
+        patch.object(installer, "_task_avvio_lhm_esiste", return_value=False),
+        patch("ctypes.windll.shell32.IsUserAnAdmin", return_value=0),
+        patch("ctypes.windll.shell32.ShellExecuteW", return_value=42) as mock_uac_run,
+    ):
+        ok_uac2, _ = installer.registra_avvio_automatico_lhm(str(exe_path), avvia_subito=True)
+    assert ok_uac2 is True
+    assert mock_uac_run.call_args[0][2] == "cmd.exe"
+    assert "/Run /TN" in mock_uac_run.call_args[0][3]
+
+
+def test_helper_lhm_stato_e_task():
+    with patch("urllib.request.urlopen", return_value=_FakeHTTPResponse(b"{}", status=200)):
+        assert installer._lhm_web_server_attivo() is True
+    with patch("urllib.request.urlopen", side_effect=OSError("down")):
+        assert installer._lhm_web_server_attivo() is False
+
+    with patch("subprocess.run", return_value=MagicMock(stdout="LibreHardwareMonitor.exe   1234 Console")):
+        assert installer._lhm_processo_attivo() is True
+    with patch("subprocess.run", side_effect=OSError("fail")):
+        assert installer._lhm_processo_attivo() is False
+
+    with patch("subprocess.run", return_value=MagicMock(returncode=0)):
+        assert installer._task_avvio_lhm_esiste() is True
+    with patch("subprocess.run", return_value=MagicMock(returncode=1)):
+        assert installer._task_avvio_lhm_esiste() is False

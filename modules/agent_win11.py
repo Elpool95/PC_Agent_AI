@@ -11,7 +11,7 @@ from tkinter import messagebox, scrolledtext
 import webbrowser
 import psutil
 from config import settings as config
-from modules import tools
+from modules import installer, tools
 from modules.ai_agent import GeminiAgent
 from modules.tray import WindowsTrayIcon
 
@@ -392,7 +392,15 @@ class PCAgentGUI:
             self.root.after(0, self.aggiungi_testo, "Sistema", f"Avviso Agent AI offline ({err}). La telemetria locale resta attiva.\n")
 
         lhm_sec = tools.stato_sicurezza_lhm()
-        if lhm_sec["attivo"] and not lhm_sec["sicuro"]:
+        if not lhm_sec["attivo"]:
+            ok_lhm, _ = installer.avvia_libre_hardware_monitor(config.BASE_DIR, silenzioso=True)
+            if not ok_lhm and not installer._task_avvio_lhm_esiste():
+                exe_lhm = installer.trova_libre_hardware_monitor(config.BASE_DIR)
+                if exe_lhm and os.path.isfile(exe_lhm):
+                    ok_lhm, _ = installer.registra_avvio_automatico_lhm(exe_lhm, avvia_subito=True)
+            if ok_lhm:
+                self._telemetry_wake.set()
+        elif not lhm_sec["sicuro"]:
             self.root.after(
                 0, self.aggiungi_testo, "Sistema",
                 "Avviso sicurezza: LibreHardwareMonitor (porta 8085) è esposto sulla LAN. "
