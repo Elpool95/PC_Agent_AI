@@ -1211,6 +1211,8 @@ def test_ottimizzazione_rete_anti_jitter_e_dast(tmp_path):
         assert "attivato" in msg_on.lower()
         assert tools.ha_ottimizzazione_rete_attiva() is True
         cmd_on = mock_uac.call_args[0][3]
+        # Regressione: nessuna virgoletta doppia interna non escapata dentro -Command "..."
+        assert cmd_on.count('"') == 2
         assert "NetworkThrottlingIndex" in cmd_on
         assert "4294967295" in cmd_on
         assert "SystemResponsiveness" in cmd_on
@@ -1223,6 +1225,7 @@ def test_ottimizzazione_rete_anti_jitter_e_dast(tmp_path):
         assert "ripristinato" in msg_off.lower()
         assert tools.ha_ottimizzazione_rete_attiva() is False
         cmd_off = mock_uac.call_args[0][3]
+        assert cmd_off.count('"') == 2
         assert "/d 10 /f" in cmd_off
         assert "/d 20 /f" in cmd_off
         assert "delete" in cmd_off.lower()

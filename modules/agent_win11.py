@@ -679,6 +679,7 @@ class PCAgentGUI:
         self._aggiorna_barra_gaming_async()
         if uac_refresh:
             self.root.after(1500, lambda: threading.Thread(target=self._aggiorna_barra_gaming_async, daemon=True).start())
+            self.root.after(4000, lambda: threading.Thread(target=self._aggiorna_barra_gaming_async, daemon=True).start())
 
     def _chiedi_conferma_utente(self, messaggio: str) -> bool:
         """Mostra un popup nativo sul thread GUI per confermare azioni sensibili richieste dall'AI."""

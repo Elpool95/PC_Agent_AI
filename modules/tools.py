@@ -2433,23 +2433,23 @@ def _prepara_comandi_ottimizzazione_rete(attiva: bool) -> tuple[list[str], dict]
             }
 
         comandi.append(
-            f'reg.exe add "HKLM\\{_MMCSS_PROFILE_SUBKEY}" '
-            f'/v NetworkThrottlingIndex /t REG_DWORD /d {_NET_THROTTLING_DISABLED} /f | Out-Null'
+            f"reg.exe add 'HKLM\\{_MMCSS_PROFILE_SUBKEY}' "
+            f"/v NetworkThrottlingIndex /t REG_DWORD /d {_NET_THROTTLING_DISABLED} /f | Out-Null"
         )
         comandi.append(
-            f'reg.exe add "HKLM\\{_MMCSS_PROFILE_SUBKEY}" '
-            '/v SystemResponsiveness /t REG_DWORD /d 0 /f | Out-Null'
+            f"reg.exe add 'HKLM\\{_MMCSS_PROFILE_SUBKEY}' "
+            "/v SystemResponsiveness /t REG_DWORD /d 0 /f | Out-Null"
         )
         for guid in (snapshot.get("interfaces") or {}).keys():
             if not _valida_guid_rete(guid):
                 continue
             comandi.append(
-                f'reg.exe add "HKLM\\{_TCPIP_INTERFACES_SUBKEY}\\{guid}" '
-                '/v TcpAckFrequency /t REG_DWORD /d 1 /f | Out-Null'
+                f"reg.exe add 'HKLM\\{_TCPIP_INTERFACES_SUBKEY}\\{guid}' "
+                "/v TcpAckFrequency /t REG_DWORD /d 1 /f | Out-Null"
             )
             comandi.append(
-                f'reg.exe add "HKLM\\{_TCPIP_INTERFACES_SUBKEY}\\{guid}" '
-                '/v TCPNoDelay /t REG_DWORD /d 1 /f | Out-Null'
+                f"reg.exe add 'HKLM\\{_TCPIP_INTERFACES_SUBKEY}\\{guid}' "
+                "/v TCPNoDelay /t REG_DWORD /d 1 /f | Out-Null"
             )
         comandi.append(
             "Get-NetAdapter -Physical -ErrorAction SilentlyContinue | Where-Object { $_.Status -eq 'Up' } | "
@@ -2469,12 +2469,12 @@ def _prepara_comandi_ottimizzazione_rete(attiva: bool) -> tuple[list[str], dict]
     orig_resp_val = int(orig_resp) if isinstance(orig_resp, int) and 0 <= orig_resp <= 100 else 20
 
     comandi.append(
-        f'reg.exe add "HKLM\\{_MMCSS_PROFILE_SUBKEY}" '
-        f'/v NetworkThrottlingIndex /t REG_DWORD /d {orig_throt_val} /f | Out-Null'
+        f"reg.exe add 'HKLM\\{_MMCSS_PROFILE_SUBKEY}' "
+        f"/v NetworkThrottlingIndex /t REG_DWORD /d {orig_throt_val} /f | Out-Null"
     )
     comandi.append(
-        f'reg.exe add "HKLM\\{_MMCSS_PROFILE_SUBKEY}" '
-        f'/v SystemResponsiveness /t REG_DWORD /d {orig_resp_val} /f | Out-Null'
+        f"reg.exe add 'HKLM\\{_MMCSS_PROFILE_SUBKEY}' "
+        f"/v SystemResponsiveness /t REG_DWORD /d {orig_resp_val} /f | Out-Null"
     )
 
     iface_map = snapshot.get("interfaces") if isinstance(snapshot.get("interfaces"), dict) else {}
@@ -2489,13 +2489,13 @@ def _prepara_comandi_ottimizzazione_rete(attiva: bool) -> tuple[list[str], dict]
             prev = vals_dict.get(field)
             if isinstance(prev, int) and 0 <= prev <= 255:
                 comandi.append(
-                    f'reg.exe add "HKLM\\{_TCPIP_INTERFACES_SUBKEY}\\{guid}" '
-                    f'/v {field} /t REG_DWORD /d {prev} /f | Out-Null'
+                    f"reg.exe add 'HKLM\\{_TCPIP_INTERFACES_SUBKEY}\\{guid}' "
+                    f"/v {field} /t REG_DWORD /d {prev} /f | Out-Null"
                 )
             else:
                 comandi.append(
-                    f'reg.exe delete "HKLM\\{_TCPIP_INTERFACES_SUBKEY}\\{guid}" '
-                    f'/v {field} /f 2>$null | Out-Null'
+                    f"reg.exe delete 'HKLM\\{_TCPIP_INTERFACES_SUBKEY}\\{guid}' "
+                    f"/v {field} /f 2>$null | Out-Null"
                 )
 
     comandi.append(
