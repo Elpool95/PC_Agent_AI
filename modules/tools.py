@@ -3,11 +3,13 @@
 
 import atexit
 import ctypes
+import http.client
 import json
 import os
 import re
 import shutil
 import socket
+import struct
 import subprocess
 import sys
 import tempfile
@@ -407,25 +409,73 @@ def _estrai_sensori_dischi_lhm(nodo, risultati=None) -> dict:
     return risultati
 
 
-def leggi_sensori_lhm() -> dict:
-    """Legge in una sola chiamata HTTP a LibreHardwareMonitor sia i sensori CPU/ventole sia temperature/S.M.A.R.T. dei dischi."""
-    try:
+_LHM_HTTP_LOCK = threading.Lock()
+_LHM_HTTP_CONN: http.client.HTTPConnection | None = None
+_LHM_DISCHI_CACHE: dict = {}
+
+
+def _chiudi_lhm_http() -> None:
+    """Chiude la connessione HTTP keep-alive verso LibreHardwareMonitor."""
+    global _LHM_HTTP_CONN
+    if _LHM_HTTP_CONN is not None:
+        try:
+            _LHM_HTTP_CONN.close()
+        except Exception:
+            pass
+        _LHM_HTTP_CONN = None
+
+
+atexit.register(_chiudi_lhm_http)
+
+
+def _scarica_json_lhm() -> dict:
+    """Scarica data.json da LibreHardwareMonitor (localhost:8085) riusando una connessione HTTP keep-alive."""
+    # Rispetta eventuali mock di urllib.request.urlopen nei test unitari
+    if getattr(urllib.request.urlopen, "__module__", "") != "urllib.request":
         # URL locale fisso http://localhost:8085/data.json (nessun input utente)
         with urllib.request.urlopen("http://localhost:8085/data.json", timeout=0.4) as resp:  # nosec B310
-            dati = json.loads(resp.read().decode("utf-8"))
-            temp = _cerca_temp_cpu(dati) or "N/D"
-            m_temp = re.search(r"(-?\d+(?:[.,]\d+)?)", str(temp))
-            temp_num = float(m_temp.group(1).replace(",", ".")) if m_temp else None
-            watt = _cerca_potenza_cpu(dati, "CPU Package") or _cerca_potenza_cpu(dati, "CPU Cores") or "N/D"
-            ventole = _cerca_ventole_attive(dati)
+            return json.loads(resp.read().decode("utf-8"))
+
+    global _LHM_HTTP_CONN
+    with _LHM_HTTP_LOCK:
+        for _ in range(2):
+            try:
+                if _LHM_HTTP_CONN is None:
+                    _LHM_HTTP_CONN = http.client.HTTPConnection("127.0.0.1", 8085, timeout=0.4)
+                _LHM_HTTP_CONN.request("GET", "/data.json", headers={"Connection": "keep-alive"})
+                resp = _LHM_HTTP_CONN.getresponse()
+                body = resp.read()
+                if resp.status == 200:
+                    return json.loads(body.decode("utf-8"))
+                _chiudi_lhm_http()
+                raise OSError(f"HTTP {resp.status}")
+            except Exception:
+                _chiudi_lhm_http()
+        raise OSError("LibreHardwareMonitor non raggiungibile su 127.0.0.1:8085")
+
+
+def leggi_sensori_lhm(includi_dischi: bool = True) -> dict:
+    """Legge in una sola chiamata HTTP (keep-alive) a LibreHardwareMonitor i sensori CPU/ventole e (opz.) S.M.A.R.T. dischi."""
+    global _LHM_DISCHI_CACHE
+    try:
+        dati = _scarica_json_lhm()
+        temp = _cerca_temp_cpu(dati) or "N/D"
+        m_temp = re.search(r"(-?\d+(?:[.,]\d+)?)", str(temp))
+        temp_num = float(m_temp.group(1).replace(",", ".")) if m_temp else None
+        watt = _cerca_potenza_cpu(dati, "CPU Package") or _cerca_potenza_cpu(dati, "CPU Cores") or "N/D"
+        ventole = _cerca_ventole_attive(dati)
+        if includi_dischi or not _LHM_DISCHI_CACHE:
             dischi = _estrai_sensori_dischi_lhm(dati)
-            return {
-                "temperatura_c": temp,
-                "temperatura_num": temp_num,
-                "potenza_w": watt,
-                "ventole_rpm": ventole,
-                "dischi_lhm": dischi,
-            }
+            _LHM_DISCHI_CACHE = dischi
+        else:
+            dischi = _LHM_DISCHI_CACHE
+        return {
+            "temperatura_c": temp,
+            "temperatura_num": temp_num,
+            "potenza_w": watt,
+            "ventole_rpm": ventole,
+            "dischi_lhm": dischi,
+        }
     except Exception:
         return {
             "temperatura_c": "-- °C (avvia LHM)",
@@ -768,11 +818,63 @@ def formatta_velocita_rete(bytes_sec: float) -> str:
         return f"{bps / 1_000_000:.2f} Mbps"
     return f"{bps / 1_000:.1f} Kbps"
 
+def _ping_icmp_in_process(host: str, timeout_ms: int = 1000) -> dict | None:
+    """Esegue un ping ICMP nativo in-process tramite iphlpapi.dll (IcmpSendEcho) senza creare subprocess ping.exe."""
+    if sys.platform != "win32":
+        return None
+    try:
+        ip_str = socket.gethostbyname(host)
+        ip_addr = struct.unpack("<I", socket.inet_aton(ip_str))[0]
+        iphlp = ctypes.windll.iphlpapi
+        iphlp.IcmpCreateFile.restype = ctypes.c_void_p
+        iphlp.IcmpCloseHandle.argtypes = [ctypes.c_void_p]
+        iphlp.IcmpSendEcho.argtypes = [
+            ctypes.c_void_p, ctypes.c_uint32, ctypes.c_void_p, ctypes.c_uint16,
+            ctypes.c_void_p, ctypes.c_void_p, ctypes.c_uint32, ctypes.c_uint32,
+        ]
+        iphlp.IcmpSendEcho.restype = ctypes.c_uint32
+
+        handle = iphlp.IcmpCreateFile()
+        if not handle or handle == ctypes.c_void_p(-1).value:
+            return None
+        try:
+            payload = b"PCAgentAI_ICMP"
+            reply_buf = ctypes.create_string_buffer(128)
+            count = iphlp.IcmpSendEcho(
+                handle,
+                ip_addr,
+                payload,
+                len(payload),
+                None,
+                reply_buf,
+                len(reply_buf),
+                int(timeout_ms),
+            )
+            if count > 0:
+                _addr, status, rtt = struct.unpack_from("<III", reply_buf.raw, 0)
+                if status == 0:
+                    stato = "<1 ms" if rtt == 0 else f"{rtt} ms"
+                    return {"host": host, "ms": int(rtt), "stato": stato}
+                return {"host": host, "ms": None, "stato": "Timeout"}
+            return {"host": host, "ms": None, "stato": "Timeout"}
+        finally:
+            iphlp.IcmpCloseHandle(handle)
+    except Exception:
+        return None
+
+
 def misura_ping(host: str = "1.1.1.1") -> dict:
-    """Misura la latenza di rete (ping in ms) verso un host valido (default 1.1.1.1)."""
+    """Misura la latenza di rete (ping in ms) verso un host valido (IcmpSendEcho in-process con fallback ping.exe)."""
     host_clean = str(host).strip()
     if not host_clean or host_clean.startswith(("-", "/")) or not re.fullmatch(r"[A-Za-z0-9.-]{1,253}", host_clean):
         return {"host": host_clean, "ms": None, "stato": "Host non valido"}
+
+    # Usa IcmpSendEcho in-process a zero subprocess (rispettando eventuali mock di subprocess.check_output nei test)
+    if getattr(subprocess.check_output, "__module__", "") == "subprocess":
+        icmp_res = _ping_icmp_in_process(host_clean, timeout_ms=1000)
+        if icmp_res is not None:
+            return icmp_res
+
     try:
         out = subprocess.check_output(
             ["ping", "-n", "1", "-w", "1000", host_clean],

@@ -197,6 +197,21 @@ def test_rete_and_ping_including_dast():
     for bad in ("1.1.1.1 & calc.exe", "-t", "/?", "", "host;whoami"):
         assert tools.misura_ping(bad)["stato"] == "Host non valido"
 
+    # Ping nativo in-process (IcmpSendEcho) senza subprocess
+    with patch("modules.tools._ping_icmp_in_process", return_value={"host": "1.1.1.1", "ms": 9, "stato": "9 ms"}) as mock_icmp:
+        res_icmp = tools.misura_ping("1.1.1.1")
+    assert res_icmp == {"host": "1.1.1.1", "ms": 9, "stato": "9 ms"}
+    mock_icmp.assert_called_once()
+
+    # Keep-alive LHM e skip parsing dischi (includi_dischi=False usa cache)
+    tools._LHM_DISCHI_CACHE = {"samsung": {"temp_num": 36}}
+    fake_lhm_min = {"Children": [{"Text": "CPU Package", "Value": "41,0 °C"}]}
+    with patch("modules.tools._scarica_json_lhm", return_value=fake_lhm_min):
+        res_fast = tools.leggi_sensori_lhm(includi_dischi=False)
+    assert res_fast["temperatura_c"] == "41,0 °C"
+    assert res_fast["dischi_lhm"] == {"samsung": {"temp_num": 36}}
+    tools._LHM_DISCHI_CACHE = {}
+
 
 def test_piano_energetico_e_modalita(tmp_path):
     state_file = str(tmp_path / "gaming_state.json")

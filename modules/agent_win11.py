@@ -753,6 +753,9 @@ class PCAgentGUI:
         prev_time = time.time()
         ultimo_ping = "-- ms"
         ultimo_ping_ms: float | None = None
+        disk_usage_cache: dict = {}
+        salute_dischi_cache: dict = {}
+        rete_cache: dict | None = None
         ciclo = 0
 
         while True:
@@ -761,21 +764,24 @@ class PCAgentGUI:
             if self._window_minimized:
                 continue
             ciclo += 1
+            aggiorna_lenti = (ciclo == 1 or ciclo % 10 == 0)
             try:
                 now = time.time()
                 dt = max(now - prev_time, 0.1)
                 curr_io = psutil.disk_io_counters(perdisk=True)
                 curr_net = psutil.net_io_counters(pernic=True)
 
-                nuove_lettere = tools.elenca_lettere_dischi()
-                if nuove_lettere != lettere_correnti:
-                    lettere_correnti = nuove_lettere
-                    mappa_info = tools.mappa_info_dischi_fisici()
-                    self.dischi_info_hw = mappa_info
-                    mappa_dischi = {k: v["drive"] for k, v in mappa_info.items() if v.get("drive")} or tools.mappa_dischi_fisici()
+                if aggiorna_lenti:
+                    nuove_lettere = tools.elenca_lettere_dischi()
+                    if nuove_lettere != lettere_correnti:
+                        lettere_correnti = nuove_lettere
+                        mappa_info = tools.mappa_info_dischi_fisici()
+                        self.dischi_info_hw = mappa_info
+                        mappa_dischi = {k: v["drive"] for k, v in mappa_info.items() if v.get("drive")} or tools.mappa_dischi_fisici()
+                        disk_usage_cache.clear()
 
                 cpu = psutil.cpu_percent(interval=None)
-                sensori_lhm = tools.leggi_sensori_lhm()
+                sensori_lhm = tools.leggi_sensori_lhm(includi_dischi=aggiorna_lenti)
                 cpu_temp = sensori_lhm["temperatura_c"]
                 cpu_temp_num = sensori_lhm.get("temperatura_num")
                 if cpu_temp_num is None:
@@ -783,7 +789,9 @@ class PCAgentGUI:
                 cpu_watt = sensori_lhm["potenza_w"]
                 ventole = sensori_lhm["ventole_rpm"]
                 ventole_str = f"  |  {' '.join(ventole[:3])}" if ventole else ""
-                salute_dischi = tools.stato_salute_dischi(mappa_info, sensori_lhm.get("dischi_lhm", {}))
+                if aggiorna_lenti or not salute_dischi_cache:
+                    salute_dischi_cache = tools.stato_salute_dischi(mappa_info, sensori_lhm.get("dischi_lhm", {}))
+                salute_dischi = salute_dischi_cache
 
                 dischi_items = []
                 for lettera in lettere_correnti:
@@ -793,7 +801,9 @@ class PCAgentGUI:
                     health_tag = salute.get("etichetta_breve", "")
                     base_disk_col = "#ce93d8"
                     try:
-                        uso = psutil.disk_usage(f"{lettera}:\\")
+                        if aggiorna_lenti or lettera not in disk_usage_cache:
+                            disk_usage_cache[lettera] = psutil.disk_usage(f"{lettera}:\\")
+                        uso = disk_usage_cache[lettera]
                         liberi = round(uso.free / (1024**3), 0)
                         avviso = " [!]" if uso.percent >= config.DISK_CRIT else ""
                         uso_col = "#ff5252" if uso.percent >= config.DISK_CRIT else ("#ffb74d" if uso.percent >= config.DISK_WARN else base_disk_col)
@@ -867,7 +877,9 @@ class PCAgentGUI:
                         ),
                     ]
 
-                rete = tools.info_rete_attiva()
+                if aggiorna_lenti or rete_cache is None or rete_cache.get("nome") == "Offline":
+                    rete_cache = tools.info_rete_attiva()
+                rete = rete_cache
                 nome_nic = rete["nome"]
                 if nome_nic == "Offline":
                     net_color = "#ff5252"
