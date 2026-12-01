@@ -11,8 +11,8 @@
 ```text
 PC_Agent_AI/
 ├── .agents/
-│   ├── rules/                  # Regole sempre attive (project.md, security.md, testing.md)
-│   └── skills/                 # Skill on-demand (test-suite, usability-test, skill-evaluator, dependency-upgrade)
+│   ├── rules/                  # Regole sempre attive (project.md, security.md, testing.md, devops-dependencies.md)
+│   └── skills/                 # Skill on-demand (test-suite, usability-test, skill-evaluator, dependency-upgrade, docs-sync, continuous-optimizer)
 ├── config/
 │   ├── __init__.py
 │   ├── .env.example            # Template API key Gemini
@@ -28,15 +28,17 @@ PC_Agent_AI/
 │   ├── agent_win11.py          # GUI Tkinter (PCAgentGUI, _RichTelemetryRow, SettingsDialog)
 │   ├── ai_agent.py             # Client Google Gemini + HITL + fallback modelli
 │   ├── installer.py            # Installer grafico/CLI (.venv, dipendenze, LHM, icona Desktop)
-│   ├── tools.py                # Sensori hardware, dischi, rete, NVAPI, powercfg, servizi BG, cache, firewall
-│   └── tray.py                 # Icona nativa Windows System Tray (Shell_NotifyIconW, zero dipendenze)
+│   ├── tools.py                # Facciata telemetria (NVML, LHM keep-alive, IcmpSendEcho), dischi, rete, NVAPI, powercfg, servizi BG, TRIM, cache, firewall
+│   ├── tray.py                 # Icona nativa Windows System Tray (Shell_NotifyIconW, zero dipendenze)
+│   └── win_gaming_tuning.py    # Ottimizzazioni Windows Gaming (MMCSS Tasks\Games, CPU Core Parking, GameDVR, MPO, MSI Mode GPU/NIC)
 ├── reports/                    # Report JUnit XML e log runtime (ignorati da Git)
 ├── tests/                      # Suite di test unitari, sicurezza e GUI
 │   ├── test_ai_agent.py
 │   ├── test_gui.py
 │   ├── test_installer.py
 │   ├── test_skills_evaluator.py
-│   └── test_tools.py
+│   ├── test_tools.py
+│   └── test_win_gaming_tuning.py
 ├── avvia_agent.bat             # Launcher portabile senza console (pythonw -m modules.agent_win11)
 ├── install.bat                 # Installer automatico (.venv, dipendenze, config/.env, icona Desktop)
 ├── README.md

@@ -22,9 +22,9 @@ Su PC con componenti non più recentissimi ogni singolo ciclo di CPU, picco di I
   - **CPU**: utilizzo `%`, temperatura `°C` (colorata dinamicamente su soglie `CPU_WARN` / `CPU_CRIT`), consumo `W` e ventole di sistema `RPM` *(tramite LibreHardwareMonitor)*.
   - **RAM**: utilizzo, tipo DDR, frequenza attiva `MHz`, modalità canale (`Dual Channel` / `Single Channel`) e dettaglio dei singoli banchi fisici.
   - **Dischi & Salute S.M.A.R.T.**: rilevamento automatico di tutte le unità montate, spazio libero, velocità `R/W MB/s`, **temperatura `°C`** (soglie differenziate SSD vs HDD con colorazione dedicata) e **stato salute stile CrystalDiskInfo** (`Good %`, `Caution`, `Bad`) con avvisi colore per singolo disco.
-  - **GPU NVIDIA**: utilizzo `%`, temperatura `°C` (colorata dinamicamente su soglie `GPU_TEMP_WARN` / `GPU_TEMP_CRIT`), VRAM, consumo `W`, ventole `%` e frequenza Core `MHz` *(tramite `nvidia-smi`)*.
-  - **Rete**: interfaccia attiva, link speed, IP locale, traffico `↓ / ↑` live e `Ping` verso `1.1.1.1` con colorazione automatica (`> 100 ms` arancione, `>= 150 ms` / `Timeout` rosso).
-  - **Griglia live Gaming Status (badge 3×3)**: indicatori colorati cliccabili in tempo reale per `FPS Cap`, `Timer Resolution (0.5 ms)`, `Standby RAM (ISLC)`, `Servizi BG`, `HAGS`, `DLDSR`, `PhysX`, `VBS/CoreIso` e `LHM Lock`.
+  - **GPU NVIDIA**: utilizzo `%`, temperatura `°C` (colorata dinamicamente su soglie `GPU_TEMP_WARN` / `GPU_TEMP_CRIT`), VRAM, consumo `W`, ventole `%` e frequenza Core `MHz` *(via NVML `nvidia-ml-py` in-process, con fallback `nvidia-smi`)*.
+  - **Rete**: interfaccia attiva, link speed, IP locale, traffico `↓ / ↑` live e `Ping` nativo in-process (`IcmpSendEcho` via `iphlpapi.dll`, zero `ping.exe`) verso `1.1.1.1` con colorazione automatica (`> 100 ms` arancione, `>= 150 ms` / `Timeout` rosso).
+  - **Griglia live Gaming Status (12 badge 3×4)**: indicatori colorati cliccabili in tempo reale per `FPS Cap`, `Timer Resolution (0.5 ms)`, `Standby RAM (ISLC)`, `Servizi BG`, `HAGS`, `DLDSR`, `PhysX`, `VBS/CoreIso`, `LHM Lock`, `NV Tuning`, `Net Tuning` e `Win Gaming` (MMCSS `Tasks\Games`, CPU Core Parking OFF, GameDVR OFF, stato MPO e MSI Mode GPU/NIC).
   - **Footer di sistema**: versione di Windows e versione del driver grafico installato.
 - **Azioni rapide locali**:
   - `Top Process`: mostra i Top 5 processi per CPU e i Top 5 per RAM.
@@ -42,8 +42,8 @@ Su PC con componenti non più recentissimi ogni singolo ciclo di CPU, picco di I
   - `LHM Lock` (badge): verifica l'esposizione sulla LAN della porta `8085` di LibreHardwareMonitor e la blocca/sblocca via Windows Firewall (UAC — *User Account Control*) mantenendo attivo `localhost`.
   - `Settings` (⚙): apre una finestra dedicata direttamente dalla GUI per inserire/aggiornare la `GEMINI_API_KEY` (salvata in `config/.env` con campo mascherato e riconnessione live dell'Agent AI), cambiare il modello Gemini e personalizzare tutte le soglie allineate per coppia (CPU/GPU/Disk/Ping/Telemetria/FPS Cap/RAM in `config/user_settings.json`, con `Reset Default`).
 - **Chatbot AI (Google Gemini)**:
-  - Rileva automaticamente l'hardware del PC su cui viene eseguito.
-  - Può interrogare tutti i sensori (inclusa la salute S.M.A.R.T. dei dischi), analizzare processi/storage, disabilitare app all'avvio e terminare processi bloccati in modo sicuro (chiedendo sempre conferma esplicita e bloccando processi di sistema/protetti).
+  - Risposte in **streaming in tempo reale** (`send_message_stream`) con rilevamento dinamico dell'hardware (e cache `hw_info` all'avvio).
+  - Può interrogare tutti i sensori (inclusa la salute S.M.A.R.T. dei dischi e lo stato MSI Mode GPU/NIC), eseguire diagnostica lag/stutter, avviare il **TRIM SSD** (`defrag /L`), gestire **Net Tuning** / **Win Gaming Tuning** / **MPO**, analizzare processi/storage, disabilitare app all'avvio e terminare processi bloccati in modo sicuro (chiedendo sempre conferma esplicita HITL e bloccando processi di sistema/protetti).
   - Fallback automatico tra modelli Gemini in caso di sovraccarico dei server (`503`/`429`).
 
 ## Requisiti
@@ -82,7 +82,7 @@ Puoi modificare soglie di allerta, modelli Gemini, app chiudibili in `Gaming Mod
 ## Struttura del progetto
 
 - `config/` — configurazioni, soglie e `pytest.ini` (`settings.py`, `.env.example`)
-- `modules/` — moduli applicativi (`agent_win11.py`, `ai_agent.py`, `tools.py`)
+- `modules/` — moduli applicativi (`agent_win11.py`, `ai_agent.py`, `tools.py`, `win_gaming_tuning.py`, `installer.py`, `tray.py`)
 - `tests/` — suite di test unitari, sicurezza e usabilità GUI
 - `doc/` — documentazione tecnica completa (`architecture.md`, `security.md`, `testing-and-skills.md`, `licenses.md`, `changelog.md`)
 - `reports/` — report di Quality Gate e sicurezza (`quality-security-report.md`), log runtime e JUnit XML locali (`*.log`, `*.xml` ignorati da Git)
