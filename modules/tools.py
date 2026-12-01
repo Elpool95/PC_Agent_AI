@@ -36,6 +36,10 @@ from modules.win_gaming_tuning import (
     attiva_win_gaming_tuning,
     ripristina_win_gaming_tuning,
     toggle_mpo_windows,
+    stato_ram_windows_lite,
+    attiva_ram_windows_lite,
+    ripristina_ram_windows_lite,
+    riduci_working_set_background,
 )
 
 def _trova_nvidia_smi() -> str:

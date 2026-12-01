@@ -122,6 +122,31 @@ class GeminiAgent:
                 return "Operazione annullata dall'utente."
             return tools.toggle_mpo_windows(disabilita=disabilita)
 
+        def attiva_ram_windows_lite(includi_policy_sistema: bool = True) -> str:
+            """Attiva RAM & Windows Lite (Widget OFF, App UWP background OFF, Search Highlights OFF, Edge Preload OFF) previa conferma utente."""
+            nota_uac = " (richiederà 1 conferma UAC per le Policy HKLM)" if includi_policy_sistema else " (zero UAC)"
+            if not self._richiedi_conferma(
+                f"Attivare RAM & Windows Lite (Widget OFF, App UWP in background OFF, Search Highlights OFF, Edge Preload OFF)?{nota_uac}"
+            ):
+                return "Operazione annullata dall'utente."
+            return tools.attiva_ram_windows_lite(includi_policy_sistema=includi_policy_sistema)
+
+        def ripristina_ram_windows_lite() -> str:
+            """Ripristina Widget, App UWP background, Search Highlights e Policy Edge/Dsh ai valori predefiniti previa conferma utente."""
+            if not self._richiedi_conferma(
+                "Ripristinare RAM & Windows Lite (Widget, App UWP background, Search Highlights, Edge) ai valori Windows originali?"
+            ):
+                return "Operazione annullata dall'utente."
+            return tools.ripristina_ram_windows_lite()
+
+        def riduci_working_set_background() -> str:
+            """Riduce il Working Set RAM (EmptyWorkingSet) dei processi background non protetti senza chiudere app, previa conferma utente."""
+            if not self._richiedi_conferma(
+                "Ridurre il Working Set RAM dei processi background non protetti per liberare RAM fisica (senza chiudere app)?"
+            ):
+                return "Operazione annullata dall'utente."
+            return tools.riduci_working_set_background()["messaggio"]
+
         return [
             tools.analizza_sistema,
             tools.leggi_sensori_cpu,
@@ -138,6 +163,7 @@ class GeminiAgent:
             tools.stato_ottimizzazione_rete,
             tools.stato_win_gaming_tuning,
             tools.stato_msi_mode_dispositivi,
+            tools.stato_ram_windows_lite,
             tools.info_versioni_sistema,
             tools.piano_energetico_attivo,
             tools.stato_sicurezza_lhm,
@@ -155,6 +181,9 @@ class GeminiAgent:
             attiva_win_gaming_tuning,
             ripristina_win_gaming_tuning,
             toggle_mpo_windows,
+            attiva_ram_windows_lite,
+            ripristina_ram_windows_lite,
+            riduci_working_set_background,
         ]
 
     def _costruisci_config(self):

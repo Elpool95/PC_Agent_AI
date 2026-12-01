@@ -108,3 +108,83 @@ def test_attiva_ripristina_win_gaming_e_toggle_mpo(tmp_path):
         assert mock_mpo.call_args[0][3].count('"') == 2
         assert "riabilitato" in wgt.toggle_mpo_windows(False).lower()
         assert mock_mpo.call_args[0][3].count('"') == 2
+
+
+def test_stato_attiva_ripristina_ram_windows_lite(tmp_path):
+    state_file = str(tmp_path / "gaming_state.json")
+
+    def _fake_reg_on(_hive, _subkey, nome):
+        return {
+            "TaskbarDa": 0,
+            "GlobalUserDisabled": 1,
+            "BackgroundAppGlobalToggle": 0,
+            "IsDynamicSearchBoxEnabled": 0,
+            "DisableSearchBoxSuggestions": 1,
+            "AllowNewsAndInterests": 0,
+            "StartupBoostEnabled": 0,
+            "BackgroundModeEnabled": 0,
+        }.get(nome)
+
+    with patch.object(wgt, "_leggi_reg_valore", side_effect=_fake_reg_on):
+        st = wgt.stato_ram_windows_lite()
+    assert st["attivo"] is True
+    assert st["widgets_off"] is True
+    assert st["bg_apps_off"] is True
+    assert st["search_lite"] is True
+    assert st["edge_preload_off"] is True
+
+    # Attivazione solo HKCU (zero UAC)
+    with patch.object(wgt, "GAMING_STATE_FILE", state_file), \
+         patch.object(wgt, "_leggi_reg_valore", return_value=1), \
+         patch.object(wgt, "_scrivi_hkcu_dword") as mock_hkcu, \
+         patch.object(wgt, "_chiudi_bloat_ram_safe", return_value=2):
+        msg_hkcu = wgt.attiva_ram_windows_lite(includi_policy_sistema=False)
+    assert "zero uac" in msg_hkcu.lower()
+    assert "chiusi 2" in msg_hkcu.lower()
+    assert mock_hkcu.call_count == 5
+
+    # Attivazione completa HKCU + Policy HKLM (1 UAC) e ripristino
+    with patch.object(wgt, "GAMING_STATE_FILE", state_file), \
+         patch.object(wgt, "_scrivi_hkcu_dword"), \
+         patch.object(wgt, "_chiudi_bloat_ram_safe", return_value=1), \
+         patch("ctypes.windll.shell32.ShellExecuteW", return_value=42) as mock_uac:
+        msg_full = wgt.attiva_ram_windows_lite(includi_policy_sistema=True)
+        assert "policy hklm" in msg_full.lower()
+        cmd_on = mock_uac.call_args[0][3]
+        assert cmd_on.count('"') == 2
+        assert "AllowNewsAndInterests" in cmd_on
+        assert "StartupBoostEnabled" in cmd_on
+
+        msg_rest = wgt.ripristina_ram_windows_lite()
+        assert "ripristinato" in msg_rest.lower()
+        cmd_off = mock_uac.call_args[0][3]
+        assert cmd_off.count('"') == 2
+
+    # UAC annullato su Policy HKLM
+    with patch.object(wgt, "GAMING_STATE_FILE", state_file), \
+         patch.object(wgt, "_scrivi_hkcu_dword"), \
+         patch.object(wgt, "_chiudi_bloat_ram_safe", return_value=0), \
+         patch("ctypes.windll.shell32.ShellExecuteW", return_value=5):
+        assert "annullate" in wgt.attiva_ram_windows_lite(includi_policy_sistema=True).lower()
+        assert "annullata" in wgt.ripristina_ram_windows_lite().lower()
+
+
+def test_riduci_working_set_background_protegge_processi():
+    from types import SimpleNamespace
+    from unittest.mock import MagicMock
+
+    p_prot = SimpleNamespace(info={"pid": 100, "name": "vgc.exe", "memory_info": SimpleNamespace(rss=100 * 1024 * 1024)})
+    p_sys = SimpleNamespace(info={"pid": 200, "name": "explorer.exe", "memory_info": SimpleNamespace(rss=200 * 1024 * 1024)})
+    p_bg = MagicMock()
+    p_bg.info = {"pid": 300, "name": "somebgapp.exe", "memory_info": SimpleNamespace(rss=100 * 1024 * 1024)}
+    p_bg.memory_info.return_value = SimpleNamespace(rss=40 * 1024 * 1024)
+
+    with patch("psutil.process_iter", return_value=[p_prot, p_sys, p_bg]), \
+         patch("ctypes.windll.kernel32.OpenProcess", return_value=999) as mock_open, \
+         patch("ctypes.windll.psapi.EmptyWorkingSet", return_value=1), \
+         patch("ctypes.windll.kernel32.CloseHandle"):
+        res = wgt.riduci_working_set_background(min_rss_mb=25)
+
+    assert res["processi_ottimizzati"] == 1
+    assert res["mb_recuperati"] == 60.0
+    mock_open.assert_called_once_with(0x0500, False, 300)

@@ -9,14 +9,28 @@ import os
 import re
 import subprocess
 import winreg
+import psutil
 
-from config.settings import GAMING_STATE_FILE, NO_WINDOW
+from config.settings import GAMING_STATE_FILE, NO_WINDOW, PROTECTED_PROCESSES
 
 _MMCSS_GAMES_SUBKEY = r"SOFTWARE\Microsoft\Windows NT\CurrentVersion\Multimedia\SystemProfile\Tasks\Games"
 _GAME_CONFIG_STORE_SUBKEY = r"System\GameConfigStore"
 _GAMEDVR_SUBKEY = r"SOFTWARE\Microsoft\Windows\CurrentVersion\GameDVR"
 _DWM_SUBKEY = r"SOFTWARE\Microsoft\Windows\Dwm"
 _PCI_ENUM_SUBKEY = r"SYSTEM\CurrentControlSet\Enum\PCI"
+_EXPLORER_ADV_SUBKEY = r"Software\Microsoft\Windows\CurrentVersion\Explorer\Advanced"
+_BG_APPS_SUBKEY = r"Software\Microsoft\Windows\CurrentVersion\BackgroundAccessApplications"
+_SEARCH_SUBKEY = r"Software\Microsoft\Windows\CurrentVersion\Search"
+_SEARCH_SETTINGS_SUBKEY = r"Software\Microsoft\Windows\CurrentVersion\SearchSettings"
+_EXPLORER_POL_SUBKEY = r"Software\Policies\Microsoft\Windows\Explorer"
+_DSH_POL_SUBKEY = r"SOFTWARE\Policies\Microsoft\Dsh"
+_EDGE_POL_SUBKEY = r"SOFTWARE\Policies\Microsoft\Edge"
+_BLOAT_RAM_PROCS = frozenset({"widgets.exe", "widgetservice.exe", "phoneexperiencehost.exe"})
+_WORKING_SET_SKIP_PROCS = frozenset({
+    "system", "system idle process", "registry", "smss.exe", "csrss.exe",
+    "wininit.exe", "winlogon.exe", "services.exe", "lsass.exe", "svchost.exe",
+    "dwm.exe", "explorer.exe", "msmpeng.exe", "audiodg.exe", "memory compression",
+})
 
 
 def _carica_stato_file(path: str | None = None) -> dict:
@@ -375,3 +389,221 @@ def toggle_mpo_windows(disabilita: bool = True) -> str:
         return "Modifica MPO annullata dall'utente nella finestra UAC."
     except Exception as exc:
         return f"Errore durante la modifica di MPO: {exc}"
+
+
+def _scrivi_hkcu_dword(subkey: str, nome: str, valore: int | None) -> None:
+    """Scrive o elimina una chiave REG_DWORD in HKCU (zero UAC)."""
+    try:
+        if valore is None:
+            with winreg.OpenKey(winreg.HKEY_CURRENT_USER, subkey, 0, winreg.KEY_SET_VALUE) as key:
+                winreg.DeleteValue(key, nome)
+        else:
+            with winreg.CreateKeyEx(winreg.HKEY_CURRENT_USER, subkey, 0, winreg.KEY_SET_VALUE) as key:
+                winreg.SetValueEx(key, nome, 0, winreg.REG_DWORD, int(valore))
+    except OSError:
+        pass
+
+
+def stato_ram_windows_lite() -> dict:
+    """Verifica lo stato del profilo RAM & Windows Lite (Widget OFF, App UWP BG OFF, Search Lite, Edge Preload OFF)."""
+    taskbar_da = _leggi_reg_valore(winreg.HKEY_CURRENT_USER, _EXPLORER_ADV_SUBKEY, "TaskbarDa")
+    bg_global = _leggi_reg_valore(winreg.HKEY_CURRENT_USER, _BG_APPS_SUBKEY, "GlobalUserDisabled")
+    bg_search = _leggi_reg_valore(winreg.HKEY_CURRENT_USER, _SEARCH_SUBKEY, "BackgroundAppGlobalToggle")
+    dyn_search = _leggi_reg_valore(winreg.HKEY_CURRENT_USER, _SEARCH_SETTINGS_SUBKEY, "IsDynamicSearchBoxEnabled")
+    no_web_sugg = _leggi_reg_valore(winreg.HKEY_CURRENT_USER, _EXPLORER_POL_SUBKEY, "DisableSearchBoxSuggestions")
+    allow_news = _leggi_reg_valore(winreg.HKEY_LOCAL_MACHINE, _DSH_POL_SUBKEY, "AllowNewsAndInterests")
+    edge_boost = _leggi_reg_valore(winreg.HKEY_LOCAL_MACHINE, _EDGE_POL_SUBKEY, "StartupBoostEnabled")
+    edge_bg = _leggi_reg_valore(winreg.HKEY_LOCAL_MACHINE, _EDGE_POL_SUBKEY, "BackgroundModeEnabled")
+
+    widgets_off = (taskbar_da == 0) or (allow_news == 0)
+    bg_apps_off = (bg_global == 1) and (bg_search in (0, None))
+    search_lite = (dyn_search == 0) or (no_web_sugg == 1)
+    edge_preload_off = (edge_boost == 0) and (edge_bg == 0)
+
+    attivo = widgets_off and bg_apps_off and search_lite
+    parziale = widgets_off or bg_apps_off or search_lite or edge_preload_off
+
+    return {
+        "attivo": attivo,
+        "parziale": parziale,
+        "widgets_off": widgets_off,
+        "bg_apps_off": bg_apps_off,
+        "search_lite": search_lite,
+        "edge_preload_off": edge_preload_off,
+        "TaskbarDa": taskbar_da,
+        "GlobalUserDisabled": bg_global,
+        "BackgroundAppGlobalToggle": bg_search,
+        "IsDynamicSearchBoxEnabled": dyn_search,
+        "DisableSearchBoxSuggestions": no_web_sugg,
+        "AllowNewsAndInterests": allow_news,
+        "StartupBoostEnabled": edge_boost,
+        "BackgroundModeEnabled": edge_bg,
+    }
+
+
+def _chiudi_bloat_ram_safe() -> int:
+    """Chiude solo processi bloat noti (Widgets, WidgetService, PhoneExperienceHost) mai protetti."""
+    chiusi = 0
+    for proc in psutil.process_iter(["name"]):
+        try:
+            nome = (proc.info.get("name") or "").lower()
+            if nome in _BLOAT_RAM_PROCS and nome not in PROTECTED_PROCESSES:
+                proc.terminate()
+                chiusi += 1
+        except (psutil.NoSuchProcess, psutil.AccessDenied):
+            pass
+    return chiusi
+
+
+def attiva_ram_windows_lite(includi_policy_sistema: bool = True) -> str:
+    """Attiva RAM & Windows Lite (Widget OFF, App UWP BG OFF, Search Lite, opz. Policy Dsh/Edge OFF con 1 UAC)."""
+    stato_file = _carica_stato_file()
+    snap_esistente = stato_file.get("ram_windows_lite_snapshot")
+    if isinstance(snap_esistente, dict) and snap_esistente:
+        snapshot = dict(snap_esistente)
+    else:
+        cur = stato_ram_windows_lite()
+        snapshot = {
+            k: cur.get(k) for k in (
+                "TaskbarDa", "GlobalUserDisabled", "BackgroundAppGlobalToggle",
+                "IsDynamicSearchBoxEnabled", "DisableSearchBoxSuggestions",
+                "AllowNewsAndInterests", "StartupBoostEnabled", "BackgroundModeEnabled",
+            )
+        }
+
+    # Livello 1: HKCU (istantaneo, zero UAC)
+    _scrivi_hkcu_dword(_EXPLORER_ADV_SUBKEY, "TaskbarDa", 0)
+    _scrivi_hkcu_dword(_BG_APPS_SUBKEY, "GlobalUserDisabled", 1)
+    _scrivi_hkcu_dword(_SEARCH_SUBKEY, "BackgroundAppGlobalToggle", 0)
+    _scrivi_hkcu_dword(_SEARCH_SETTINGS_SUBKEY, "IsDynamicSearchBoxEnabled", 0)
+    _scrivi_hkcu_dword(_EXPLORER_POL_SUBKEY, "DisableSearchBoxSuggestions", 1)
+    chiusi = _chiudi_bloat_ram_safe()
+
+    stato_file["ram_windows_lite_snapshot"] = snapshot
+    _salva_stato_file(stato_file)
+
+    if not includi_policy_sistema:
+        return (
+            f"RAM & Windows Lite (HKCU, zero UAC) attivato: Widget taskbar OFF, App UWP background OFF, "
+            f"Search Highlights OFF (chiusi {chiusi} processi bloat) ●."
+        )
+
+    # Livello 2: Policy HKLM (blocco pre-caricamento Widget/WebView2 + Edge Startup Boost OFF)
+    comandi = [
+        f"reg.exe add 'HKLM\\{_DSH_POL_SUBKEY}' /v AllowNewsAndInterests /t REG_DWORD /d 0 /f | Out-Null",
+        f"reg.exe add 'HKLM\\{_EDGE_POL_SUBKEY}' /v StartupBoostEnabled /t REG_DWORD /d 0 /f | Out-Null",
+        f"reg.exe add 'HKLM\\{_EDGE_POL_SUBKEY}' /v BackgroundModeEnabled /t REG_DWORD /d 0 /f | Out-Null",
+    ]
+    parametri = f'-NoProfile -WindowStyle Hidden -Command "{"; ".join(comandi)}"'
+    try:
+        ret = ctypes.windll.shell32.ShellExecuteW(None, "runas", "powershell.exe", parametri, None, 0)
+        if ret > 32:
+            return (
+                "RAM & Windows Lite attivato (HKCU + Policy HKLM con 1 UAC): Widget e pre-caricamento WebView2 OFF, "
+                f"App UWP background OFF, Search Highlights OFF, Edge Startup Boost OFF (chiusi {chiusi} processi bloat) ●."
+            )
+        return (
+            "Livello 1 HKCU applicato (Widget taskbar OFF, App UWP BG OFF, Search Lite), "
+            "ma Policy di sistema HKLM annullate nella finestra UAC ○."
+        )
+    except Exception as exc:
+        return f"Livello 1 HKCU applicato, errore sulle Policy HKLM: {exc}"
+
+
+def ripristina_ram_windows_lite() -> str:
+    """Ripristina Widget, App UWP background, Search Highlights e Policy Dsh/Edge ai valori salvati o default Windows."""
+    stato_file = _carica_stato_file()
+    snap = stato_file.get("ram_windows_lite_snapshot")
+    snapshot = snap if isinstance(snap, dict) else {}
+
+    def _int_or(key: str, default: int | None) -> int | None:
+        val = snapshot.get(key)
+        return int(val) if isinstance(val, int) else default
+
+    _scrivi_hkcu_dword(_EXPLORER_ADV_SUBKEY, "TaskbarDa", _int_or("TaskbarDa", 1))
+    _scrivi_hkcu_dword(_BG_APPS_SUBKEY, "GlobalUserDisabled", _int_or("GlobalUserDisabled", 0))
+    _scrivi_hkcu_dword(_SEARCH_SUBKEY, "BackgroundAppGlobalToggle", _int_or("BackgroundAppGlobalToggle", 1))
+    _scrivi_hkcu_dword(_SEARCH_SETTINGS_SUBKEY, "IsDynamicSearchBoxEnabled", _int_or("IsDynamicSearchBoxEnabled", 1))
+    _scrivi_hkcu_dword(_EXPLORER_POL_SUBKEY, "DisableSearchBoxSuggestions", _int_or("DisableSearchBoxSuggestions", None))
+
+    comandi = []
+    for subkey, key in (
+        (_DSH_POL_SUBKEY, "AllowNewsAndInterests"),
+        (_EDGE_POL_SUBKEY, "StartupBoostEnabled"),
+        (_EDGE_POL_SUBKEY, "BackgroundModeEnabled"),
+    ):
+        prev = _int_or(key, None)
+        if prev is not None and 0 <= prev <= 1:
+            comandi.append(f"reg.exe add 'HKLM\\{subkey}' /v {key} /t REG_DWORD /d {prev} /f | Out-Null")
+        else:
+            comandi.append(f"reg.exe delete 'HKLM\\{subkey}' /v {key} /f 2>$null | Out-Null")
+
+    parametri = f'-NoProfile -WindowStyle Hidden -Command "{"; ".join(comandi)}"'
+    try:
+        ret = ctypes.windll.shell32.ShellExecuteW(None, "runas", "powershell.exe", parametri, None, 0)
+        if ret > 32:
+            if "ram_windows_lite_snapshot" in stato_file:
+                stato_file.pop("ram_windows_lite_snapshot", None)
+                _salva_stato_file(stato_file)
+            return "RAM & Windows Lite ripristinato ai valori Windows predefiniti (HKCU + Policy HKLM) ○."
+        return "Impostazioni HKCU ripristinate; rimozione Policy HKLM annullata nella finestra UAC."
+    except Exception as exc:
+        return f"Impostazioni HKCU ripristinate; errore sulle Policy HKLM: {exc}"
+
+
+def riduci_working_set_background(min_rss_mb: int = 25) -> dict:
+    """Riduce il Working Set RAM (psapi.EmptyWorkingSet) dei processi background non protetti senza chiudere nessuna app."""
+    if os.name != "nt":
+        return {"processi_ottimizzati": 0, "mb_recuperati": 0.0, "messaggio": "Funzione disponibile solo su Windows."}
+
+    min_bytes = max(1, int(min_rss_mb)) * 1024 * 1024
+    my_pid = os.getpid()
+    ottimizzati = 0
+    bytes_recuperati = 0
+
+    try:
+        kernel32 = ctypes.windll.kernel32
+        psapi = ctypes.windll.psapi
+    except Exception as exc:
+        return {"processi_ottimizzati": 0, "mb_recuperati": 0.0, "messaggio": f"API Win32 non disponibili: {exc}"}
+
+    PROCESS_SET_QUOTA = 0x0100
+    PROCESS_QUERY_INFORMATION = 0x0400
+
+    for proc in psutil.process_iter(["pid", "name", "memory_info"]):
+        try:
+            pid = proc.info.get("pid")
+            nome = (proc.info.get("name") or "").lower()
+            mem = proc.info.get("memory_info")
+            if not pid or pid <= 4 or pid == my_pid or not mem or mem.rss < min_bytes:
+                continue
+            if nome in PROTECTED_PROCESSES or nome in _WORKING_SET_SKIP_PROCS:
+                continue
+
+            prima = mem.rss
+            handle = kernel32.OpenProcess(PROCESS_SET_QUOTA | PROCESS_QUERY_INFORMATION, False, int(pid))
+            if not handle:
+                continue
+            try:
+                if psapi.EmptyWorkingSet(handle):
+                    ottimizzati += 1
+                    try:
+                        dopo = proc.memory_info().rss
+                        if dopo < prima:
+                            bytes_recuperati += (prima - dopo)
+                    except (psutil.NoSuchProcess, psutil.AccessDenied):
+                        pass
+            finally:
+                kernel32.CloseHandle(handle)
+        except (psutil.NoSuchProcess, psutil.AccessDenied):
+            continue
+
+    mb_rec = round(bytes_recuperati / (1024 * 1024), 1)
+    return {
+        "processi_ottimizzati": ottimizzati,
+        "mb_recuperati": mb_rec,
+        "messaggio": (
+            f"Ottimizzazione Working Set RAM completata senza chiudere app: "
+            f"{ottimizzati} processi background compressi (~{mb_rec} MB di RAM fisica liberati) ●."
+        ),
+    }
