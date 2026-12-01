@@ -75,6 +75,24 @@ class GeminiAgent:
                 return "Operazione annullata dall'utente."
             return tools.esegui_trim_ssd(lettera)
 
+        def attiva_ottimizzazione_rete() -> str:
+            """Attiva Net Tuning (No Network Throttling, SystemResponsiveness=0, Nagle OFF, NIC EEE/Power Saving OFF) previa conferma utente (1 UAC)."""
+            if not self._richiedi_conferma(
+                "Attivare Net Tuning (NetworkThrottlingIndex OFF, Nagle OFF, risparmio energetico/EEE scheda di rete OFF)?\n"
+                "Richiederà 1 conferma UAC (User Account Control) ed è completamente reversibile."
+            ):
+                return "Operazione annullata dall'utente."
+            return tools.attiva_ottimizzazione_rete()
+
+        def ripristina_ottimizzazione_rete() -> str:
+            """Ripristina le impostazioni di rete Windows predefinite salvate prima del Net Tuning previa conferma utente (1 UAC)."""
+            if not self._richiedi_conferma(
+                "Ripristinare le impostazioni di rete Windows predefinite (Net Tuning OFF)?\n"
+                "Richiederà 1 conferma UAC (User Account Control)."
+            ):
+                return "Operazione annullata dall'utente."
+            return tools.ripristina_ottimizzazione_rete()
+
         return [
             tools.analizza_sistema,
             tools.leggi_sensori_cpu,
@@ -86,6 +104,9 @@ class GeminiAgent:
             tools.info_banchi_ram,
             tools.info_rete_attiva,
             tools.misura_ping,
+            tools.diagnostica_latenza_rete,
+            tools.analizza_processi_rete,
+            tools.stato_ottimizzazione_rete,
             tools.info_versioni_sistema,
             tools.piano_energetico_attivo,
             tools.stato_sicurezza_lhm,
@@ -98,6 +119,8 @@ class GeminiAgent:
             pulisci_cache_mirata_c,
             blocca_lhm_da_lan,
             esegui_trim_ssd,
+            attiva_ottimizzazione_rete,
+            ripristina_ottimizzazione_rete,
         ]
 
     def _costruisci_config(self):
@@ -112,11 +135,13 @@ class GeminiAgent:
             f"Sei un Agent AI di ottimizzazione per {win_ver} su un PC con {cpu_nome} ({cpu_core} core), "
             f"{ram_gb} GB di RAM e {gpu_nome}. Rispondi in italiano in modo conciso e pratico. "
             "Usa gli strumenti disponibili per analizzare CPU/RAM/banchi RAM/ventole, monitorare la GPU, "
-            "controllare dischi, spazio occupato ed eseguire TRIM sugli SSD, verificare rete e ping, controllare versioni di Windows/driver, "
+            "controllare dischi, spazio occupato ed eseguire TRIM sugli SSD, verificare rete, ping, jitter, processi che usano la rete "
+            "e stato Net Tuning (quando l'utente segnala lag o ping alto, usa diagnostica_latenza_rete, analizza_processi_rete e stato_ottimizzazione_rete "
+            "per individuare la causa e proporre attiva_ottimizzazione_rete o la chiusura di processi non protetti), controllare versioni di Windows/driver, "
             "gestire app all'avvio, terminare processi bloccati in modo sicuro, attivare la modalità prestazioni, "
             "pulire file temporanei o ripristinare il piano bilanciato. Non chiudere né suggerire mai di "
             "disabilitare i processi protetti configurati (es. Riot Vanguard, Riot Client, Discord, Steam). "
-            "Prima di disabilitare un'app all'avvio, terminare un processo o eseguire TRIM su un SSD, chiedi sempre conferma esplicita all'utente."
+            "Prima di disabilitare un'app all'avvio, terminare un processo, eseguire TRIM su un SSD o modificare il Net Tuning, chiedi sempre conferma esplicita all'utente."
         )
         return types.GenerateContentConfig(
             system_instruction=istruzioni,

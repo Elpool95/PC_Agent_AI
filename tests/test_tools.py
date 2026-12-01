@@ -1254,3 +1254,93 @@ def test_ottimizzazione_rete_anti_jitter_e_dast(tmp_path):
         assert "NetworkThrottlingIndex" in mock_batch.call_args[0][3]
 
 
+def test_analizza_processi_rete_e_diagnostica_latenza():
+    # _rileva_gateway_predefinito
+    fake_route = (
+        "Indirizzo rete           Maschera             Gateway       Interfaccia  Metrica\n"
+        "          0.0.0.0          0.0.0.0      192.168.1.1    192.168.1.50     25\n"
+    )
+    with patch("subprocess.check_output", return_value=fake_route):
+        assert tools._rileva_gateway_predefinito() == "192.168.1.1"
+    with patch("subprocess.check_output", side_effect=OSError("err")):
+        assert tools._rileva_gateway_predefinito() is None
+
+    # _ping_multiplo + DAST host injection
+    bad_ping = tools._ping_multiplo("1.1.1.1 & calc.exe")
+    assert bad_ping["stato"] == "Host non valido"
+    assert bad_ping["packet_loss_pct"] == 100.0
+
+    fake_ping_out = (
+        "Risposta da 1.1.1.1: byte=32 durata=12ms TTL=57\n"
+        "Risposta da 1.1.1.1: byte=32 durata=16ms TTL=57\n"
+        "Risposta da 1.1.1.1: byte=32 durata=14ms TTL=57\n"
+        "Richiesta scaduta.\n"
+    )
+    with patch("subprocess.check_output", return_value=fake_ping_out):
+        pm = tools._ping_multiplo("1.1.1.1", count=4)
+    assert pm["stato"] == "OK"
+    assert pm["min_ms"] == 12
+    assert pm["max_ms"] == 16
+    assert pm["jitter_ms"] == 3.0
+    assert pm["packet_loss_pct"] == 25.0
+
+    # analizza_processi_rete: aggregazione + flag protetto + AccessDenied
+    conns = [
+        SimpleNamespace(pid=100, status="ESTABLISHED", raddr=SimpleNamespace(ip="1.1.1.1")),
+        SimpleNamespace(pid=100, status="ESTABLISHED", raddr=SimpleNamespace(ip="8.8.8.8")),
+        SimpleNamespace(pid=200, status="ESTABLISHED", raddr=SimpleNamespace(ip="52.1.2.3")),
+        SimpleNamespace(pid=None, status="LISTEN", raddr=None),
+    ]
+    fake_procs = {100: MagicMock(name="p100"), 200: MagicMock(name="p200")}
+    fake_procs[100].name.return_value = "chrome.exe"
+    fake_procs[200].name.return_value = "discord.exe"
+    with patch("psutil.net_connections", return_value=conns), \
+         patch("psutil.Process", side_effect=lambda pid: fake_procs[pid]), \
+         patch("modules.tools.info_rete_attiva", return_value={"interfaccia": "Ethernet"}):
+        res_net = tools.analizza_processi_rete(top_n="non_valido")
+    assert res_net["totale_connessioni"] == 3
+    assert res_net["processi_rete"][0]["name"] == "chrome.exe"
+    assert res_net["processi_rete"][0]["established"] == 2
+    assert res_net["processi_rete"][0]["protetto"] is False
+    assert res_net["processi_rete"][1]["name"] == "discord.exe"
+    assert res_net["processi_rete"][1]["protetto"] is True
+
+    with patch("psutil.net_connections", side_effect=psutil.AccessDenied()), \
+         patch("modules.tools.info_rete_attiva", return_value={"interfaccia": "Ethernet"}):
+        res_denied = tools.analizza_processi_rete()
+    assert "avviso" in res_denied
+
+    # diagnostica_latenza_rete: DAST host, problema locale, problema ISP, stabile
+    assert "errore" in tools.diagnostica_latenza_rete("bad;host")
+
+    with patch("modules.tools._rileva_gateway_predefinito", return_value="192.168.1.1"), \
+         patch("modules.tools.info_rete_attiva", return_value={"interfaccia": "Wi-Fi"}), \
+         patch("modules.tools.stato_ottimizzazione_rete", return_value={"attivo": False}), \
+         patch("modules.tools._ping_multiplo", side_effect=[
+             {"avg_ms": 45.0, "jitter_ms": 22.0, "packet_loss_pct": 0.0},
+             {"avg_ms": 60.0, "jitter_ms": 25.0, "packet_loss_pct": 0.0},
+         ]):
+        diag_loc = tools.diagnostica_latenza_rete()
+    assert "locale" in diag_loc["diagnosi"].lower()
+
+    with patch("modules.tools._rileva_gateway_predefinito", return_value="192.168.1.1"), \
+         patch("modules.tools.info_rete_attiva", return_value={"interfaccia": "Ethernet"}), \
+         patch("modules.tools.stato_ottimizzazione_rete", return_value={"attivo": True}), \
+         patch("modules.tools._ping_multiplo", side_effect=[
+             {"avg_ms": 1.0, "jitter_ms": 0.0, "packet_loss_pct": 0.0},
+             {"avg_ms": 140.0, "jitter_ms": 35.0, "packet_loss_pct": 0.0},
+         ]):
+        diag_isp = tools.diagnostica_latenza_rete()
+    assert "isp" in diag_isp["diagnosi"].lower() or "esterno" in diag_isp["diagnosi"].lower()
+
+    with patch("modules.tools._rileva_gateway_predefinito", return_value="192.168.1.1"), \
+         patch("modules.tools.info_rete_attiva", return_value={"interfaccia": "Ethernet"}), \
+         patch("modules.tools.stato_ottimizzazione_rete", return_value={"attivo": True}), \
+         patch("modules.tools._ping_multiplo", side_effect=[
+             {"avg_ms": 1.0, "jitter_ms": 0.2, "packet_loss_pct": 0.0},
+             {"avg_ms": 14.0, "jitter_ms": 1.5, "packet_loss_pct": 0.0},
+         ]):
+        diag_ok = tools.diagnostica_latenza_rete()
+    assert "nella norma" in diag_ok["diagnosi"].lower()
+
+

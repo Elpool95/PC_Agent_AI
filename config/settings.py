@@ -110,7 +110,6 @@ GAMING_PAUSABLE_SERVICES = (
     "lfsvc",
     "BDESVC",
     "WerSvc",
-    "DoSvc",
     "BITS",
 )
 

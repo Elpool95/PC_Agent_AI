@@ -24,6 +24,7 @@ from config.settings import (
     ISLC_TIMER_RES_100NS, ISLC_STANDBY_THRESHOLD_MB,
     ISLC_FREE_THRESHOLD_MB, ISLC_POLL_INTERVAL_SEC,
     DISK_TEMP_WARN_HDD, DISK_TEMP_CRIT_HDD, DISK_TEMP_WARN_SSD, DISK_TEMP_CRIT_SSD,
+    PING_WARN_MS,
 )
 
 def _trova_nvidia_smi() -> str:
@@ -776,6 +777,185 @@ def misura_ping(host: str = "1.1.1.1") -> dict:
         return {"host": host_clean, "ms": None, "stato": "Timeout"}
     except Exception:
         return {"host": host_clean, "ms": None, "stato": "N/D"}
+
+
+def _rileva_gateway_predefinito() -> str | None:
+    """Rileva dinamicamente l'IPv4 del gateway/router predefinito su Windows tramite 'route print 0.0.0.0'."""
+    try:
+        out = subprocess.check_output(
+            ["route", "print", "0.0.0.0"],  # nosec B104
+            encoding="cp850",
+            errors="ignore",
+            stderr=subprocess.DEVNULL,
+            timeout=4,
+            creationflags=NO_WINDOW,
+        )
+        for riga in out.splitlines():
+            parti = riga.split()
+            if len(parti) >= 3 and parti[0] == "0.0.0.0" and parti[1] == "0.0.0.0":  # nosec B104
+                gw = parti[2].strip()
+                if re.fullmatch(r"(?:\d{1,3}\.){3}\d{1,3}", gw) and gw != "0.0.0.0":  # nosec B104
+                    return gw
+    except Exception:
+        pass
+    return None
+
+
+def _ping_multiplo(host: str, count: int = 4) -> dict:
+    """Esegue 'count' ping verso un host validato e calcola min/avg/max, jitter e packet loss (%)."""
+    host_clean = str(host or "").strip()
+    if not host_clean or host_clean.startswith(("-", "/")) or not re.fullmatch(r"[A-Za-z0-9.-]{1,253}", host_clean):
+        return {
+            "host": host_clean, "campioni_ms": [], "min_ms": None, "avg_ms": None,
+            "max_ms": None, "jitter_ms": None, "packet_loss_pct": 100.0, "stato": "Host non valido",
+        }
+    n = max(1, min(int(count), 6))
+    try:
+        out = subprocess.check_output(
+            ["ping", "-n", str(n), "-w", "1000", host_clean],
+            encoding="cp850",
+            errors="ignore",
+            stderr=subprocess.DEVNULL,
+            timeout=n * 2 + 2,
+            creationflags=NO_WINDOW,
+        )
+        campioni = [int(m.group(1)) for m in re.finditer(r"(?:durata|time)\s*[<=]\s*(\d+)\s*ms", out, re.IGNORECASE)]
+        ricevuti = len(campioni)
+        loss_pct = round(max(0, n - ricevuti) / n * 100.0, 1)
+        if not campioni:
+            return {
+                "host": host_clean, "campioni_ms": [], "min_ms": None, "avg_ms": None,
+                "max_ms": None, "jitter_ms": None, "packet_loss_pct": 100.0, "stato": "Timeout",
+            }
+        diffs = [abs(campioni[i] - campioni[i - 1]) for i in range(1, len(campioni))]
+        jitter = round(sum(diffs) / len(diffs), 1) if diffs else 0.0
+        avg_ms = round(sum(campioni) / len(campioni), 1)
+        return {
+            "host": host_clean,
+            "campioni_ms": campioni,
+            "min_ms": min(campioni),
+            "avg_ms": avg_ms,
+            "max_ms": max(campioni),
+            "jitter_ms": jitter,
+            "packet_loss_pct": loss_pct,
+            "stato": "OK",
+        }
+    except Exception:
+        return {
+            "host": host_clean, "campioni_ms": [], "min_ms": None, "avg_ms": None,
+            "max_ms": None, "jitter_ms": None, "packet_loss_pct": 100.0, "stato": "N/D",
+        }
+
+
+def analizza_processi_rete(top_n: int = 10) -> dict:
+    """Elenca i processi attivi con il maggior numero di connessioni di rete (ESTABLISHED e totali)."""
+    try:
+        limite = max(1, min(int(top_n), 25))
+    except (TypeError, ValueError):
+        limite = 10
+
+    aggregati: dict[int, dict] = {}
+    totale_connessioni = 0
+    try:
+        conns = psutil.net_connections(kind="inet")
+    except (psutil.AccessDenied, OSError):
+        return {
+            "rete": info_rete_attiva(),
+            "totale_connessioni": 0,
+            "processi_rete": [],
+            "avviso": "Permessi insufficienti per leggere tutte le connessioni di rete.",
+        }
+
+    for c in conns:
+        pid = getattr(c, "pid", None)
+        if not pid:
+            continue
+        raddr = getattr(c, "raddr", None)
+        stato_conn = str(getattr(c, "status", "") or "").upper()
+        if not raddr and stato_conn != "ESTABLISHED":
+            continue
+        totale_connessioni += 1
+        entry = aggregati.get(pid)
+        if entry is None:
+            try:
+                nome = psutil.Process(pid).name()
+            except (psutil.NoSuchProcess, psutil.AccessDenied):
+                nome = f"PID {pid}"
+            entry = {
+                "pid": pid,
+                "name": nome,
+                "connessioni_totali": 0,
+                "established": 0,
+                "remote_hosts": [],
+                "protetto": nome.lower() in PROTECTED_PROCESSES or nome.lower() in _PROCESSI_SISTEMA_PROTETTI,
+            }
+            aggregati[pid] = entry
+        entry["connessioni_totali"] += 1
+        if stato_conn == "ESTABLISHED":
+            entry["established"] += 1
+        if raddr:
+            ip_rem = getattr(raddr, "ip", None) or (raddr[0] if isinstance(raddr, tuple) and raddr else None)
+            if ip_rem and ip_rem not in entry["remote_hosts"] and len(entry["remote_hosts"]) < 3:
+                entry["remote_hosts"].append(str(ip_rem))
+
+    ordinati = sorted(
+        aggregati.values(),
+        key=lambda x: (x["established"], x["connessioni_totali"]),
+        reverse=True,
+    )[:limite]
+    return {
+        "rete": info_rete_attiva(),
+        "totale_connessioni": totale_connessioni,
+        "processi_rete": ordinati,
+    }
+
+
+def diagnostica_latenza_rete(host_esterno: str = "1.1.1.1") -> dict:
+    """Diagnostica completa del lag: confronta ping/jitter/packet loss verso router locale e host esterno, più stato Net Tuning."""
+    host_clean = str(host_esterno or "1.1.1.1").strip()
+    if not host_clean or host_clean.startswith(("-", "/")) or not re.fullmatch(r"[A-Za-z0-9.-]{1,253}", host_clean):
+        return {"errore": "Host esterno non valido."}
+
+    gw = _rileva_gateway_predefinito()
+    ping_gw = _ping_multiplo(gw, count=4) if gw else None
+    ping_ext = _ping_multiplo(host_clean, count=4)
+    net_opt = stato_ottimizzazione_rete()
+
+    gw_instabile = bool(
+        ping_gw and (
+            (ping_gw["avg_ms"] is not None and ping_gw["avg_ms"] >= 15)
+            or (ping_gw["jitter_ms"] is not None and ping_gw["jitter_ms"] >= 10)
+            or ping_gw["packet_loss_pct"] > 0
+        )
+    )
+    ext_instabile = bool(
+        (ping_ext["avg_ms"] is not None and ping_ext["avg_ms"] >= PING_WARN_MS)
+        or (ping_ext["jitter_ms"] is not None and ping_ext["jitter_ms"] >= 20)
+        or ping_ext["packet_loss_pct"] > 0
+    )
+
+    if gw_instabile:
+        diagnosi = (
+            "Problema locale rilevato (PC / Wi-Fi / cavo / router): latenza, jitter o perdita pacchetti "
+            "già elevati verso il gateway locale."
+        )
+    elif ext_instabile:
+        diagnosi = (
+            "Problema esterno / saturazione linea (ISP o bufferbloat): il router locale risponde velocemente, "
+            "ma la latenza/jitter o packet loss sono elevati verso Internet."
+        )
+    elif ping_ext["avg_ms"] is None:
+        diagnosi = "Impossibile raggiungere l'host esterno (connessione assente o ICMP bloccato)."
+    else:
+        diagnosi = "Latenza e jitter nella norma sia verso il router locale che verso Internet."
+
+    return {
+        "rete": info_rete_attiva(),
+        "gateway": ping_gw,
+        "esterno": ping_ext,
+        "net_tuning": net_opt,
+        "diagnosi": diagnosi,
+    }
 
 def piano_energetico_attivo() -> dict:
     """Rileva il piano energetico di Windows attualmente attivo."""
@@ -1989,7 +2169,6 @@ _DEFAULT_SERVICE_START_TYPES: dict[str, str] = {
     "lfsvc": "demand",
     "BDESVC": "demand",
     "WerSvc": "demand",
-    "DoSvc": "delayed-auto",
     "BITS": "delayed-auto",
 }
 

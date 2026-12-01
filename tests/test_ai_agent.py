@@ -88,19 +88,28 @@ def test_gemini_agent_hitl_confirmation_blocks_and_allows():
              patch("modules.tools.attiva_modalita_prestazioni") as m_perf, \
              patch("modules.tools.pulisci_file_temporanei") as m_temp, \
              patch("modules.tools.blocca_lhm_da_lan") as m_lhm, \
-             patch("modules.tools.esegui_trim_ssd") as m_trim:
+             patch("modules.tools.esegui_trim_ssd") as m_trim, \
+             patch("modules.tools.attiva_ottimizzazione_rete") as m_net_on, \
+             patch("modules.tools.ripristina_ottimizzazione_rete") as m_net_off:
+            assert "diagnostica_latenza_rete" in tools_map
+            assert "analizza_processi_rete" in tools_map
+            assert "stato_ottimizzazione_rete" in tools_map
             assert "annullata" in tools_map["termina_processo"]("notepad.exe").lower()
             assert "annullata" in tools_map["disabilita_app_avvio"]("SomeApp").lower()
             assert "annullata" in tools_map["attiva_modalita_prestazioni"]().lower()
             assert "annullata" in tools_map["pulisci_file_temporanei"]().lower()
             assert "annullata" in tools_map["blocca_lhm_da_lan"]().lower()
             assert "annullata" in tools_map["esegui_trim_ssd"]("C").lower()
+            assert "annullata" in tools_map["attiva_ottimizzazione_rete"]().lower()
+            assert "annullata" in tools_map["ripristina_ottimizzazione_rete"]().lower()
             m_kill.assert_not_called()
             m_dis.assert_not_called()
             m_perf.assert_not_called()
             m_temp.assert_not_called()
             m_lhm.assert_not_called()
             m_trim.assert_not_called()
+            m_net_on.assert_not_called()
+            m_net_off.assert_not_called()
 
         ag_allow = GeminiAgent(confirm_callback=lambda msg: True)
         tools_allow = {getattr(fn, "__name__", ""): fn for fn in ag_allow._config_chat.tools}
@@ -109,16 +118,22 @@ def test_gemini_agent_hitl_confirmation_blocks_and_allows():
              patch("modules.tools.attiva_modalita_prestazioni", return_value="OK_PERF") as m_perf2, \
              patch("modules.tools.pulisci_file_temporanei", return_value="OK_TEMP") as m_temp2, \
              patch("modules.tools.blocca_lhm_da_lan", return_value="OK_LHM") as m_lhm2, \
-             patch("modules.tools.esegui_trim_ssd", return_value="OK_TRIM") as m_trim2:
+             patch("modules.tools.esegui_trim_ssd", return_value="OK_TRIM") as m_trim2, \
+             patch("modules.tools.attiva_ottimizzazione_rete", return_value="OK_NET_ON") as m_net_on2, \
+             patch("modules.tools.ripristina_ottimizzazione_rete", return_value="OK_NET_OFF") as m_net_off2:
             assert tools_allow["termina_processo"]("notepad.exe") == "OK_KILL"
             assert tools_allow["disabilita_app_avvio"]("SomeApp") == "OK_DIS"
             assert tools_allow["attiva_modalita_prestazioni"]() == "OK_PERF"
             assert tools_allow["pulisci_file_temporanei"]() == "OK_TEMP"
             assert tools_allow["blocca_lhm_da_lan"]() == "OK_LHM"
             assert tools_allow["esegui_trim_ssd"]("C") == "OK_TRIM"
+            assert tools_allow["attiva_ottimizzazione_rete"]() == "OK_NET_ON"
+            assert tools_allow["ripristina_ottimizzazione_rete"]() == "OK_NET_OFF"
             m_kill2.assert_called_once_with("notepad.exe")
             m_dis2.assert_called_once_with("SomeApp")
             m_perf2.assert_called_once()
             m_temp2.assert_called_once()
             m_lhm2.assert_called_once()
             m_trim2.assert_called_once_with("C")
+            m_net_on2.assert_called_once()
+            m_net_off2.assert_called_once()
