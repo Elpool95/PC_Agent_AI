@@ -507,6 +507,57 @@ def avvia_libre_hardware_monitor(base_dir: str = BASE_DIR, silenzioso: bool = Fa
         return False, f"Errore durante l'avvio di LibreHardwareMonitor: {exc}"
 
 
+def chiudi_libre_hardware_monitor(silenzioso: bool = False) -> tuple[bool, str]:
+    """Chiude LibreHardwareMonitor.exe insieme a PC Agent AI (task pianificato, taskkill diretto o fallback UAC)."""
+    if not _lhm_processo_attivo():
+        return True, "LibreHardwareMonitor non è in esecuzione."
+
+    # 1. Prova prima a fermare il processo via attività pianificata Windows (senza UAC)
+    if _task_avvio_lhm_esiste():
+        try:
+            subprocess.run(
+                ["schtasks", "/End", "/TN", LHM_AUTOSTART_TASK_NAME],
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+                timeout=5,
+                creationflags=NO_WINDOW,
+            )
+            if not _lhm_processo_attivo():
+                return True, "LibreHardwareMonitor chiuso tramite attività pianificata."
+        except Exception:
+            pass
+
+    # 2. Prova chiusura diretta con taskkill /F (necessario perché minCloseMenuItem=true minimizza su WM_CLOSE)
+    try:
+        res = subprocess.run(
+            ["taskkill", "/IM", "LibreHardwareMonitor.exe", "/T", "/F"],
+            capture_output=True,
+            text=True,
+            encoding="cp850",
+            errors="ignore",
+            timeout=5,
+            creationflags=NO_WINDOW,
+        )
+        if res.returncode == 0 or not _lhm_processo_attivo():
+            return True, "LibreHardwareMonitor chiuso correttamente."
+    except Exception:
+        pass
+
+    if silenzioso:
+        return False, "Impossibile chiudere LibreHardwareMonitor senza privilegi elevati."
+
+    # 3. Fallback elevato UAC se LHM gira come Amministratore e l'app come utente standard
+    try:
+        ret = ctypes.windll.shell32.ShellExecuteW(
+            None, "runas", "taskkill.exe", "/IM LibreHardwareMonitor.exe /T /F", None, 0
+        )
+        if ret > 32:
+            return True, "LibreHardwareMonitor chiuso con privilegi elevati."
+        return False, "Chiusura di LibreHardwareMonitor annullata nella finestra UAC di Windows."
+    except Exception as exc:
+        return False, f"Errore durante la chiusura di LibreHardwareMonitor: {exc}"
+
+
 def step_verifica_lhm(base_dir: str = BASE_DIR, log_cb=None, progress_cb=None) -> tuple[str, str]:
     """Verifica se LibreHardwareMonitor è installato, altrimenti lo scarica, configura 127.0.0.1:8085 e registra l'avvio automatico.
 

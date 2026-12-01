@@ -501,3 +501,78 @@ def test_helper_lhm_stato_e_task():
         assert installer._task_avvio_lhm_esiste() is True
     with patch("subprocess.run", return_value=MagicMock(returncode=1)):
         assert installer._task_avvio_lhm_esiste() is False
+
+
+def test_chiudi_libre_hardware_monitor_stati():
+    # Già non in esecuzione
+    with patch.object(installer, "_lhm_processo_attivo", return_value=False):
+        ok, msg = installer.chiudi_libre_hardware_monitor()
+    assert ok is True
+    assert "non è in esecuzione" in msg.lower()
+
+    # Chiusura via attività pianificata (senza UAC)
+    with (
+        patch.object(installer, "_lhm_processo_attivo", side_effect=[True, False]),
+        patch.object(installer, "_task_avvio_lhm_esiste", return_value=True),
+        patch("subprocess.run", return_value=MagicMock(returncode=0)) as mock_run,
+    ):
+        ok_task, msg_task = installer.chiudi_libre_hardware_monitor(silenzioso=True)
+    assert ok_task is True
+    assert "attività pianificata" in msg_task.lower()
+    assert mock_run.call_args[0][0][:3] == ["schtasks", "/End", "/TN"]
+
+    # Chiusura diretta via taskkill /T /F
+    with (
+        patch.object(installer, "_lhm_processo_attivo", return_value=True),
+        patch.object(installer, "_task_avvio_lhm_esiste", return_value=False),
+        patch("subprocess.run", return_value=MagicMock(returncode=0)) as mock_kill,
+    ):
+        ok_kill, msg_kill = installer.chiudi_libre_hardware_monitor(silenzioso=True)
+    assert ok_kill is True
+    assert "correttamente" in msg_kill.lower()
+    assert mock_kill.call_args[0][0] == ["taskkill", "/IM", "LibreHardwareMonitor.exe", "/T", "/F"]
+
+    # Modalità silenziosa quando taskkill non ha privilegi
+    with (
+        patch.object(installer, "_lhm_processo_attivo", return_value=True),
+        patch.object(installer, "_task_avvio_lhm_esiste", return_value=False),
+        patch("subprocess.run", return_value=MagicMock(returncode=1)),
+    ):
+        ok_sil, msg_sil = installer.chiudi_libre_hardware_monitor(silenzioso=True)
+    assert ok_sil is False
+    assert "privilegi" in msg_sil.lower()
+
+    # Fallback UAC confermato
+    with (
+        patch.object(installer, "_lhm_processo_attivo", return_value=True),
+        patch.object(installer, "_task_avvio_lhm_esiste", return_value=False),
+        patch("subprocess.run", return_value=MagicMock(returncode=1)),
+        patch("ctypes.windll.shell32.ShellExecuteW", return_value=42) as mock_uac,
+    ):
+        ok_uac, msg_uac = installer.chiudi_libre_hardware_monitor(silenzioso=False)
+    assert ok_uac is True
+    assert "elevati" in msg_uac.lower()
+    assert mock_uac.call_args[0][1] == "runas"
+    assert mock_uac.call_args[0][2] == "taskkill.exe"
+
+    # Fallback UAC annullato
+    with (
+        patch.object(installer, "_lhm_processo_attivo", return_value=True),
+        patch.object(installer, "_task_avvio_lhm_esiste", return_value=False),
+        patch("subprocess.run", return_value=MagicMock(returncode=1)),
+        patch("ctypes.windll.shell32.ShellExecuteW", return_value=5),
+    ):
+        ok_cancel, msg_cancel = installer.chiudi_libre_hardware_monitor(silenzioso=False)
+    assert ok_cancel is False
+    assert "annullata" in msg_cancel.lower()
+
+    # Gestione eccezioni nei vari step di chiusura
+    with (
+        patch.object(installer, "_lhm_processo_attivo", return_value=True),
+        patch.object(installer, "_task_avvio_lhm_esiste", return_value=True),
+        patch("subprocess.run", side_effect=OSError("boom")),
+        patch("ctypes.windll.shell32.ShellExecuteW", side_effect=OSError("uac_err")),
+    ):
+        ok_exc, msg_exc = installer.chiudi_libre_hardware_monitor(silenzioso=False)
+    assert ok_exc is False
+    assert "errore" in msg_exc.lower()

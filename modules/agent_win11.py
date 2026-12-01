@@ -344,9 +344,13 @@ class PCAgentGUI:
                 self.tray.stop()
 
     def esci_applicazione(self):
-        """Chiude definitivamente PC Agent AI rimuovendo l'icona dalla System Tray."""
+        """Chiude definitivamente PC Agent AI, l'icona nella System Tray e LibreHardwareMonitor."""
         if self.tray:
             self.tray.stop()
+        try:
+            installer.chiudi_libre_hardware_monitor(silenzioso=False)
+        except Exception:
+            pass
         try:
             self.root.destroy()
         except Exception:

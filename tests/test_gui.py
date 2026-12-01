@@ -685,5 +685,58 @@ def test_system_tray_dispatch_e_avvio_minimizzato(gui_app):
         assert tray.active is False
 
 
+def test_esci_applicazione_chiude_lhm_ma_minimize_in_tray_no(gui_app):
+    app, root, _ = gui_app
+
+    # Minimizzare in tray tramite X NON deve chiudere LHM
+    fake_tray = MagicMock()
+    fake_tray.active = True
+    app.tray = fake_tray
+    with patch("modules.installer.chiudi_libre_hardware_monitor", return_value=(True, "ok")) as mock_close:
+        app._su_chiusura_finestra()
+    mock_close.assert_not_called()
+
+    # Chiusura definitiva (esci_applicazione) DEVE chiudere LHM e fermare la tray
+    with (
+        patch("modules.installer.chiudi_libre_hardware_monitor", return_value=(True, "ok")) as mock_close,
+        patch.object(root, "destroy") as mock_destroy,
+    ):
+        app.esci_applicazione()
+    fake_tray.stop.assert_called_once()
+    mock_close.assert_called_once_with(silenzioso=False)
+    mock_destroy.assert_called_once()
+
+
+def test_windows_tray_icon_run_loop_e_start():
+    from modules.tray import WindowsTrayIcon
+
+    tray = WindowsTrayIcon(tooltip="Test Tray")
+    with patch("modules.tray.sys.platform", "linux"):
+        assert tray.start() is False
+        tray.stop()
+
+    with (
+        patch("ctypes.windll.user32") as mock_u32,
+        patch("ctypes.windll.kernel32") as mock_k32,
+        patch("ctypes.windll.shell32") as mock_sh32,
+    ):
+        mock_k32.GetModuleHandleW.return_value = 1
+        mock_u32.CreateWindowExW.return_value = 1234
+        mock_u32.LoadIconW.return_value = 56
+        mock_sh32.Shell_NotifyIconW.return_value = 1
+        mock_u32.GetMessageW.return_value = 0
+
+        tray._run_loop()
+        assert mock_u32.RegisterClassW.called
+        assert mock_u32.CreateWindowExW.called
+        assert mock_sh32.Shell_NotifyIconW.call_count >= 2
+        assert tray.active is False
+
+        # Caso CreateWindowExW fallisce (hwnd == 0)
+        mock_u32.CreateWindowExW.return_value = 0
+        tray._run_loop()
+        assert tray.active is False
+
+
 
 
