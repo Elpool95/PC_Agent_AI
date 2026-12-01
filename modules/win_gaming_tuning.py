@@ -67,10 +67,10 @@ def _leggi_reg_valore(hive, subkey: str, nome: str):
 
 
 def _leggi_core_parking_ac() -> int | None:
-    """Legge la percentuale minima di core attivi AC (CPMINCORES: 100 = Core Parking OFF)."""
+    """Legge la percentuale minima di core attivi AC (CPMINCORES: 100 = Core Parking OFF) tramite powercfg /qh."""
     try:
         out = subprocess.check_output(
-            ["powercfg", "/q", "SCHEME_CURRENT", "SUB_PROCESSOR", "CPMINCORES"],
+            ["powercfg", "/qh", "SCHEME_CURRENT", "SUB_PROCESSOR", "CPMINCORES"],
             encoding="cp850",
             errors="ignore",
             stderr=subprocess.DEVNULL,
@@ -176,7 +176,10 @@ def stato_msi_mode_dispositivi() -> dict:
                             idx_inst += 1
                             inst_path = f"{_PCI_ENUM_SUBKEY}\\{dev_id}\\{inst_id}"
                             cls = str(_leggi_reg_valore(winreg.HKEY_LOCAL_MACHINE, inst_path, "Class") or "").strip().lower()
-                            if cls not in ("display", "net"):
+                            cls_guid = str(_leggi_reg_valore(winreg.HKEY_LOCAL_MACHINE, inst_path, "ClassGUID") or "").strip().lower()
+                            is_display = cls == "display" or cls_guid == "{4d36e968-e325-11ce-bfc1-08002be10318}"
+                            is_net = cls == "net" or cls_guid == "{4d36e972-e325-11ce-bfc1-08002be10318}"
+                            if not (is_display or is_net):
                                 continue
                             nome_raw = (
                                 _leggi_reg_valore(winreg.HKEY_LOCAL_MACHINE, inst_path, "FriendlyName")
@@ -195,9 +198,9 @@ def stato_msi_mode_dispositivi() -> dict:
                                 "msi_valore": int(msi_val) if isinstance(msi_val, int) else 0,
                                 "pci_id": dev_id,
                             }
-                            if cls == "display" and ("VEN_10DE" in dev_upper or "nvidia" in nome.lower()):
+                            if is_display and ("VEN_10DE" in dev_upper or "nvidia" in nome.lower()):
                                 gpu_list.append(entry)
-                            elif cls == "net" and "virtual" not in nome.lower() and "wan miniport" not in nome.lower():
+                            elif is_net and "virtual" not in nome.lower() and "wan miniport" not in nome.lower():
                                 nic_list.append(entry)
                 except OSError:
                     continue
