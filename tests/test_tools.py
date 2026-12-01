@@ -782,6 +782,7 @@ def test_stato_ottimizzazioni_gaming():
          patch("modules.tools._leggi_stato_vbs_hvci", return_value={"vbs_attivo": False, "hvci_attivo": False, "attivo": False}), \
          patch("modules.tools.stato_sicurezza_lhm", return_value={"attivo": True, "esposto_lan": True, "protetto_firewall": True, "sicuro": True}), \
          patch("modules.tools.stato_ottimizzazione_rete", return_value={"attivo": True, "throttling_off": True, "nagle_off": True}), \
+         patch("modules.tools.stato_win_gaming_tuning", return_value={"attivo": True, "parziale": True}), \
          patch("modules.tools.leggi_timer_resolution_ms", return_value=0.5), \
          patch("modules.tools.leggi_memoria_standby", return_value={"standby_mb": 420, "free_mb": 4096}), \
          patch("modules.tools.info_monitor_principale", return_value={"dldsr_attivo": True, "risoluzioni_dldsr": ["3413x1440"]}):
@@ -797,7 +798,8 @@ def test_stato_ottimizzazioni_gaming():
     assert "LHM Lock: ON ●" in st_on["testo_barra"]
     assert "NV Tuning: LL+MaxP ●" in st_on["testo_barra"]
     assert "Net Tuning: OPT ●" in st_on["testo_barra"]
-    assert len(st_on["badges"]) == 11
+    assert "Win Gaming: OPT ●" in st_on["testo_barra"]
+    assert len(st_on["badges"]) == 12
     assert st_on["colore"] == "#81c784"
     for b in st_on["badges"]:
         assert b["attivo"] is True
@@ -815,6 +817,7 @@ def test_stato_ottimizzazioni_gaming():
          patch("modules.tools._leggi_stato_vbs_hvci", return_value={"vbs_attivo": True, "hvci_attivo": True, "attivo": True}), \
          patch("modules.tools.stato_sicurezza_lhm", return_value={"attivo": True, "esposto_lan": True, "protetto_firewall": False, "sicuro": False}), \
          patch("modules.tools.stato_ottimizzazione_rete", return_value={"attivo": False, "throttling_off": False, "nagle_off": False}), \
+         patch("modules.tools.stato_win_gaming_tuning", return_value={"attivo": False, "parziale": False}), \
          patch("modules.tools.leggi_timer_resolution_ms", return_value=15.63), \
          patch("modules.tools.leggi_memoria_standby", return_value={"standby_mb": 2048, "free_mb": 200}), \
          patch("modules.tools.info_monitor_principale", return_value={"dldsr_attivo": False, "risoluzioni_dldsr": []}):
@@ -830,7 +833,8 @@ def test_stato_ottimizzazioni_gaming():
     assert "LHM Lock: OFF ○" in st_off["testo_barra"]
     assert "NV Tuning: OFF ○" in st_off["testo_barra"]
     assert "Net Tuning: STD ○" in st_off["testo_barra"]
-    assert len(st_off["badges"]) == 11
+    assert "Win Gaming: STD ○" in st_off["testo_barra"]
+    assert len(st_off["badges"]) == 12
     assert st_off["colore"] == "#9e9e9e"
     for b in st_off["badges"]:
         assert b["attivo"] is False

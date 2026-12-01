@@ -9,12 +9,13 @@ import config.settings as settings
 from modules import tools
 
 class GeminiAgent:
-    def __init__(self, confirm_callback=None):
+    def __init__(self, confirm_callback=None, hw_info: dict | None = None):
         self.client = None
         self.chat = None
         self.errore_init = None
         self.modello_corrente = settings.GEMINI_MODEL
         self.confirm_callback = confirm_callback
+        self._hw_info = dict(hw_info) if isinstance(hw_info, dict) else {}
         self._config_chat = None
         self._inizializza(settings.GEMINI_MODEL)
 
@@ -93,6 +94,34 @@ class GeminiAgent:
                 return "Operazione annullata dall'utente."
             return tools.ripristina_ottimizzazione_rete()
 
+        def attiva_win_gaming_tuning(disabilita_mpo: bool = False) -> str:
+            """Attiva MMCSS Tasks\\Games (GPU=8, Priority=6, High), CPU Core Parking OFF (100%) e GameDVR OFF previa conferma utente (1 UAC)."""
+            extra_mpo = " + MPO OFF (riavvio PC)" if disabilita_mpo else ""
+            if not self._richiedi_conferma(
+                f"Attivare Win Gaming Tuning (MMCSS Tasks\\Games, CPU Core Parking OFF, GameDVR OFF{extra_mpo})?\n"
+                "Richiederà 1 conferma UAC ed è completamente reversibile."
+            ):
+                return "Operazione annullata dall'utente."
+            return tools.attiva_win_gaming_tuning(disabilita_mpo=disabilita_mpo)
+
+        def ripristina_win_gaming_tuning() -> str:
+            """Ripristina MMCSS Tasks\\Games, CPU Core Parking, GameDVR e MPO ai valori Windows originali previa conferma utente (1 UAC)."""
+            if not self._richiedi_conferma(
+                "Ripristinare Win Gaming Tuning (MMCSS Games, CPU Core Parking, GameDVR, MPO) ai default Windows?\n"
+                "Richiederà 1 conferma UAC."
+            ):
+                return "Operazione annullata dall'utente."
+            return tools.ripristina_win_gaming_tuning()
+
+        def toggle_mpo_windows(disabilita: bool = True) -> str:
+            """Disabilita o riabilita MPO (Multi-Plane Overlay) in HKLM\\Dwm previa conferma utente (1 UAC, richiede riavvio)."""
+            azione = "Disabilitare" if disabilita else "Riabilitare"
+            if not self._richiedi_conferma(
+                f"{azione} MPO (Multi-Plane Overlay) in Windows? Richiederà 1 conferma UAC e un riavvio del PC."
+            ):
+                return "Operazione annullata dall'utente."
+            return tools.toggle_mpo_windows(disabilita=disabilita)
+
         return [
             tools.analizza_sistema,
             tools.leggi_sensori_cpu,
@@ -107,6 +136,8 @@ class GeminiAgent:
             tools.diagnostica_latenza_rete,
             tools.analizza_processi_rete,
             tools.stato_ottimizzazione_rete,
+            tools.stato_win_gaming_tuning,
+            tools.stato_msi_mode_dispositivi,
             tools.info_versioni_sistema,
             tools.piano_energetico_attivo,
             tools.stato_sicurezza_lhm,
@@ -121,27 +152,30 @@ class GeminiAgent:
             esegui_trim_ssd,
             attiva_ottimizzazione_rete,
             ripristina_ottimizzazione_rete,
+            attiva_win_gaming_tuning,
+            ripristina_win_gaming_tuning,
+            toggle_mpo_windows,
         ]
 
     def _costruisci_config(self):
-        cpu_nome = tools.info_cpu_nome()
+        cpu_nome = self._hw_info.get("cpu") or tools.info_cpu_nome()
         cpu_core = psutil.cpu_count(logical=False) or psutil.cpu_count() or "?"
         ram_gb = round(psutil.virtual_memory().total / (1024**3))
-        gpu_info = tools.monitora_gpu()
-        gpu_nome = gpu_info.get("gpu", "GPU non rilevata")
-        win_ver = tools.info_versioni_sistema().get("windows", "Windows")
+        gpu_nome = self._hw_info.get("gpu") or tools.monitora_gpu().get("gpu", "GPU non rilevata")
+        win_ver = self._hw_info.get("windows") or tools.info_versioni_sistema().get("windows", "Windows")
 
         istruzioni = (
             f"Sei un Agent AI di ottimizzazione per {win_ver} su un PC con {cpu_nome} ({cpu_core} core), "
             f"{ram_gb} GB di RAM e {gpu_nome}. Rispondi in italiano in modo conciso e pratico. "
             "Usa gli strumenti disponibili per analizzare CPU/RAM/banchi RAM/ventole, monitorare la GPU, "
-            "controllare dischi, spazio occupato ed eseguire TRIM sugli SSD, verificare rete, ping, jitter, processi che usano la rete "
-            "e stato Net Tuning (quando l'utente segnala lag o ping alto, usa diagnostica_latenza_rete, analizza_processi_rete e stato_ottimizzazione_rete "
-            "per individuare la causa e proporre attiva_ottimizzazione_rete o la chiusura di processi non protetti), controllare versioni di Windows/driver, "
-            "gestire app all'avvio, terminare processi bloccati in modo sicuro, attivare la modalità prestazioni, "
-            "pulire file temporanei o ripristinare il piano bilanciato. Non chiudere né suggerire mai di "
+            "controllare dischi, spazio occupato ed eseguire TRIM sugli SSD, verificare rete, ping, jitter, processi che usano la rete, "
+            "stato Net Tuning e Win Gaming Tuning (MMCSS Tasks\\Games, CPU Core Parking, GameDVR, MPO, MSI Mode GPU/NIC). "
+            "Quando l'utente segnala lag o ping alto, usa diagnostica_latenza_rete, analizza_processi_rete e stato_ottimizzazione_rete; "
+            "quando segnala stutter/micro-stutter, usa stato_win_gaming_tuning e stato_msi_mode_dispositivi. "
+            "Controlla versioni di Windows/driver, gestisci app all'avvio, termina processi bloccati in modo sicuro, attiva la modalità prestazioni, "
+            "pulisci file temporanei o ripristina il piano bilanciato. Non chiudere né suggerire mai di "
             "disabilitare i processi protetti configurati (es. Riot Vanguard, Riot Client, Discord, Steam). "
-            "Prima di disabilitare un'app all'avvio, terminare un processo, eseguire TRIM su un SSD o modificare il Net Tuning, chiedi sempre conferma esplicita all'utente."
+            "Prima di disabilitare un'app all'avvio, terminare un processo, eseguire TRIM, modificare Net Tuning o Win Gaming/MPO, chiedi sempre conferma esplicita all'utente."
         )
         return types.GenerateContentConfig(
             system_instruction=istruzioni,
@@ -198,6 +232,52 @@ class GeminiAgent:
                 da_fallback = any(cod in err_str for cod in ("503", "504", "429", "404", "UNAVAILABLE", "OVERLOADED", "NOT_FOUND"))
                 if da_fallback:
                     continue
+                return f"Errore: {e}"
+
+        return f"Tutti i modelli Gemini risultano temporaneamente occupati. Ultimo errore: {ultimo_errore}"
+
+    def invia_stream(self, testo: str, on_chunk=None, on_retry=None) -> str:
+        """Invia un messaggio in streaming chiamando on_chunk(delta) in tempo reale, con fallback automatico tra modelli."""
+        if self.chat is None:
+            self._inizializza(self.modello_corrente)
+            if self.chat is None:
+                return f"Agent AI non disponibile (controlla connessione o API key): {self.errore_init}"
+
+        ordine_modelli = [self.modello_corrente] + [
+            m for m in [settings.GEMINI_MODEL, *settings.GEMINI_FALLBACK_MODELS] if m != self.modello_corrente
+        ]
+
+        ultimo_errore = ""
+        for modello in ordine_modelli:
+            if modello != self.modello_corrente:
+                if on_retry:
+                    on_retry(f"Server occupato su {self.modello_corrente}, passaggio a {modello}...")
+                try:
+                    cronologia = self.chat.get_history() if self.chat else None
+                except Exception:
+                    cronologia = None
+                self._inizializza(modello, history=cronologia)
+                if self.chat is None:
+                    ultimo_errore = self.errore_init or "Errore inizializzazione fallback"
+                    continue
+
+            parti: list[str] = []
+            try:
+                for chunk in self.chat.send_message_stream(testo):
+                    delta = getattr(chunk, "text", None) or ""
+                    if delta:
+                        parti.append(delta)
+                        if on_chunk:
+                            on_chunk(delta)
+                return "".join(parti) or "Nessuna risposta testuale ricevuta."
+            except Exception as e:
+                err_str = str(e)
+                ultimo_errore = err_str
+                da_fallback = any(cod in err_str for cod in ("503", "504", "429", "404", "UNAVAILABLE", "OVERLOADED", "NOT_FOUND"))
+                if da_fallback and not parti:
+                    continue
+                if parti:
+                    return "".join(parti)
                 return f"Errore: {e}"
 
         return f"Tutti i modelli Gemini risultano temporaneamente occupati. Ultimo errore: {ultimo_errore}"

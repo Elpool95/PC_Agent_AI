@@ -26,6 +26,15 @@ from config.settings import (
     DISK_TEMP_WARN_HDD, DISK_TEMP_CRIT_HDD, DISK_TEMP_WARN_SSD, DISK_TEMP_CRIT_SSD,
     PING_WARN_MS,
 )
+from modules.win_gaming_tuning import (
+    stato_mmcss_games_e_core_parking,
+    stato_gamedvr_e_mpo,
+    stato_msi_mode_dispositivi,
+    stato_win_gaming_tuning,
+    attiva_win_gaming_tuning,
+    ripristina_win_gaming_tuning,
+    toggle_mpo_windows,
+)
 
 def _trova_nvidia_smi() -> str:
     """Trova il percorso assoluto di nvidia-smi.exe su Windows."""
@@ -2294,6 +2303,11 @@ GAMING_BADGE_TOOLTIPS: dict[str, str] = {
         "e disabilita il risparmio energetico/EEE della scheda di rete attiva.\n"
         "Clicca per attivare o ripristinare i default (richiede 1 UAC — User Account Control)."
     ),
+    "win_gaming": (
+        "Win Gaming Tuning (MMCSS Tasks\\Games + CPU Core Parking OFF + GameDVR OFF + Check MPO/MSI): "
+        "imposta GPU Priority=8, Priority=6, Scheduling/SFIO High, CPMINCORES=100% e disabilita il capture GameDVR.\n"
+        "Clicca per attivare o ripristinare i default Windows (richiede 1 UAC — User Account Control)."
+    ),
 }
 
 
@@ -2561,6 +2575,8 @@ def stato_ottimizzazioni_gaming() -> dict:
     lhm_locked = bool(lhm_sec.get("protetto_firewall"))
     net_tune = stato_ottimizzazione_rete()
     net_opt = bool(net_tune.get("attivo"))
+    win_g = stato_win_gaming_tuning()
+    win_g_opt = bool(win_g.get("attivo"))
     mon = info_monitor_principale()
     dldsr_on = bool(mon.get("dldsr_attivo", False))
     dldsr_res = mon.get("risoluzioni_dldsr", [])
@@ -2611,6 +2627,13 @@ def stato_ottimizzazioni_gaming() -> dict:
     else:
         net_txt = "Net Tuning: STD ○"
 
+    if win_g_opt:
+        win_g_txt = "Win Gaming: OPT ●"
+    elif win_g.get("parziale"):
+        win_g_txt = "Win Gaming: Parz ◐"
+    else:
+        win_g_txt = "Win Gaming: STD ○"
+
     if timer_ms is not None:
         timer_txt = f"Timer: {timer_ms:.2f}ms {'●' if timer_opt else '○'}"
     else:
@@ -2648,6 +2671,7 @@ def stato_ottimizzazioni_gaming() -> dict:
         _badge("lhm", lhm_txt, lhm_locked),
         _badge("nv_tuning", nv_tune_txt, bool(nv_tune.get("attivo"))),
         _badge("net", net_txt, net_opt),
+        _badge("win_gaming", win_g_txt, win_g_opt),
     ]
 
     attivi_count = sum([
@@ -2660,6 +2684,7 @@ def stato_ottimizzazioni_gaming() -> dict:
         vbs_on is False,
         bool(nv_tune.get("attivo")),
         net_opt,
+        win_g_opt,
     ])
     colore = "#81c784" if attivi_count >= 4 else ("#ffb74d" if attivi_count >= 1 else "#9e9e9e")
 
@@ -2682,10 +2707,12 @@ def stato_ottimizzazioni_gaming() -> dict:
         "net_tuning_attivo": net_opt,
         "net_throttling_off": bool(net_tune.get("throttling_off")),
         "net_nagle_off": bool(net_tune.get("nagle_off")),
+        "win_gaming_attivo": win_g_opt,
+        "win_gaming_stato": win_g,
         "dldsr_attivo": dldsr_on,
         "risoluzioni_dldsr": dldsr_res,
         "badges": badges,
-        "testo_barra": f"Gaming: {fps_txt} | {timer_txt} | {standby_txt} | {svc_txt} | {hags_txt} | {dldsr_txt} | {physx_txt} | {vbs_txt} | {lhm_txt} | {nv_tune_txt} | {net_txt}",
+        "testo_barra": f"Gaming: {fps_txt} | {timer_txt} | {standby_txt} | {svc_txt} | {hags_txt} | {dldsr_txt} | {physx_txt} | {vbs_txt} | {lhm_txt} | {nv_tune_txt} | {net_txt} | {win_g_txt}",
         "colore": colore,
     }
 

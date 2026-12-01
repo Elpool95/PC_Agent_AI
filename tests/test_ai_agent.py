@@ -16,15 +16,21 @@ def test_gemini_agent_init_and_dynamic_prompt():
     mock_client = MagicMock()
     mock_chat = MagicMock()
     mock_chat.send_message.return_value = SimpleNamespace(text="Risposta OK")
+    mock_chat.send_message_stream.return_value = [SimpleNamespace(text="Ciao "), SimpleNamespace(text="Mondo")]
     mock_client.chats.create.return_value = mock_chat
 
     p1, p2, p3, p4 = _patch_hw_and_client(mock_client)
     with p1, p2, p3, p4:
-        ag = GeminiAgent()
+        ag = GeminiAgent(hw_info={"windows": "Windows 11 Cached"})
         assert ag.errore_init is None
         assert "Test CPU" in ag._config_chat.system_instruction
         assert "Test GPU" in ag._config_chat.system_instruction
+        assert "Windows 11 Cached" in ag._config_chat.system_instruction
         assert ag.invia("ciao") == "Risposta OK"
+
+        chunks = []
+        assert ag.invia_stream("ciao stream", on_chunk=chunks.append) == "Ciao Mondo"
+        assert chunks == ["Ciao ", "Mondo"]
 
 
 def test_gemini_agent_fallback_on_503_and_404():

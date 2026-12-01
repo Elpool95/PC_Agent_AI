@@ -390,7 +390,10 @@ class PCAgentGUI:
             testo_banchi = "Banchi RAM: N/D"
         self.root.after(0, lambda: self.lbl_ram_banchi.config(text=testo_banchi))
 
-        self.agent = GeminiAgent(confirm_callback=self._chiedi_conferma_utente)
+        self.agent = GeminiAgent(
+            confirm_callback=self._chiedi_conferma_utente,
+            hw_info={"windows": info.get("windows")},
+        )
         if self.agent.errore_init:
             err = self.agent.errore_init
             self.root.after(0, self.aggiungi_testo, "Sistema", f"Avviso Agent AI offline ({err}). La telemetria locale resta attiva.\n")
@@ -673,6 +676,34 @@ class PCAgentGUI:
                     uac_refresh = True
                 else:
                     msg = "Attivazione Net Tuning annullata dall'utente."
+
+        elif bid == "win_gaming":
+            st_wg = tools.stato_win_gaming_tuning()
+            msi_txt = st_wg.get("msi_riepilogo") or "N/D"
+            mpo_txt = "OFF (disabilitato)" if st_wg.get("mpo_disabilitato") else "ON (default Windows)"
+            if st_wg.get("attivo"):
+                if self._chiedi_conferma_utente(
+                    f"Win Gaming Tuning è attivo (MMCSS Tasks\\Games + CPU Core Parking OFF + GameDVR OFF).\n"
+                    f"Stato MPO: {mpo_txt} | {msi_txt}\n\n"
+                    "Vuoi ripristinare i valori Windows predefiniti? Richiederà 1 conferma UAC."
+                ):
+                    msg = tools.ripristina_win_gaming_tuning()
+                    uac_refresh = True
+                else:
+                    msg = "Ripristino Win Gaming Tuning annullato dall'utente."
+            else:
+                if self._chiedi_conferma_utente(
+                    "Vuoi attivare Win Gaming Tuning per ridurre micro-stutter e migliorare gli 1% low?\n\n"
+                    "- MMCSS Tasks\\Games: GPU Priority=8, Priority=6, Scheduling/SFIO=High\n"
+                    "- CPU Core Parking OFF (CPMINCORES = 100%)\n"
+                    "- GameDVR / Xbox Game Bar background capture OFF\n"
+                    f"- Stato attuale MPO: {mpo_txt} | {msi_txt}\n\n"
+                    "Richiederà 1 conferma UAC ed è completamente reversibile."
+                ):
+                    msg = tools.attiva_win_gaming_tuning()
+                    uac_refresh = True
+                else:
+                    msg = "Attivazione Win Gaming Tuning annullata dall'utente."
 
         if msg:
             self.root.after(0, self.aggiungi_testo, "Sistema", f"{msg}\n")
@@ -1265,7 +1296,10 @@ class PCAgentGUI:
             threading.Thread(target=self._ricarica_agent_async, daemon=True).start()
 
     def _ricarica_agent_async(self):
-        self.agent = GeminiAgent(confirm_callback=self._chiedi_conferma_utente)
+        self.agent = GeminiAgent(
+            confirm_callback=self._chiedi_conferma_utente,
+            hw_info=getattr(self, "_hw_info_cache", None),
+        )
         if self.agent.errore_init:
             err = self.agent.errore_init
             self.root.after(
@@ -1297,9 +1331,51 @@ class PCAgentGUI:
             self.root.after(0, self.aggiungi_testo, "Agent", testo_msg)
 
         if self.agent is None:
-            self.agent = GeminiAgent(confirm_callback=self._chiedi_conferma_utente)
-        risposta = self.agent.invia(testo, on_retry=avvisa_retry)
-        self.root.after(0, self._mostra_risposta, risposta)
+            self.agent = GeminiAgent(
+                confirm_callback=self._chiedi_conferma_utente,
+                hw_info=getattr(self, "_hw_info_cache", None),
+            )
+
+        if isinstance(self.agent, GeminiAgent):
+            stream_avviato = {"ok": False}
+
+            def on_chunk(delta: str):
+                if not delta:
+                    return
+                if not stream_avviato["ok"]:
+                    stream_avviato["ok"] = True
+                    self.root.after(0, self._inizia_risposta_stream, delta)
+                else:
+                    self.root.after(0, self._accoda_chunk_stream, delta)
+
+            risposta = self.agent.invia_stream(testo, on_chunk=on_chunk, on_retry=avvisa_retry)
+            if stream_avviato["ok"]:
+                self.root.after(0, self._termina_risposta_stream)
+            else:
+                self.root.after(0, self._mostra_risposta, risposta)
+        else:
+            risposta = self.agent.invia(testo, on_retry=avvisa_retry)
+            self.root.after(0, self._mostra_risposta, risposta)
+
+    def _inizia_risposta_stream(self, primo_chunk: str):
+        self.chat_area.config(state=tk.NORMAL)
+        self.chat_area.insert(tk.END, "Agent: ", "agent")
+        self.chat_area.insert(tk.END, primo_chunk)
+        self.chat_area.see(tk.END)
+        self.chat_area.config(state=tk.DISABLED)
+
+    def _accoda_chunk_stream(self, chunk: str):
+        self.chat_area.config(state=tk.NORMAL)
+        self.chat_area.insert(tk.END, chunk)
+        self.chat_area.see(tk.END)
+        self.chat_area.config(state=tk.DISABLED)
+
+    def _termina_risposta_stream(self):
+        self.chat_area.config(state=tk.NORMAL)
+        self.chat_area.insert(tk.END, "\n\n")
+        self.chat_area.see(tk.END)
+        self.chat_area.config(state=tk.DISABLED)
+        self.send_btn.config(state=tk.NORMAL)
 
     def _mostra_risposta(self, testo_risposta):
         self.aggiungi_testo("Agent", testo_risposta)

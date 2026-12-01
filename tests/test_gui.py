@@ -769,5 +769,33 @@ def test_badge_net_tuning_toggle(gui_app):
     mock_no.assert_not_called()
 
 
+def test_badge_win_gaming_toggle_e_streaming_chat(gui_app):
+    app, root, _ = gui_app
+
+    # Attivazione Win Gaming dal badge
+    with patch("modules.tools.stato_win_gaming_tuning", return_value={"attivo": False, "mpo_disabilitato": False, "msi_riepilogo": "GPU MSI: 1/1"}), \
+         patch.object(app, "_chiedi_conferma_utente", return_value=True), \
+         patch("modules.tools.attiva_win_gaming_tuning", return_value="Win Gaming attivato ●.") as mock_on, \
+         patch.object(app, "_aggiorna_barra_gaming_async"):
+        app._toggle_gaming_badge("win_gaming")
+    mock_on.assert_called_once()
+
+    # Ripristino Win Gaming dal badge
+    with patch("modules.tools.stato_win_gaming_tuning", return_value={"attivo": True, "mpo_disabilitato": False, "msi_riepilogo": "GPU MSI: 1/1"}), \
+         patch.object(app, "_chiedi_conferma_utente", return_value=True), \
+         patch("modules.tools.ripristina_win_gaming_tuning", return_value="Win Gaming ripristinato ○.") as mock_off, \
+         patch.object(app, "_aggiorna_barra_gaming_async"):
+        app._toggle_gaming_badge("win_gaming")
+    mock_off.assert_called_once()
+
+    # Helper streaming chat
+    app.pulisci_console()
+    app._inizia_risposta_stream("Ciao ")
+    app._accoda_chunk_stream("streaming!")
+    app._termina_risposta_stream()
+    assert "Agent: Ciao streaming!" in app.chat_area.get("1.0", tk.END)
+    assert str(app.send_btn.cget("state")) == "normal"
+
+
 
 
