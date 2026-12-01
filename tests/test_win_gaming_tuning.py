@@ -188,3 +188,77 @@ def test_riduci_working_set_background_protegge_processi():
     assert res["processi_ottimizzati"] == 1
     assert res["mb_recuperati"] == 60.0
     mock_open.assert_called_once_with(0x0500, False, 300)
+
+
+def test_core_parking_win32_e_stato_senza_msi():
+    # Verifica lettura nativa Win32 powrprof.dll senza errori su Windows
+    val_win32 = wgt._leggi_core_parking_ac_win32()
+    assert val_win32 is None or (isinstance(val_win32, int) and 0 <= val_win32 <= 100)
+
+    # Verifica che includi_msi=False salti completamente la scansione PCI del Registro
+    with patch("modules.win_gaming_tuning.stato_mmcss_games_e_core_parking", return_value={
+             "attivo": True, "mmcss_attivo": True, "core_parking_off": True, "cpmincores_ac": 100
+         }), \
+         patch("modules.win_gaming_tuning.stato_gamedvr_e_mpo", return_value={
+             "gamedvr_off": True, "mpo_disabilitato": False
+         }), \
+         patch("modules.win_gaming_tuning.stato_msi_mode_dispositivi") as mock_msi:
+        st = wgt.stato_win_gaming_tuning(includi_msi=False)
+    assert st["attivo"] is True
+    assert st["msi_ottimizzato"] is False
+    mock_msi.assert_not_called()
+
+    # Verifica scansione reale sola-lettura MSI Mode PCI
+    msi_res = wgt.stato_msi_mode_dispositivi()
+    assert isinstance(msi_res["gpu"], list)
+    assert isinstance(msi_res["nic"], list)
+    assert isinstance(msi_res["riepilogo"], str)
+
+
+def test_game_mode_windows_attiva_e_ripristina(tmp_path):
+    state_file = str(tmp_path / "gaming_state.json")
+    assert wgt._aggiorna_dx_global_settings("VRROptimizeEnable=1;", 1) == "VRROptimizeEnable=1;SwapEffectUpgradeEnable=1;"
+    assert wgt._aggiorna_dx_global_settings("SwapEffectUpgradeEnable=0;VRROptimizeEnable=1;", 1) == "VRROptimizeEnable=1;SwapEffectUpgradeEnable=1;"
+
+    reg_store = {
+        "AutoGameModeEnabled": 0,
+        "DirectXUserGlobalSettings": "VRROptimizeEnable=1;",
+    }
+
+    def _fake_read(_hive, _subkey, name):
+        return reg_store.get(name)
+
+    def _fake_write_dword(_subkey, name, val):
+        if val is None:
+            reg_store.pop(name, None)
+        else:
+            reg_store[name] = val
+
+    def _fake_write_sz(_subkey, name, val):
+        if val is None:
+            reg_store.pop(name, None)
+        else:
+            reg_store[name] = val
+
+    with patch("modules.win_gaming_tuning.GAMING_STATE_FILE", state_file), \
+         patch("modules.win_gaming_tuning._leggi_reg_valore", side_effect=_fake_read), \
+         patch("modules.win_gaming_tuning._scrivi_hkcu_dword", side_effect=_fake_write_dword), \
+         patch("modules.win_gaming_tuning._scrivi_hkcu_sz", side_effect=_fake_write_sz):
+        st0 = wgt.stato_game_mode_windows()
+        assert st0["attivo"] is False
+        assert st0["game_mode_on"] is False
+        assert st0["windowed_opt_on"] is False
+
+        msg_on = wgt.attiva_game_mode_windows()
+        assert "attivati" in msg_on.lower()
+        st1 = wgt.stato_game_mode_windows()
+        assert st1["attivo"] is True
+        assert "VRROptimizeEnable=1" in reg_store["DirectXUserGlobalSettings"]
+
+        msg_off = wgt.ripristina_game_mode_windows()
+        assert "ripristinati" in msg_off.lower()
+        assert reg_store["AutoGameModeEnabled"] == 0
+        assert reg_store["DirectXUserGlobalSettings"] == "VRROptimizeEnable=1;"
+
+
+

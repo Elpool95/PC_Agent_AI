@@ -7,20 +7,26 @@ Grazie per l'interesse nel contribuire a **Elpool Agent PC**! Questo progetto na
 ## 1. Setup dell'ambiente di sviluppo
 
 1. Fai il fork del repository e clonalo in locale:
+
    ```bash
    git clone https://github.com/Elpool95/PC_Agent_AI.git
    cd PC_Agent_AI
    ```
+
 2. Crea e attiva un ambiente virtuale Python 3.10+:
+
    ```powershell
    python -m venv .venv
    .\.venv\Scripts\Activate.ps1
    ```
+
 3. Installa le dipendenze di runtime e sviluppo:
+
    ```powershell
    pip install -r requirements.txt
    pip install -r requirements-dev.txt
    ```
+
 4. *(Opzionale)* Copia `config/.env.example` in `config/.env` e inserisci una `GEMINI_API_KEY` per testare il chatbot AI. L'app e tutti i test funzionano comunque anche senza API key.
 
 ---
@@ -50,13 +56,17 @@ Prima di aprire una Pull Request:
    - Per bugfix, includi un test di regressione.
    - Per modifiche a comandi OS o tool AI, includi almeno un test negativo/DAST (input malformati, path traversal, metacaratteri o processi protetti).
 2. **Verifica sintassi**:
+
    ```powershell
    python -m py_compile config/settings.py modules/tools.py modules/ai_agent.py modules/agent_win11.py
    ```
+
 3. **Suite completa e coverage (`>= 80%`)**:
+
    ```powershell
    python -m pytest -c config/pytest.ini --rootdir=.
    ```
+
    Tutti i test devono passare (`0 failed`, `0 errors`) con copertura totale **`>= 80%`** su `config` e `modules`.
 
 ---

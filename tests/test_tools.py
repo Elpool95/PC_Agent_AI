@@ -1366,3 +1366,89 @@ def test_analizza_processi_rete_e_diagnostica_latenza():
     assert "nella norma" in diag_ok["diagnosi"].lower()
 
 
+def test_lhm_single_pass_e_firewall_winreg_e_cache_gaming():
+    # 1. Single-pass LHM parsing (CPU temp, watt, ventole + dischi opzionali)
+    fake_lhm = {
+        "Text": "Computer",
+        "Children": [
+            {"Text": "CPU Package", "Value": "54,5 °C", "Children": []},
+            {"Text": "CPU Package", "Value": "42,1 W", "Children": []},
+            {"Text": "Fan #1", "Value": "1150 RPM", "Children": []},
+            {"Text": "GPU Fan", "Value": "1800 RPM", "Children": []},
+            {
+                "Text": "Samsung SSD 980 PRO",
+                "ImageURL": "images_icon/hdd.png",
+                "Children": [
+                    {"Text": "Composite Temperature", "Value": "39 °C", "Children": []},
+                    {"Text": "Life", "Value": "98 %", "Children": []},
+                ],
+            },
+        ],
+    }
+    res_full = tools._estrai_sensori_lhm_single_pass(fake_lhm, includi_dischi=True)
+    assert res_full["temp_cpu"] == "54,5 °C"
+    assert res_full["watt_pkg"] == "42,1 W"
+    assert res_full["ventole"] == ["F1: 1150 RPM"]
+    assert "samsung ssd 980 pro" in res_full["dischi_lhm"]
+    assert res_full["dischi_lhm"]["samsung ssd 980 pro"]["temp_num"] == 39
+
+    res_fast = tools._estrai_sensori_lhm_single_pass(fake_lhm, includi_dischi=False)
+    assert res_fast["temp_cpu"] == "54,5 °C"
+    assert res_fast["dischi_lhm"] == {}
+
+    # 2. Lettura Firewall LHM via winreg (zero subprocess)
+    fw_reg = tools._regola_firewall_lhm_da_registro()
+    assert fw_reg is None or isinstance(fw_reg, bool)
+
+    # 3. NVAPI single-session multi-get
+    with patch("modules.tools._nvapi_drs_get_multi", return_value=(
+        True,
+        {tools._NVAPI_LOW_LATENCY_ID: 1, tools._NVAPI_POWER_MIZER_ID: 1},
+    )) as mock_multi:
+        st_nv = tools.stato_tuning_nvidia_gaming()
+    assert st_nv["attivo"] is True
+    mock_multi.assert_called_once()
+
+    # 4. Cache TTL polling in stato_ottimizzazioni_gaming(usa_cache=True) + invalidazione
+    tools.invalida_cache_stato_gaming()
+    with patch("modules.tools._nvapi_drs_get_multi", return_value=(
+             True,
+             {tools._NVAPI_FRL_FPS_ID: 141, tools._NVAPI_LOW_LATENCY_ID: 1, tools._NVAPI_POWER_MIZER_ID: 1},
+         )) as mock_nv_all, \
+         patch("modules.tools._stato_servizi_dettaglio", return_value={}), \
+         patch("modules.tools._leggi_hags_attivo", return_value=True), \
+         patch("modules.tools._leggi_physx_auto", return_value=False), \
+         patch("modules.tools._leggi_stato_vbs_hvci", return_value={"attivo": False}), \
+         patch("modules.tools.stato_sicurezza_lhm", return_value={"attivo": True, "protetto_firewall": True}) as mock_lhm_sec, \
+         patch("modules.tools.stato_ottimizzazione_rete", return_value={"attivo": True}), \
+         patch("modules.tools.stato_win_gaming_tuning", return_value={"attivo": True}), \
+         patch("modules.tools.info_monitor_principale", return_value={"dldsr_attivo": False, "risoluzioni_dldsr": []}) as mock_mon, \
+         patch("modules.tools.leggi_timer_resolution_ms", return_value=0.5), \
+         patch("modules.tools.leggi_memoria_standby", return_value={"standby_mb": 200, "free_mb": 8000}):
+        s1 = tools.stato_ottimizzazioni_gaming(usa_cache=True)
+        s2 = tools.stato_ottimizzazioni_gaming(usa_cache=True)
+        assert s1["fps_cap"] == 141 and s2["fps_cap"] == 141
+        assert mock_nv_all.call_count == 2
+        assert mock_lhm_sec.call_count == 1
+        assert mock_mon.call_count == 1
+
+        # Dopo invalidazione cache rilegge subito
+        tools.invalida_cache_stato_gaming()
+        tools.stato_ottimizzazioni_gaming(usa_cache=True)
+        assert mock_lhm_sec.call_count == 2
+        assert mock_mon.call_count == 2
+
+
+def test_settings_ping_warn_crit_validation():
+    import config.settings as settings
+    ok_bad, _, err_bad = settings.valida_e_normalizza_settings({"PING_WARN_MS": 150, "PING_CRIT_MS": 100})
+    assert ok_bad is False
+    assert "PING_WARN_MS" in err_bad
+    ok_good, puliti, _ = settings.valida_e_normalizza_settings({"PING_WARN_MS": 80, "PING_CRIT_MS": 150})
+    assert ok_good is True
+    assert puliti["PING_WARN_MS"] == 80
+    assert puliti["PING_CRIT_MS"] == 150
+
+
+
+

@@ -147,6 +147,22 @@ class GeminiAgent:
                 return "Operazione annullata dall'utente."
             return tools.riduci_working_set_background()["messaggio"]
 
+        def attiva_game_mode_windows() -> str:
+            """Attiva Windows Game Mode e Optimizations for Windowed Games in HKCU (zero UAC, reversibile) previa conferma utente."""
+            if not self._richiedi_conferma(
+                "Attivare Windows Game Mode (AutoGameModeEnabled=1) e Optimizations for Windowed Games (SwapEffectUpgradeEnable=1)?"
+            ):
+                return "Operazione annullata dall'utente."
+            return tools.attiva_game_mode_windows()
+
+        def ripristina_game_mode_windows() -> str:
+            """Ripristina Windows Game Mode e Optimizations for Windowed Games allo stato precedente previa conferma utente."""
+            if not self._richiedi_conferma(
+                "Ripristinare Windows Game Mode e Optimizations for Windowed Games allo stato originale?"
+            ):
+                return "Operazione annullata dall'utente."
+            return tools.ripristina_game_mode_windows()
+
         return [
             tools.analizza_sistema,
             tools.leggi_sensori_cpu,
@@ -160,10 +176,12 @@ class GeminiAgent:
             tools.misura_ping,
             tools.diagnostica_latenza_rete,
             tools.analizza_processi_rete,
+            tools.stato_ottimizzazioni_gaming,
             tools.stato_ottimizzazione_rete,
             tools.stato_win_gaming_tuning,
             tools.stato_msi_mode_dispositivi,
             tools.stato_ram_windows_lite,
+            tools.stato_game_mode_windows,
             tools.info_versioni_sistema,
             tools.piano_energetico_attivo,
             tools.stato_sicurezza_lhm,
@@ -184,6 +202,8 @@ class GeminiAgent:
             attiva_ram_windows_lite,
             ripristina_ram_windows_lite,
             riduci_working_set_background,
+            attiva_game_mode_windows,
+            ripristina_game_mode_windows,
         ]
 
     def _costruisci_config(self):
@@ -198,13 +218,14 @@ class GeminiAgent:
             f"{ram_gb} GB di RAM e {gpu_nome}. Rispondi in italiano in modo conciso e pratico. "
             "Usa gli strumenti disponibili per analizzare CPU/RAM/banchi RAM/ventole, monitorare la GPU, "
             "controllare dischi, spazio occupato ed eseguire TRIM sugli SSD, verificare rete, ping, jitter, processi che usano la rete, "
-            "stato Net Tuning e Win Gaming Tuning (MMCSS Tasks\\Games, CPU Core Parking, GameDVR, MPO, MSI Mode GPU/NIC). "
+            "stato aggregato gaming (stato_ottimizzazioni_gaming), Net Tuning, Windows Game Mode / Windowed Optimizations e Win Gaming Tuning "
+            "(MMCSS Tasks\\Games, CPU Core Parking, GameDVR, MPO, MSI Mode GPU/NIC). "
             "Quando l'utente segnala lag o ping alto, usa diagnostica_latenza_rete, analizza_processi_rete e stato_ottimizzazione_rete; "
-            "quando segnala stutter/micro-stutter, usa stato_win_gaming_tuning e stato_msi_mode_dispositivi. "
+            "quando segnala stutter/micro-stutter, usa stato_win_gaming_tuning, stato_game_mode_windows e stato_msi_mode_dispositivi. "
             "Controlla versioni di Windows/driver, gestisci app all'avvio, termina processi bloccati in modo sicuro, attiva la modalità prestazioni, "
             "pulisci file temporanei o ripristina il piano bilanciato. Non chiudere né suggerire mai di "
             "disabilitare i processi protetti configurati (es. Riot Vanguard, Riot Client, Discord, Steam). "
-            "Prima di disabilitare un'app all'avvio, terminare un processo, eseguire TRIM, modificare Net Tuning o Win Gaming/MPO, chiedi sempre conferma esplicita all'utente."
+            "Prima di disabilitare un'app all'avvio, terminare un processo, eseguire TRIM, modificare Net Tuning, Game Mode o Win Gaming/MPO, chiedi sempre conferma esplicita all'utente."
         )
         return types.GenerateContentConfig(
             system_instruction=istruzioni,
@@ -228,45 +249,14 @@ class GeminiAgent:
             self.chat = None
             self.errore_init = str(e)
 
-    def invia(self, testo: str, on_retry=None) -> str:
-        if self.chat is None:
-            self._inizializza(self.modello_corrente)
-            if self.chat is None:
-                return f"Agent AI non disponibile (controlla connessione o API key): {self.errore_init}"
+    _FALLBACK_ERROR_TOKENS = (
+        "503", "504", "429", "404",
+        "UNAVAILABLE", "OVERLOADED", "NOT_FOUND",
+        "RESOURCE_EXHAUSTED", "DEADLINE_EXCEEDED",
+    )
 
-        ordine_modelli = [self.modello_corrente] + [
-            m for m in [settings.GEMINI_MODEL, *settings.GEMINI_FALLBACK_MODELS] if m != self.modello_corrente
-        ]
-
-        ultimo_errore = ""
-        for idx, modello in enumerate(ordine_modelli):
-            if modello != self.modello_corrente:
-                if on_retry:
-                    on_retry(f"Server occupato su {self.modello_corrente}, passaggio a {modello}...")
-                try:
-                    cronologia = self.chat.get_history() if self.chat else None
-                except Exception:
-                    cronologia = None
-                self._inizializza(modello, history=cronologia)
-                if self.chat is None:
-                    ultimo_errore = self.errore_init or "Errore inizializzazione fallback"
-                    continue
-
-            try:
-                risposta = self.chat.send_message(testo)
-                return risposta.text or "Nessuna risposta testuale ricevuta."
-            except Exception as e:
-                err_str = str(e)
-                ultimo_errore = err_str
-                da_fallback = any(cod in err_str for cod in ("503", "504", "429", "404", "UNAVAILABLE", "OVERLOADED", "NOT_FOUND"))
-                if da_fallback:
-                    continue
-                return f"Errore: {e}"
-
-        return f"Tutti i modelli Gemini risultano temporaneamente occupati. Ultimo errore: {ultimo_errore}"
-
-    def invia_stream(self, testo: str, on_chunk=None, on_retry=None) -> str:
-        """Invia un messaggio in streaming chiamando on_chunk(delta) in tempo reale, con fallback automatico tra modelli."""
+    def _esegui_con_fallback(self, invia_fn, on_retry=None) -> str:
+        """Esegue invia_fn() con fallback automatico tra modelli Gemini preservando la cronologia."""
         if self.chat is None:
             self._inizializza(self.modello_corrente)
             if self.chat is None:
@@ -290,6 +280,29 @@ class GeminiAgent:
                     ultimo_errore = self.errore_init or "Errore inizializzazione fallback"
                     continue
 
+            ok, risultato, puo_fallback = invia_fn()
+            if ok:
+                return risultato
+            ultimo_errore = risultato
+            if puo_fallback and any(cod in risultato for cod in self._FALLBACK_ERROR_TOKENS):
+                continue
+            return f"Errore: {risultato}"
+
+        return f"Tutti i modelli Gemini risultano temporaneamente occupati. Ultimo errore: {ultimo_errore}"
+
+    def invia(self, testo: str, on_retry=None) -> str:
+        def _run():
+            try:
+                risposta = self.chat.send_message(testo)
+                return True, (risposta.text or "Nessuna risposta testuale ricevuta."), False
+            except Exception as e:
+                return False, str(e), True
+
+        return self._esegui_con_fallback(_run, on_retry=on_retry)
+
+    def invia_stream(self, testo: str, on_chunk=None, on_retry=None) -> str:
+        """Invia un messaggio in streaming chiamando on_chunk(delta) in tempo reale, con fallback automatico tra modelli."""
+        def _run():
             parti: list[str] = []
             try:
                 for chunk in self.chat.send_message_stream(testo):
@@ -298,15 +311,10 @@ class GeminiAgent:
                         parti.append(delta)
                         if on_chunk:
                             on_chunk(delta)
-                return "".join(parti) or "Nessuna risposta testuale ricevuta."
+                return True, ("".join(parti) or "Nessuna risposta testuale ricevuta."), False
             except Exception as e:
-                err_str = str(e)
-                ultimo_errore = err_str
-                da_fallback = any(cod in err_str for cod in ("503", "504", "429", "404", "UNAVAILABLE", "OVERLOADED", "NOT_FOUND"))
-                if da_fallback and not parti:
-                    continue
                 if parti:
-                    return "".join(parti)
-                return f"Errore: {e}"
+                    return True, "".join(parti), False
+                return False, str(e), True
 
-        return f"Tutti i modelli Gemini risultano temporaneamente occupati. Ultimo errore: {ultimo_errore}"
+        return self._esegui_con_fallback(_run, on_retry=on_retry)

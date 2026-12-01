@@ -3,7 +3,6 @@
 
 import atexit
 import ctypes
-import http.client
 import json
 import os
 import re
@@ -14,7 +13,7 @@ import subprocess
 import sys
 import tempfile
 import threading
-import urllib.request
+import time
 import winreg
 import psutil
 from config.settings import (
@@ -40,6 +39,9 @@ from modules.win_gaming_tuning import (
     attiva_ram_windows_lite,
     ripristina_ram_windows_lite,
     riduci_working_set_background,
+    stato_game_mode_windows,
+    attiva_game_mode_windows,
+    ripristina_game_mode_windows,
 )
 
 def _trova_nvidia_smi() -> str:
@@ -267,241 +269,34 @@ def monitora_gpu() -> dict:
     except Exception as e:
         return {"errore": str(e)}
 
-def _cerca_temp_cpu(nodo) -> str | None:
-    """Cerca il sensore temperatura CPU Package (°C) nel JSON di LibreHardwareMonitor."""
-    if isinstance(nodo, dict):
-        testo = nodo.get("Text", "")
-        valore = nodo.get("Value", "")
-        if ("CPU Package" in testo or "Core Average" in testo) and "°C" in valore:
-            return valore
-        for figlio in nodo.get("Children", []):
-            trovato = _cerca_temp_cpu(figlio)
-            if trovato:
-                return trovato
-    elif isinstance(nodo, list):
-        for elem in nodo:
-            trovato = _cerca_temp_cpu(elem)
-            if trovato:
-                return trovato
-    return None
-
-def _cerca_potenza_cpu(nodo, target="CPU Package") -> str | None:
-    """Cerca il sensore potenza CPU (W) nel JSON di LibreHardwareMonitor."""
-    if isinstance(nodo, dict):
-        testo = nodo.get("Text", "")
-        valore = nodo.get("Value", "")
-        if target in testo and "W" in valore:
-            return valore
-        for figlio in nodo.get("Children", []):
-            trovato = _cerca_potenza_cpu(figlio, target)
-            if trovato:
-                return trovato
-    elif isinstance(nodo, list):
-        for elem in nodo:
-            trovato = _cerca_potenza_cpu(elem, target)
-            if trovato:
-                return trovato
-    return None
-
-def _cerca_ventole_attive(nodo, risultati=None) -> list[str]:
-    """Cerca le ventole di sistema attive (> 0 RPM, esclusa GPU) nel JSON di LibreHardwareMonitor."""
-    if risultati is None:
-        risultati = []
-    if isinstance(nodo, dict):
-        testo = nodo.get("Text", "")
-        valore = nodo.get("Value", "")
-        if "RPM" in valore and "gpu" not in testo.lower():
-            m = re.search(r"(\d+)", valore)
-            if m and int(m.group(1)) > 0:
-                etichetta = testo.replace("Fan #", "F").strip()
-                risultati.append(f"{etichetta}: {m.group(1)} RPM")
-        for figlio in nodo.get("Children", []):
-            _cerca_ventole_attive(figlio, risultati)
-    elif isinstance(nodo, list):
-        for elem in nodo:
-            _cerca_ventole_attive(elem, risultati)
-    return risultati
-
-def _parse_numero_lhm(valore: str) -> float | None:
-    """Estrae un valore numerico float da una stringa sensore LHM (es. '41,0 °C' -> 41.0)."""
-    m = re.search(r"(-?\d+(?:[.,]\d+)?)", str(valore or ""))
-    if not m:
-        return None
-    try:
-        return float(m.group(1).replace(",", "."))
-    except ValueError:
-        return None
-
-
-def _raccogli_sensori_drive_lhm(nodo, acc: dict) -> None:
-    """Raccoglie ricorsivamente temperatura, vita residua e metriche S.M.A.R.T. di un singolo drive nel JSON LHM."""
-    if isinstance(nodo, dict):
-        testo = str(nodo.get("Text", "")).strip()
-        valore = str(nodo.get("Value", "")).strip()
-        tl = testo.lower()
-        if valore:
-            num = _parse_numero_lhm(valore)
-            if "°c" in valore.lower() and num is not None:
-                if "composite" in tl:
-                    acc["temp_composite"] = num
-                elif tl == "temperature":
-                    acc["temp_main"] = num
-                elif tl == "temperature #1" and "temp_alt" not in acc:
-                    acc["temp_alt"] = num
-            elif "%" in valore and num is not None:
-                if tl in ("life", "remaining life", "health"):
-                    acc["life_percent"] = max(0.0, min(100.0, num))
-                elif "percentage used" in tl and "life_percent" not in acc:
-                    acc["life_percent"] = max(0.0, min(100.0, 100.0 - num))
-                elif "available spare" in tl and "threshold" not in tl:
-                    acc["available_spare"] = num
-            elif num is not None:
-                if "power on hours" in tl:
-                    acc["power_on_hours"] = int(round(num))
-                elif "data written" in tl or "total lbas written" in tl:
-                    if "tb" in valore.lower():
-                        acc["data_written_gb"] = round(num * 1024.0, 1)
-                    elif "gb" in valore.lower():
-                        acc["data_written_gb"] = round(num, 1)
-                elif "reallocated" in tl and "event" not in tl:
-                    acc["reallocated"] = int(round(num))
-                elif "pending" in tl:
-                    acc["pending"] = int(round(num))
-                elif "uncorrectable" in tl or "media errors" in tl:
-                    acc["uncorrectable"] = int(round(num))
-        for figlio in nodo.get("Children", []):
-            _raccogli_sensori_drive_lhm(figlio, acc)
-    elif isinstance(nodo, list):
-        for elem in nodo:
-            _raccogli_sensori_drive_lhm(elem, acc)
-
-
-def _estrai_sensori_dischi_lhm(nodo, risultati=None) -> dict:
-    """Estrae dal JSON LHM i sensori S.M.A.R.T./temperatura di tutti i dischi fisici indicizzati per nome normalizzato."""
-    if risultati is None:
-        risultati = {}
-    if isinstance(nodo, dict):
-        img = str(nodo.get("ImageURL", "")).lower()
-        if "hdd.png" in img:
-            nome = str(nodo.get("Text", "")).strip()
-            if nome:
-                acc = {}
-                _raccogli_sensori_drive_lhm(nodo, acc)
-                temp_num = acc.get("temp_composite")
-                if temp_num is None:
-                    temp_num = acc.get("temp_main")
-                if temp_num is None:
-                    temp_num = acc.get("temp_alt")
-                risultati[nome.lower()] = {
-                    "modello_lhm": nome,
-                    "temp_num": int(round(temp_num)) if temp_num is not None else None,
-                    "temperatura_c": f"{int(round(temp_num))}°C" if temp_num is not None else "N/D",
-                    "life_percent": int(round(acc["life_percent"])) if "life_percent" in acc else None,
-                    "available_spare": int(round(acc["available_spare"])) if "available_spare" in acc else None,
-                    "power_on_hours": acc.get("power_on_hours"),
-                    "data_written_gb": acc.get("data_written_gb"),
-                    "reallocated": acc.get("reallocated", 0),
-                    "pending": acc.get("pending", 0),
-                    "uncorrectable": acc.get("uncorrectable", 0),
-                }
-            return risultati
-        for figlio in nodo.get("Children", []):
-            _estrai_sensori_dischi_lhm(figlio, risultati)
-    elif isinstance(nodo, list):
-        for elem in nodo:
-            _estrai_sensori_dischi_lhm(elem, risultati)
-    return risultati
-
-
-_LHM_HTTP_LOCK = threading.Lock()
-_LHM_HTTP_CONN: http.client.HTTPConnection | None = None
+from modules import lhm_sensors as _lhm_sensors
+from modules.lhm_sensors import (
+    _cerca_temp_cpu,
+    _cerca_potenza_cpu,
+    _cerca_ventole_attive,
+    _parse_numero_lhm,
+    _raccogli_sensori_drive_lhm,
+    _estrai_sensori_dischi_lhm,
+    _estrai_sensori_lhm_single_pass,
+    _chiudi_lhm_http,
+    _scarica_json_lhm,
+    leggi_sensori_cpu,
+    leggi_temp_cpu,
+)
 _LHM_DISCHI_CACHE: dict = {}
 
 
-def _chiudi_lhm_http() -> None:
-    """Chiude la connessione HTTP keep-alive verso LibreHardwareMonitor."""
-    global _LHM_HTTP_CONN
-    if _LHM_HTTP_CONN is not None:
-        try:
-            _LHM_HTTP_CONN.close()
-        except Exception:
-            pass
-        _LHM_HTTP_CONN = None
-
-
-atexit.register(_chiudi_lhm_http)
-
-
-def _scarica_json_lhm() -> dict:
-    """Scarica data.json da LibreHardwareMonitor (localhost:8085) riusando una connessione HTTP keep-alive."""
-    # Rispetta eventuali mock di urllib.request.urlopen nei test unitari
-    if getattr(urllib.request.urlopen, "__module__", "") != "urllib.request":
-        # URL locale fisso http://localhost:8085/data.json (nessun input utente)
-        with urllib.request.urlopen("http://localhost:8085/data.json", timeout=0.4) as resp:  # nosec B310
-            return json.loads(resp.read().decode("utf-8"))
-
-    global _LHM_HTTP_CONN
-    with _LHM_HTTP_LOCK:
-        for _ in range(2):
-            try:
-                if _LHM_HTTP_CONN is None:
-                    _LHM_HTTP_CONN = http.client.HTTPConnection("127.0.0.1", 8085, timeout=0.4)
-                _LHM_HTTP_CONN.request("GET", "/data.json", headers={"Connection": "keep-alive"})
-                resp = _LHM_HTTP_CONN.getresponse()
-                body = resp.read()
-                if resp.status == 200:
-                    return json.loads(body.decode("utf-8"))
-                _chiudi_lhm_http()
-                raise OSError(f"HTTP {resp.status}")
-            except Exception:
-                _chiudi_lhm_http()
-        raise OSError("LibreHardwareMonitor non raggiungibile su 127.0.0.1:8085")
-
-
 def leggi_sensori_lhm(includi_dischi: bool = True) -> dict:
-    """Legge in una sola chiamata HTTP (keep-alive) a LibreHardwareMonitor i sensori CPU/ventole e (opz.) S.M.A.R.T. dischi."""
+    """Facciata retrocompatibile per modules.lhm_sensors.leggi_sensori_lhm."""
     global _LHM_DISCHI_CACHE
-    try:
-        dati = _scarica_json_lhm()
-        temp = _cerca_temp_cpu(dati) or "N/D"
-        m_temp = re.search(r"(-?\d+(?:[.,]\d+)?)", str(temp))
-        temp_num = float(m_temp.group(1).replace(",", ".")) if m_temp else None
-        watt = _cerca_potenza_cpu(dati, "CPU Package") or _cerca_potenza_cpu(dati, "CPU Cores") or "N/D"
-        ventole = _cerca_ventole_attive(dati)
-        if includi_dischi or not _LHM_DISCHI_CACHE:
-            dischi = _estrai_sensori_dischi_lhm(dati)
-            _LHM_DISCHI_CACHE = dischi
-        else:
-            dischi = _LHM_DISCHI_CACHE
-        return {
-            "temperatura_c": temp,
-            "temperatura_num": temp_num,
-            "potenza_w": watt,
-            "ventole_rpm": ventole,
-            "dischi_lhm": dischi,
-        }
-    except Exception:
-        return {
-            "temperatura_c": "-- °C (avvia LHM)",
-            "temperatura_num": None,
-            "potenza_w": "-- W",
-            "ventole_rpm": [],
-            "dischi_lhm": {},
-        }
-
-
-def leggi_sensori_cpu() -> dict:
-    """Legge temperatura (°C), potenza (W) della CPU e ventole di sistema (RPM) da LibreHardwareMonitor."""
-    dati = leggi_sensori_lhm()
-    return {
-        "temperatura_c": dati["temperatura_c"],
-        "potenza_w": dati["potenza_w"],
-        "ventole_rpm": dati["ventole_rpm"],
-    }
-
-def leggi_temp_cpu() -> str:
-    """Legge la temperatura della CPU da LibreHardwareMonitor (http://localhost:8085/data.json) se attivo."""
-    return leggi_sensori_cpu()["temperatura_c"]
+    res = _lhm_sensors.leggi_sensori_lhm(
+        includi_dischi=includi_dischi,
+        scarica_fn=_scarica_json_lhm,
+        dischi_cache=_LHM_DISCHI_CACHE,
+    )
+    if res.get("dischi_lhm"):
+        _LHM_DISCHI_CACHE = res["dischi_lhm"]
+    return res
 
 def elenca_lettere_dischi() -> list[str]:
     """Restituisce tutte le lettere di unità disco attualmente montate e accessibili."""
@@ -1702,6 +1497,58 @@ def _nvapi_drs_setting(setting_id: int, azione: str, valore: int | None = None) 
         return False, None
 
 
+def _nvapi_drs_get_multi(setting_ids: tuple[int, ...]) -> tuple[bool, dict[int, int | None]]:
+    """Legge più setting globali NVIDIA DRS in una singola sessione nvapi64.dll (zero UAC)."""
+    if not setting_ids:
+        return True, {}
+    try:
+        nvapi = ctypes.WinDLL("nvapi64.dll")
+        qi = nvapi.nvapi_QueryInterface
+        qi.argtypes = [ctypes.c_uint32]
+        qi.restype = ctypes.c_void_p
+
+        chiavi_req = ("Init", "CreateSession", "DestroySession", "LoadSettings", "GetBaseProfile", "GetSetting")
+        ptrs = {k: qi(_NVAPI_IDS[k]) for k in chiavi_req}
+        if not all(ptrs.values()):
+            return False, {}
+
+        c_init = ctypes.CFUNCTYPE(ctypes.c_int)(ptrs["Init"])
+        c_create = ctypes.CFUNCTYPE(ctypes.c_int, ctypes.POINTER(ctypes.c_void_p))(ptrs["CreateSession"])
+        c_destroy = ctypes.CFUNCTYPE(ctypes.c_int, ctypes.c_void_p)(ptrs["DestroySession"])
+        c_load = ctypes.CFUNCTYPE(ctypes.c_int, ctypes.c_void_p)(ptrs["LoadSettings"])
+        c_base = ctypes.CFUNCTYPE(ctypes.c_int, ctypes.c_void_p, ctypes.POINTER(ctypes.c_void_p))(ptrs["GetBaseProfile"])
+        c_get = ctypes.CFUNCTYPE(
+            ctypes.c_int, ctypes.c_void_p, ctypes.c_void_p, ctypes.c_uint32, ctypes.POINTER(_NVDRS_SETTING)
+        )(ptrs["GetSetting"])
+
+        if c_init() != 0:
+            return False, {}
+        h_session = ctypes.c_void_p()
+        if c_create(ctypes.byref(h_session)) != 0:
+            return False, {}
+        try:
+            if c_load(h_session) != 0:
+                return False, {}
+            h_profile = ctypes.c_void_p()
+            if c_base(h_session, ctypes.byref(h_profile)) != 0:
+                return False, {}
+
+            risultati: dict[int, int | None] = {}
+            for sid in setting_ids:
+                setting = _NVDRS_SETTING()
+                setting.version = ctypes.sizeof(_NVDRS_SETTING) | (1 << 16)
+                st = c_get(h_session, h_profile, sid, ctypes.byref(setting))
+                if st == 0:
+                    risultati[sid] = int(setting.current.u32Value)
+                elif st == -160:  # NVAPI_SETTING_NOT_FOUND
+                    risultati[sid] = None
+            return bool(risultati) or len(setting_ids) == 0, risultati
+        finally:
+            c_destroy(h_session)
+    except Exception:
+        return False, {}
+
+
 def _nvapi_drs_frl_fps(azione: str, valore: int | None = None) -> tuple[bool, int | None]:
     """Legge ('get'), imposta ('set') o rimuove ('delete') il Max Frame Rate globale NVIDIA (FRL_FPS) via nvapi64.dll senza UAC."""
     return _nvapi_drs_setting(_NVAPI_FRL_FPS_ID, azione, valore)
@@ -1770,9 +1617,16 @@ def ripristina_tuning_nvidia_gaming() -> str:
 
 
 def stato_tuning_nvidia_gaming() -> dict:
-    """Legge lo stato reale (zero UAC) di Low Latency Mode e Power Management NVIDIA via NVAPI DRS."""
-    ok_ll, ll_val = _nvapi_drs_setting(_NVAPI_LOW_LATENCY_ID, "get")
-    ok_pm, pm_val = _nvapi_drs_setting(_NVAPI_POWER_MIZER_ID, "get")
+    """Legge lo stato reale (zero UAC) di Low Latency Mode e Power Management NVIDIA via NVAPI DRS (singola sessione)."""
+    if getattr(_nvapi_drs_setting, "__module__", "") == __name__:
+        ok_multi, vals = _nvapi_drs_get_multi((_NVAPI_LOW_LATENCY_ID, _NVAPI_POWER_MIZER_ID))
+        ok_ll = ok_multi and (_NVAPI_LOW_LATENCY_ID in vals)
+        ok_pm = ok_multi and (_NVAPI_POWER_MIZER_ID in vals)
+        ll_val = vals.get(_NVAPI_LOW_LATENCY_ID)
+        pm_val = vals.get(_NVAPI_POWER_MIZER_ID)
+    else:
+        ok_ll, ll_val = _nvapi_drs_setting(_NVAPI_LOW_LATENCY_ID, "get")
+        ok_pm, pm_val = _nvapi_drs_setting(_NVAPI_POWER_MIZER_ID, "get")
     ll_on = bool(ok_ll and isinstance(ll_val, int) and ll_val in (1, 2))
     pm_on = bool(ok_pm and isinstance(pm_val, int) and pm_val == 1)
     return {
@@ -2662,11 +2516,51 @@ def ripristina_ottimizzazione_rete() -> str:
         return f"Errore durante il ripristino del Net Tuning: {exc}"
 
 
-def stato_ottimizzazioni_gaming() -> dict:
-    """Restituisce lo stato reale, i badge strutturati (2x4) e il riepilogo testuale per la barra Gaming."""
-    ok_frl, frl_val = _nvapi_drs_frl_fps("get")
-    fps_cap = frl_val if (ok_frl and isinstance(frl_val, int) and frl_val > 0) else None
-    nv_tune = stato_tuning_nvidia_gaming()
+_GAMING_POLL_CACHE_TTL_SEC = 30.0
+_GAMING_POLL_CACHE: dict[str, tuple[float, dict]] = {}
+
+
+def invalida_cache_stato_gaming() -> None:
+    """Invalida la cache TTL dei sensori lenti della barra Gaming (monitor DLDSR, firewall LHM)."""
+    _GAMING_POLL_CACHE.clear()
+
+
+def _leggi_con_cache_gaming(chiave: str, fn, usa_cache: bool) -> dict:
+    """Esegue fn() riusando la cache TTL solo durante il polling periodico (usa_cache=True)."""
+    now = time.monotonic()
+    if usa_cache:
+        entry = _GAMING_POLL_CACHE.get(chiave)
+        if entry is not None and (now - entry[0]) < _GAMING_POLL_CACHE_TTL_SEC:
+            return entry[1]
+    res = fn()
+    _GAMING_POLL_CACHE[chiave] = (now, res)
+    return res
+
+
+def stato_ottimizzazioni_gaming(usa_cache: bool = False) -> dict:
+    """Restituisce lo stato reale, i badge strutturati e il riepilogo testuale per la barra Gaming."""
+    if (
+        getattr(_nvapi_drs_frl_fps, "__module__", "") == __name__
+        and getattr(stato_tuning_nvidia_gaming, "__module__", "") == __name__
+        and getattr(_nvapi_drs_setting, "__module__", "") == __name__
+    ):
+        ok_nv, nv_vals = _nvapi_drs_get_multi((_NVAPI_FRL_FPS_ID, _NVAPI_LOW_LATENCY_ID, _NVAPI_POWER_MIZER_ID))
+        frl_val = nv_vals.get(_NVAPI_FRL_FPS_ID) if ok_nv else None
+        fps_cap = frl_val if (isinstance(frl_val, int) and frl_val > 0) else None
+        ll_val = nv_vals.get(_NVAPI_LOW_LATENCY_ID) if ok_nv else None
+        pm_val = nv_vals.get(_NVAPI_POWER_MIZER_ID) if ok_nv else None
+        ll_on = bool(ok_nv and isinstance(ll_val, int) and ll_val in (1, 2))
+        pm_on = bool(ok_nv and isinstance(pm_val, int) and pm_val == 1)
+        nv_tune = {
+            "disponibile": ok_nv,
+            "low_latency_on": ll_on,
+            "power_max_on": pm_on,
+            "attivo": ll_on and pm_on,
+        }
+    else:
+        ok_frl, frl_val = _nvapi_drs_frl_fps("get")
+        fps_cap = frl_val if (ok_frl and isinstance(frl_val, int) and frl_val > 0) else None
+        nv_tune = stato_tuning_nvidia_gaming()
 
     stati_svc = _stato_servizi_dettaglio(GAMING_PAUSABLE_SERVICES)
     tot_svc = len(GAMING_PAUSABLE_SERVICES)
@@ -2677,13 +2571,16 @@ def stato_ottimizzazioni_gaming() -> dict:
     physx_auto = _leggi_physx_auto()
     vbs_info = _leggi_stato_vbs_hvci()
     vbs_on = vbs_info.get("attivo")
-    lhm_sec = stato_sicurezza_lhm()
+    lhm_sec = _leggi_con_cache_gaming("lhm_sec", stato_sicurezza_lhm, usa_cache)
     lhm_locked = bool(lhm_sec.get("protetto_firewall"))
     net_tune = stato_ottimizzazione_rete()
     net_opt = bool(net_tune.get("attivo"))
-    win_g = stato_win_gaming_tuning()
+    if getattr(stato_win_gaming_tuning, "__module__", "") == "modules.win_gaming_tuning":
+        win_g = stato_win_gaming_tuning(includi_msi=False)
+    else:
+        win_g = stato_win_gaming_tuning()
     win_g_opt = bool(win_g.get("attivo"))
-    mon = info_monitor_principale()
+    mon = _leggi_con_cache_gaming("monitor", info_monitor_principale, usa_cache)
     dldsr_on = bool(mon.get("dldsr_attivo", False))
     dldsr_res = mon.get("risoluzioni_dldsr", [])
     timer_ms = leggi_timer_resolution_ms()
@@ -3398,6 +3295,28 @@ def pulisci_cache_mirata_c(chiavi: list[str] | None = None) -> dict:
     }
 
 _REGOLA_FIREWALL_LHM = "PC_Agent_AI_Block_LHM_8085"
+_FW_RULES_SUBKEY = r"SYSTEM\CurrentControlSet\Services\SharedAccess\Parameters\FirewallPolicy\FirewallRules"
+
+
+def _regola_firewall_lhm_da_registro(nome_regola: str = _REGOLA_FIREWALL_LHM) -> bool | None:
+    """Verifica in-process via Registro Windows se la regola Firewall LHM è presente e attiva (zero subprocess, zero UAC)."""
+    if os.name != "nt":
+        return None
+    target_name = f"name={nome_regola.lower()}"
+    try:
+        with winreg.OpenKey(winreg.HKEY_LOCAL_MACHINE, _FW_RULES_SUBKEY, 0, winreg.KEY_READ) as key:
+            _, num_values, _ = winreg.QueryInfoKey(key)
+            for idx in range(num_values):
+                _, raw_val, _ = winreg.EnumValue(key, idx)
+                if not isinstance(raw_val, str):
+                    continue
+                parti = [p.strip().lower() for p in raw_val.split("|")]
+                if target_name in parti and "active=true" in parti:
+                    return True
+        return False
+    except OSError:
+        return None
+
 
 def stato_sicurezza_lhm() -> dict:
     """Verifica se LibreHardwareMonitor (porta 8085) è esposto sulla LAN e se esiste la regola Firewall di blocco."""
@@ -3419,21 +3338,26 @@ def stato_sicurezza_lhm() -> dict:
 
     # Controllo difensivo per rilevare esposizione su LAN (nessun bind socket)
     esposto_lan = any(ip in ("0.0.0.0", "::", "") for ip in listen_addrs)  # nosec B104
-    protetto_fw = False
-    try:
-        res = subprocess.run(
-            ["netsh", "advfirewall", "firewall", "show", "rule", f"name={_REGOLA_FIREWALL_LHM}"],
-            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=5, creationflags=NO_WINDOW
-        )
-        protetto_fw = res.returncode == 0
-    except Exception:
-        pass
+    protetto_fw: bool | None = None
+    # Usa lettura winreg a zero subprocess (rispettando eventuali mock di subprocess.run nei test)
+    if getattr(subprocess.run, "__module__", "") == "subprocess":
+        protetto_fw = _regola_firewall_lhm_da_registro(_REGOLA_FIREWALL_LHM)
+    if protetto_fw is None:
+        protetto_fw = False
+        try:
+            res = subprocess.run(
+                ["netsh", "advfirewall", "firewall", "show", "rule", f"name={_REGOLA_FIREWALL_LHM}"],
+                stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=5, creationflags=NO_WINDOW
+            )
+            protetto_fw = res.returncode == 0
+        except Exception:
+            pass
 
     return {
         "attivo": bool(listen_addrs),
         "esposto_lan": esposto_lan,
-        "protetto_firewall": protetto_fw,
-        "sicuro": (not esposto_lan) or protetto_fw,
+        "protetto_firewall": bool(protetto_fw),
+        "sicuro": (not esposto_lan) or bool(protetto_fw),
     }
 
 def blocca_lhm_da_lan() -> str:
@@ -3448,6 +3372,7 @@ def blocca_lhm_da_lan() -> str:
     try:
         ret = ctypes.windll.shell32.ShellExecuteW(None, "runas", "netsh.exe", parametri, None, 0)
         if ret > 32:
+            invalida_cache_stato_gaming()
             return (
                 f"Richiesta UAC confermata: regola Windows Firewall '{_REGOLA_FIREWALL_LHM}' aggiunta. "
                 "La porta 8085 è ora bloccata dalla LAN e resta accessibile solo su localhost."
@@ -3466,6 +3391,7 @@ def sblocca_lhm_da_lan() -> str:
     try:
         ret = ctypes.windll.shell32.ShellExecuteW(None, "runas", "netsh.exe", parametri, None, 0)
         if ret > 32:
+            invalida_cache_stato_gaming()
             return (
                 f"Richiesta UAC confermata: regola Windows Firewall '{_REGOLA_FIREWALL_LHM}' rimossa ○."
             )

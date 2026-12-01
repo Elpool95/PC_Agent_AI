@@ -372,6 +372,20 @@ class PCAgentGUI:
         testo_footer = f"OS: {info['windows']}   |   Driver Grafico NVIDIA: {info['driver_gpu']}"
         self.root.after(0, lambda: self.lbl_footer.config(text=testo_footer))
 
+        # Inizializza GeminiAgent subito (prima della query PowerShell sui banchi RAM) passando hw_info completo
+        gpu_info = tools.monitora_gpu()
+        self.agent = GeminiAgent(
+            confirm_callback=self._chiedi_conferma_utente,
+            hw_info={
+                "windows": info.get("windows"),
+                "cpu": tools.info_cpu_nome(),
+                "gpu": gpu_info.get("gpu") if isinstance(gpu_info, dict) else None,
+            },
+        )
+        if self.agent.errore_init:
+            err = self.agent.errore_init
+            self.root.after(0, self.aggiungi_testo, "Sistema", f"Avviso Agent AI offline ({err}). La telemetria locale resta attiva.\n")
+
         piano = tools.piano_energetico_attivo()
         if piano["modalita"] == "bilanciato":
             self.root.after(0, self._imposta_stato_modalita, "bilanciato")
@@ -389,14 +403,6 @@ class PCAgentGUI:
         else:
             testo_banchi = "Banchi RAM: N/D"
         self.root.after(0, lambda: self.lbl_ram_banchi.config(text=testo_banchi))
-
-        self.agent = GeminiAgent(
-            confirm_callback=self._chiedi_conferma_utente,
-            hw_info={"windows": info.get("windows")},
-        )
-        if self.agent.errore_init:
-            err = self.agent.errore_init
-            self.root.after(0, self.aggiungi_testo, "Sistema", f"Avviso Agent AI offline ({err}). La telemetria locale resta attiva.\n")
 
         lhm_sec = tools.stato_sicurezza_lhm()
         if not lhm_sec["attivo"]:
@@ -920,7 +926,7 @@ class PCAgentGUI:
                     net_segs, net_color
                 )
                 if ciclo == 1 or ciclo % 5 == 0:
-                    stato_g = tools.stato_ottimizzazioni_gaming()
+                    stato_g = tools.stato_ottimizzazioni_gaming(usa_cache=True)
                     self.root.after(0, self._aggiorna_stato_gaming_ui, stato_g["testo_barra"], stato_g["colore"], stato_g.get("badges"))
             except Exception:
                 pass

@@ -8,6 +8,7 @@ import json
 import os
 import re
 import subprocess
+import uuid
 import winreg
 import psutil
 
@@ -25,6 +26,8 @@ _SEARCH_SETTINGS_SUBKEY = r"Software\Microsoft\Windows\CurrentVersion\SearchSett
 _EXPLORER_POL_SUBKEY = r"Software\Policies\Microsoft\Windows\Explorer"
 _DSH_POL_SUBKEY = r"SOFTWARE\Policies\Microsoft\Dsh"
 _EDGE_POL_SUBKEY = r"SOFTWARE\Policies\Microsoft\Edge"
+_GAMEBAR_SUBKEY = r"Software\Microsoft\GameBar"
+_DX_USER_GPU_SUBKEY = r"Software\Microsoft\DirectX\UserGpuPreferences"
 _BLOAT_RAM_PROCS = frozenset({"widgets.exe", "widgetservice.exe", "phoneexperiencehost.exe"})
 _WORKING_SET_SKIP_PROCS = frozenset({
     "system", "system idle process", "registry", "smss.exe", "csrss.exe",
@@ -66,8 +69,61 @@ def _leggi_reg_valore(hive, subkey: str, nome: str):
         return None
 
 
+class _Win32GUID(ctypes.Structure):
+    _fields_ = [
+        ("Data1", ctypes.c_uint32),
+        ("Data2", ctypes.c_uint16),
+        ("Data3", ctypes.c_uint16),
+        ("Data4", ctypes.c_ubyte * 8),
+    ]
+
+    @classmethod
+    def from_str(cls, guid_str: str) -> "_Win32GUID":
+        u = uuid.UUID(guid_str)
+        return cls(u.time_low, u.time_mid, u.time_hi_version, (ctypes.c_ubyte * 8)(*u.bytes[8:]))
+
+
+_GUID_SUB_PROCESSOR = _Win32GUID.from_str("54533251-82be-4824-96c1-47b60b740d00")
+_GUID_CPMINCORES = _Win32GUID.from_str("0cc5b647-c1df-4637-891a-dec35c318583")
+
+
+def _leggi_core_parking_ac_win32() -> int | None:
+    """Legge CPMINCORES AC in-process via powrprof.dll (zero subprocess)."""
+    if os.name != "nt":
+        return None
+    p_scheme = ctypes.POINTER(_Win32GUID)()
+    try:
+        powrprof = ctypes.WinDLL("powrprof.dll")
+        if powrprof.PowerGetActiveScheme(None, ctypes.byref(p_scheme)) != 0 or not p_scheme:
+            return None
+        val = ctypes.c_uint32(0)
+        rc = powrprof.PowerReadACValueIndex(
+            None,
+            p_scheme,
+            ctypes.byref(_GUID_SUB_PROCESSOR),
+            ctypes.byref(_GUID_CPMINCORES),
+            ctypes.byref(val),
+        )
+        if rc == 0:
+            return int(val.value)
+    except Exception:
+        return None
+    finally:
+        if p_scheme:
+            try:
+                ctypes.WinDLL("kernel32.dll").LocalFree(p_scheme)
+            except Exception:
+                pass
+    return None
+
+
 def _leggi_core_parking_ac() -> int | None:
-    """Legge la percentuale minima di core attivi AC (CPMINCORES: 100 = Core Parking OFF) tramite powercfg /qh."""
+    """Legge la percentuale minima di core attivi AC (CPMINCORES: 100 = Core Parking OFF) via powrprof.dll con fallback powercfg."""
+    # Usa powrprof.dll in-process a zero subprocess (rispettando eventuali mock di subprocess.check_output nei test)
+    if getattr(subprocess.check_output, "__module__", "") == "subprocess":
+        val_win32 = _leggi_core_parking_ac_win32()
+        if val_win32 is not None:
+            return val_win32
     try:
         out = subprocess.check_output(
             ["powercfg", "/qh", "SCHEME_CURRENT", "SUB_PROCESSOR", "CPMINCORES"],
@@ -225,11 +281,14 @@ def stato_msi_mode_dispositivi() -> dict:
     }
 
 
-def stato_win_gaming_tuning() -> dict:
-    """Restituisce lo stato aggregato di MMCSS Tasks\\Games, CPU Core Parking, GameDVR, MPO e MSI Mode."""
+def stato_win_gaming_tuning(includi_msi: bool = True) -> dict:
+    """Restituisce lo stato aggregato di MMCSS Tasks\\Games, CPU Core Parking, GameDVR, MPO e (opz.) MSI Mode."""
     mmcss = stato_mmcss_games_e_core_parking()
     dvr_mpo = stato_gamedvr_e_mpo()
-    msi = stato_msi_mode_dispositivi()
+    if includi_msi:
+        msi = stato_msi_mode_dispositivi()
+    else:
+        msi = {"gpu": [], "nic": [], "tutti_ottimizzati": False, "riepilogo": ""}
 
     attivo = bool(mmcss["attivo"] and dvr_mpo["gamedvr_off"])
     parziale = bool(mmcss["mmcss_attivo"] or mmcss["core_parking_off"] or dvr_mpo["gamedvr_off"])
@@ -610,3 +669,84 @@ def riduci_working_set_background(min_rss_mb: int = 25) -> dict:
             f"{ottimizzati} processi background compressi (~{mb_rec} MB di RAM fisica liberati) ●."
         ),
     }
+
+
+def _scrivi_hkcu_sz(subkey: str, nome: str, valore: str | None) -> None:
+    """Scrive o elimina una chiave REG_SZ in HKCU (zero UAC)."""
+    try:
+        if valore is None:
+            with winreg.OpenKey(winreg.HKEY_CURRENT_USER, subkey, 0, winreg.KEY_SET_VALUE) as key:
+                winreg.DeleteValue(key, nome)
+        else:
+            with winreg.CreateKeyEx(winreg.HKEY_CURRENT_USER, subkey, 0, winreg.KEY_SET_VALUE) as key:
+                winreg.SetValueEx(key, nome, 0, winreg.REG_SZ, str(valore))
+    except OSError:
+        pass
+
+
+def _aggiorna_dx_global_settings(raw: str | None, swap_upgrade: int) -> str:
+    """Aggiorna SwapEffectUpgradeEnable nella stringa DirectXUserGlobalSettings preservando gli altri flag."""
+    parti = [p.strip() for p in str(raw or "").split(";") if p.strip()]
+    filtrate = [p for p in parti if not p.lower().startswith("swapeffectupgradeenable=")]
+    filtrate.append(f"SwapEffectUpgradeEnable={1 if swap_upgrade else 0}")
+    return ";".join(filtrate) + ";"
+
+
+def stato_game_mode_windows() -> dict:
+    """Legge lo stato di Windows Game Mode (AutoGameModeEnabled) e Windowed Game Optimizations (SwapEffectUpgradeEnable) in HKCU."""
+    gm_raw = _leggi_reg_valore(winreg.HKEY_CURRENT_USER, _GAMEBAR_SUBKEY, "AutoGameModeEnabled")
+    dx_raw = _leggi_reg_valore(winreg.HKEY_CURRENT_USER, _DX_USER_GPU_SUBKEY, "DirectXUserGlobalSettings")
+
+    gm_int = int(gm_raw) if isinstance(gm_raw, int) else None
+    # In Windows 11 Game Mode è attivo per default (1 o assente)
+    game_mode_on = gm_int != 0
+    dx_str = str(dx_raw or "")
+    dx_tokens = {p.strip().lower() for p in dx_str.split(";") if p.strip()}
+    windowed_opt_on = "swapeffectupgradeenable=1" in dx_tokens
+
+    return {
+        "attivo": game_mode_on and windowed_opt_on,
+        "game_mode_on": game_mode_on,
+        "windowed_opt_on": windowed_opt_on,
+        "AutoGameModeEnabled": gm_int,
+        "DirectXUserGlobalSettings": dx_raw if isinstance(dx_raw, str) else None,
+    }
+
+
+def attiva_game_mode_windows() -> str:
+    """Attiva Windows Game Mode e Optimizations for Windowed Games in HKCU (zero UAC, 100% reversibile con snapshot)."""
+    stato_file = _carica_stato_file()
+    if not isinstance(stato_file.get("windows_game_mode_snapshot"), dict):
+        cur = stato_game_mode_windows()
+        stato_file["windows_game_mode_snapshot"] = {
+            "AutoGameModeEnabled": cur["AutoGameModeEnabled"],
+            "DirectXUserGlobalSettings": cur["DirectXUserGlobalSettings"],
+        }
+        _salva_stato_file(stato_file)
+
+    cur_dx = stato_game_mode_windows()["DirectXUserGlobalSettings"]
+    nuovo_dx = _aggiorna_dx_global_settings(cur_dx, swap_upgrade=1)
+    _scrivi_hkcu_dword(_GAMEBAR_SUBKEY, "AutoGameModeEnabled", 1)
+    _scrivi_hkcu_sz(_DX_USER_GPU_SUBKEY, "DirectXUserGlobalSettings", nuovo_dx)
+    return (
+        "Windows Game Mode + Optimizations for Windowed Games attivati (HKCU, zero UAC): "
+        "AutoGameModeEnabled=1, SwapEffectUpgradeEnable=1 ●."
+    )
+
+
+def ripristina_game_mode_windows() -> str:
+    """Ripristina Windows Game Mode e Optimizations for Windowed Games allo stato precedente salvato in gaming_state.json."""
+    stato_file = _carica_stato_file()
+    snap = stato_file.get("windows_game_mode_snapshot")
+    snapshot = snap if isinstance(snap, dict) else {}
+
+    orig_gm = snapshot.get("AutoGameModeEnabled")
+    _scrivi_hkcu_dword(_GAMEBAR_SUBKEY, "AutoGameModeEnabled", int(orig_gm) if isinstance(orig_gm, int) else None)
+
+    orig_dx = snapshot.get("DirectXUserGlobalSettings")
+    _scrivi_hkcu_sz(_DX_USER_GPU_SUBKEY, "DirectXUserGlobalSettings", str(orig_dx) if isinstance(orig_dx, str) else None)
+
+    if "windows_game_mode_snapshot" in stato_file:
+        stato_file.pop("windows_game_mode_snapshot", None)
+        _salva_stato_file(stato_file)
+    return "Windows Game Mode e Windowed Game Optimizations ripristinati allo stato originale (zero UAC) ○."

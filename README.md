@@ -11,6 +11,7 @@ Assistente desktop leggero per **Windows 10/11** nato con lo scopo di **ottimizz
 ## Perché nasce questo progetto
 
 Su PC con componenti non più recentissimi ogni singolo ciclo di CPU, picco di I/O su disco o processo in background fa la differenza tra un gameplay fluido e continui micro-stutter. **Elpool Agent PC** è progettato per:
+
 - **Ridurre al minimo il collo di bottiglia CPU** in gioco tramite limite FPS automatico adattato al monitor principale (`Hz - 3`), unparking dei core, riduzione priorità dei processi background e telemetria in modalità *Eco* (`2.5s`, priorità `BELOW_NORMAL`).
 - **Spostare il carico sulla GPU quando conviene**, rilevando automaticamente configurazioni CPU-bound con GPU RTX e guidando all'attivazione di **DLDSR**, **HAGS** e **PhysX su GPU dedicata**.
 - **Tenere sotto controllo l'usura dell'hardware datato**, integrando temperature e stato di salute S.M.A.R.T. stile *CrystalDiskInfo* (`Good` / `Caution` / `Bad`) per SSD, NVMe e HDD.
@@ -57,10 +58,12 @@ Su PC con componenti non più recentissimi ogni singolo ciclo di CPU, picco di I
 ## Installazione rapida
 
 1. Scarica o clona questo repository:
+
    ```bash
    git clone https://github.com/Elpool95/PC_Agent_AI.git
    cd PC_Agent_AI
    ```
+
 2. Fai doppio clic su **`install.bat`**: si apre una piccola interfaccia grafica con barra di avanzamento, stato dei singoli passaggi e log in tempo reale che esegue automaticamente:
    - Creazione dell'ambiente virtuale isolato (`.venv`)
    - Installazione delle dipendenze da `requirements.txt`
@@ -69,9 +72,11 @@ Su PC con componenti non più recentissimi ogni singolo ciclo di CPU, picco di I
    - Creazione automatica dell'icona di avvio **"PC Agent AI"** sul Desktop
    *(È disponibile anche la modalità console con `install.bat --cli`).*
 3. Apri il file `config/.env` e inserisci la tua API Key:
+
    ```env
    GEMINI_API_KEY=la_tua_chiave_api
    ```
+
    *(In alternativa puoi impostare `GEMINI_API_KEY` come variabile d'ambiente di Windows).*
 4. Avvia l'app con **`avvia_agent.bat`** (o dal collegamento sul Desktop).
 
@@ -82,7 +87,7 @@ Puoi modificare soglie di allerta, modelli Gemini, app chiudibili in `Gaming Mod
 ## Struttura del progetto
 
 - `config/` — configurazioni, soglie e `pytest.ini` (`settings.py`, `.env.example`)
-- `modules/` — moduli applicativi (`agent_win11.py`, `ai_agent.py`, `tools.py`, `win_gaming_tuning.py`, `installer.py`, `tray.py`)
+- `modules/` — moduli applicativi (`agent_win11.py`, `ai_agent.py`, `lhm_sensors.py`, `tools.py`, `win_gaming_tuning.py`, `installer.py`, `tray.py`)
 - `tests/` — suite di test unitari, sicurezza e usabilità GUI
 - `doc/` — documentazione tecnica completa (`architecture.md`, `security.md`, `testing-and-skills.md`, `licenses.md`, `changelog.md`)
 - `reports/` — report di Quality Gate e sicurezza (`quality-security-report.md`), log runtime e JUnit XML locali (`*.log`, `*.xml` ignorati da Git)

@@ -143,3 +143,60 @@ def test_gemini_agent_hitl_confirmation_blocks_and_allows():
             m_trim2.assert_called_once_with("C")
             m_net_on2.assert_called_once()
             m_net_off2.assert_called_once()
+
+
+def test_gemini_agent_stream_fallback_e_nuovi_tool():
+    mock_client = MagicMock()
+    chat_quota = MagicMock()
+    chat_quota.send_message_stream.side_effect = RuntimeError("429 RESOURCE_EXHAUSTED")
+    chat_quota.get_history.return_value = []
+
+    chat_timeout = MagicMock()
+    chat_timeout.send_message_stream.side_effect = RuntimeError("504 DEADLINE_EXCEEDED")
+    chat_timeout.get_history.return_value = []
+
+    chat_ok = MagicMock()
+    chat_ok.send_message_stream.return_value = [SimpleNamespace(text="Stream "), SimpleNamespace(text="OK")]
+
+    mock_client.chats.create.side_effect = [chat_quota, chat_timeout, chat_ok]
+    retries = []
+    chunks = []
+
+    p1, p2, p3, p4 = _patch_hw_and_client(mock_client)
+    with p1, p2, p3, p4:
+        ag = GeminiAgent(confirm_callback=lambda msg: True)
+        out = ag.invia_stream("test", on_chunk=chunks.append, on_retry=retries.append)
+        assert out == "Stream OK"
+        assert chunks == ["Stream ", "OK"]
+        assert len(retries) == 2
+
+        # Verifica nuovi tool registrati e wrapper HITL Game Mode
+        tools_map = {getattr(fn, "__name__", ""): fn for fn in ag._config_chat.tools}
+        assert "stato_ottimizzazioni_gaming" in tools_map
+        assert "stato_game_mode_windows" in tools_map
+        with patch("modules.tools.attiva_game_mode_windows", return_value="GM_ON") as m_gm_on, \
+             patch("modules.tools.ripristina_game_mode_windows", return_value="GM_OFF") as m_gm_off:
+            assert tools_map["attiva_game_mode_windows"]() == "GM_ON"
+            assert tools_map["ripristina_game_mode_windows"]() == "GM_OFF"
+            m_gm_on.assert_called_once()
+            m_gm_off.assert_called_once()
+
+        # Se lo streaming fallisce dopo aver ricevuto chunk parziali, restituisce il testo parziale
+        def _partial_stream(_txt):
+            yield SimpleNamespace(text="Parziale")
+            raise RuntimeError("503 UNAVAILABLE")
+
+        chat_ok.send_message_stream.side_effect = _partial_stream
+        assert ag.invia_stream("test parziale") == "Parziale"
+
+    # Negazione HITL su Game Mode
+    with p1, p2, p3, p4:
+        ag_no = GeminiAgent(confirm_callback=lambda msg: False)
+        t_no = {getattr(fn, "__name__", ""): fn for fn in ag_no._config_chat.tools}
+        with patch("modules.tools.attiva_game_mode_windows") as m_no1, \
+             patch("modules.tools.ripristina_game_mode_windows") as m_no2:
+            assert "annullata" in t_no["attiva_game_mode_windows"]().lower()
+            assert "annullata" in t_no["ripristina_game_mode_windows"]().lower()
+            m_no1.assert_not_called()
+            m_no2.assert_not_called()
+

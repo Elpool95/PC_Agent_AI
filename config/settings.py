@@ -211,6 +211,11 @@ def valida_e_normalizza_settings(valori: dict) -> tuple[bool, dict, str]:
     if disk_w >= disk_c:
         return False, {}, "DISK_WARN deve essere inferiore a DISK_CRIT."
 
+    ping_w = puliti.get("PING_WARN_MS", PING_WARN_MS)
+    ping_c = puliti.get("PING_CRIT_MS", PING_CRIT_MS)
+    if ping_w >= ping_c:
+        return False, {}, "PING_WARN_MS deve essere inferiore a PING_CRIT_MS."
+
     return True, puliti, "OK"
 
 
