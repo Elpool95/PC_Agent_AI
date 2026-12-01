@@ -648,6 +648,32 @@ class PCAgentGUI:
                 else:
                     msg = "Creazione regola Firewall LHM annullata dall'utente."
 
+        elif bid == "net":
+            st_net = tools.stato_ottimizzazione_rete()
+            if st_net.get("attivo"):
+                if self._chiedi_conferma_utente(
+                    "Net Tuning (No Network Throttling + Nagle OFF + NIC Power Saving OFF) è attivo.\n\n"
+                    "Vuoi ripristinare le impostazioni di rete Windows predefinite? "
+                    "Richiederà conferma UAC (User Account Control / permessi Admin)."
+                ):
+                    msg = tools.ripristina_ottimizzazione_rete()
+                    uac_refresh = True
+                else:
+                    msg = "Ripristino Net Tuning annullato dall'utente."
+            else:
+                if self._chiedi_conferma_utente(
+                    "Vuoi attivare Net Tuning per stabilizzare il ping ed eliminare il Network Throttling?\n\n"
+                    "- NetworkThrottlingIndex = OFF (0xFFFFFFFF)\n"
+                    "- SystemResponsiveness = 0\n"
+                    "- Algoritmo di Nagle OFF (TCPNoDelay + TcpAckFrequency)\n"
+                    "- Risparmio energetico / EEE scheda di rete OFF\n\n"
+                    "Richiederà 1 conferma UAC (User Account Control) ed è completamente reversibile."
+                ):
+                    msg = tools.attiva_ottimizzazione_rete()
+                    uac_refresh = True
+                else:
+                    msg = "Attivazione Net Tuning annullata dall'utente."
+
         if msg:
             self.root.after(0, self.aggiungi_testo, "Sistema", f"{msg}\n")
         self._aggiorna_barra_gaming_async()
@@ -995,6 +1021,7 @@ class PCAgentGUI:
         servizi_da_pausare: list[str] = []
         vuole_hags = False
         vuole_standby_uac = False
+        vuole_net_tuning = False
 
         attivi = tools.servizi_gaming_attivi()
         hdd_list = checkup.get("hdd_rilevati") or []
@@ -1141,12 +1168,26 @@ class PCAgentGUI:
                     f"Standby List RAM ({sb_mb} MB) lasciata invariata su scelta utente ○.\n"
                 )
 
-        uac_count = int(bool(servizi_da_pausare)) + int(vuole_hags) + int(vuole_standby_uac)
+        st_net = tools.stato_ottimizzazione_rete()
+        if not st_net.get("attivo"):
+            if self._chiedi_conferma_utente(
+                "Vuoi attivare anche Net Tuning (No Network Throttling, Nagle OFF, NIC EEE/Power Saving OFF) "
+                "per rendere il ping più stabile?\n\nVerrà eseguito nello stesso prompt UAC ed è reversibile con 'Balance'."
+            ):
+                vuole_net_tuning = True
+            else:
+                self.root.after(
+                    0, self.aggiungi_testo, "Sistema",
+                    "Net Tuning lasciato standard su scelta utente ○.\n"
+                )
+
+        uac_count = int(bool(servizi_da_pausare)) + int(vuole_hags) + int(vuole_standby_uac) + int(vuole_net_tuning)
         if uac_count >= 2:
             res_batch = tools.esegui_batch_uac_gaming(
                 servizi=servizi_da_pausare,
                 abilita_hags_flag=vuole_hags,
                 pulisci_standby=vuole_standby_uac,
+                ottimizza_rete=vuole_net_tuning,
             )
             if res_batch.get("messaggio"):
                 self.root.after(0, self.aggiungi_testo, "Sistema", f"{res_batch['messaggio']}\n")
@@ -1159,14 +1200,19 @@ class PCAgentGUI:
         elif vuole_standby_uac:
             res_sb = tools.pulisci_standby_list_ram(consenti_uac=True)
             self.root.after(0, self.aggiungi_testo, "Sistema", f"{res_sb['messaggio']}\n")
+        elif vuole_net_tuning:
+            res_net = tools.attiva_ottimizzazione_rete()
+            self.root.after(0, self.aggiungi_testo, "Sistema", f"{res_net}\n")
 
         self._aggiorna_barra_gaming_async()
 
     def azione_bilanciato_locale(self):
         res = tools.ripristina_modalita_bilanciata()
         res_svc = tools.riavvia_servizi_gaming() if tools.ha_servizi_gaming_in_pausa() else ""
+        res_net = tools.ripristina_ottimizzazione_rete() if tools.ha_ottimizzazione_rete_attiva() else ""
         self.root.after(0, self._imposta_stato_modalita, "bilanciato")
-        testo = f"{res}\n{res_svc}\n" if res_svc else f"{res}\n"
+        parti = [p for p in (res, res_svc, res_net) if p]
+        testo = "\n".join(parti) + "\n"
         self.root.after(0, self.aggiungi_testo, "Sistema", testo)
         self._aggiorna_barra_gaming_async()
 

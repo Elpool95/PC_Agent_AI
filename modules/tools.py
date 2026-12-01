@@ -1989,6 +1989,8 @@ _DEFAULT_SERVICE_START_TYPES: dict[str, str] = {
     "lfsvc": "demand",
     "BDESVC": "demand",
     "WerSvc": "demand",
+    "DoSvc": "delayed-auto",
+    "BITS": "delayed-auto",
 }
 
 
@@ -2107,7 +2109,258 @@ GAMING_BADGE_TOOLTIPS: dict[str, str] = {
         "Gestione alimentazione = Preferisci prestazioni massime.\n"
         "Clicca per attivare o ripristinare i default driver (zero UAC)."
     ),
+    "net": (
+        "Net Tuning (Anti-Jitter & No Throttling): disattiva Windows NetworkThrottlingIndex (0xFFFFFFFF), "
+        "imposta SystemResponsiveness=0, disattiva l'algoritmo di Nagle (TCPNoDelay / TcpAckFrequency) "
+        "e disabilita il risparmio energetico/EEE della scheda di rete attiva.\n"
+        "Clicca per attivare o ripristinare i default (richiede 1 UAC — User Account Control)."
+    ),
 }
+
+
+_MMCSS_PROFILE_SUBKEY = r"SOFTWARE\Microsoft\Windows NT\CurrentVersion\Multimedia\SystemProfile"
+_TCPIP_INTERFACES_SUBKEY = r"SYSTEM\CurrentControlSet\Services\Tcpip\Parameters\Interfaces"
+_NET_GUID_RE = re.compile(
+    r"^\{[0-9A-Fa-f]{8}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{12}\}$"
+)
+_NET_THROTTLING_DISABLED = 0xFFFFFFFF
+
+
+def _valida_guid_rete(guid: str) -> bool:
+    """Valida rigorosamente un GUID di interfaccia di rete Windows contro command injection."""
+    return isinstance(guid, str) and bool(_NET_GUID_RE.match(guid.strip()))
+
+
+def _leggi_mmcss_dword(nome_valore: str) -> int | None:
+    """Legge un DWORD dalla chiave HKLM MMCSS SystemProfile senza UAC."""
+    try:
+        with winreg.OpenKey(winreg.HKEY_LOCAL_MACHINE, _MMCSS_PROFILE_SUBKEY, 0, winreg.KEY_READ) as key:
+            val, _ = winreg.QueryValueEx(key, nome_valore)
+            return int(val) & 0xFFFFFFFF
+    except (FileNotFoundError, OSError, ValueError, TypeError):
+        return None
+
+
+def _trova_guid_interfacce_rete_attive() -> list[str]:
+    """Rileva dinamicamente i GUID delle interfacce TCP/IP con IP valido (escluse 0.0.0.0 e 169.254.*)."""
+    guids: list[str] = []
+    try:
+        with winreg.OpenKey(winreg.HKEY_LOCAL_MACHINE, _TCPIP_INTERFACES_SUBKEY, 0, winreg.KEY_READ) as root_key:
+            idx = 0
+            while True:
+                try:
+                    sub_name = winreg.EnumKey(root_key, idx)
+                except OSError:
+                    break
+                idx += 1
+                if not _valida_guid_rete(sub_name):
+                    continue
+                try:
+                    with winreg.OpenKey(root_key, sub_name, 0, winreg.KEY_READ) as iface_key:
+                        ip_val = ""
+                        for field in ("DhcpIPAddress", "IPAddress"):
+                            try:
+                                raw, _ = winreg.QueryValueEx(iface_key, field)
+                                if isinstance(raw, list):
+                                    cand = next((str(x).strip() for x in raw if str(x).strip()), "")
+                                else:
+                                    cand = str(raw or "").strip()
+                                if cand and cand != "0.0.0.0" and not cand.startswith("169.254."):  # nosec B104
+                                    ip_val = cand
+                                    break
+                            except FileNotFoundError:
+                                continue
+                        if ip_val:
+                            guids.append(sub_name)
+                except OSError:
+                    continue
+    except OSError:
+        pass
+    return guids
+
+
+def _leggi_nagle_interfaccia(guid: str) -> tuple[int | None, int | None]:
+    """Legge (TcpAckFrequency, TCPNoDelay) per un GUID interfaccia validato."""
+    if not _valida_guid_rete(guid):
+        return None, None
+    ack_val: int | None = None
+    nodelay_val: int | None = None
+    try:
+        with winreg.OpenKey(
+            winreg.HKEY_LOCAL_MACHINE, f"{_TCPIP_INTERFACES_SUBKEY}\\{guid}", 0, winreg.KEY_READ
+        ) as key:
+            for field, is_ack in (("TcpAckFrequency", True), ("TCPNoDelay", False)):
+                try:
+                    val, _ = winreg.QueryValueEx(key, field)
+                    if is_ack:
+                        ack_val = int(val)
+                    else:
+                        nodelay_val = int(val)
+                except (FileNotFoundError, ValueError, TypeError):
+                    pass
+    except OSError:
+        pass
+    return ack_val, nodelay_val
+
+
+def stato_ottimizzazione_rete() -> dict:
+    """Restituisce lo stato delle ottimizzazioni di rete anti-jitter (NetworkThrottlingIndex + Nagle)."""
+    throt_val = _leggi_mmcss_dword("NetworkThrottlingIndex")
+    resp_val = _leggi_mmcss_dword("SystemResponsiveness")
+    throttling_off = throt_val == _NET_THROTTLING_DISABLED
+
+    interfacce = _trova_guid_interfacce_rete_attive()
+    if interfacce:
+        nagle_off = all(_leggi_nagle_interfaccia(g) == (1, 1) for g in interfacce)
+    else:
+        nagle_off = False
+
+    attivo = throttling_off and (nagle_off or not interfacce)
+    return {
+        "attivo": attivo,
+        "throttling_off": throttling_off,
+        "nagle_off": nagle_off,
+        "network_throttling_index": throt_val,
+        "system_responsiveness": resp_val,
+        "interfacce": interfacce,
+    }
+
+
+def ha_ottimizzazione_rete_attiva() -> bool:
+    """True se risulta salvato uno snapshot di Net Tuning applicato da PC Agent AI."""
+    stato = _carica_gaming_state()
+    return isinstance(stato.get("net_tuning_snapshot"), dict) and bool(stato["net_tuning_snapshot"])
+
+
+def _prepara_comandi_ottimizzazione_rete(attiva: bool) -> tuple[list[str], dict]:
+    """Costruisce i comandi PowerShell/reg.exe sicuri per attivare o ripristinare il Net Tuning."""
+    stato = _carica_gaming_state()
+    comandi: list[str] = []
+
+    if attiva:
+        snap_esistente = stato.get("net_tuning_snapshot")
+        if isinstance(snap_esistente, dict) and snap_esistente:
+            snapshot = dict(snap_esistente)
+        else:
+            interfacce = _trova_guid_interfacce_rete_attive()
+            iface_snap: dict[str, dict[str, int | None]] = {}
+            for g in interfacce:
+                ack_v, nd_v = _leggi_nagle_interfaccia(g)
+                iface_snap[g] = {"TcpAckFrequency": ack_v, "TCPNoDelay": nd_v}
+            snapshot = {
+                "NetworkThrottlingIndex": _leggi_mmcss_dword("NetworkThrottlingIndex"),
+                "SystemResponsiveness": _leggi_mmcss_dword("SystemResponsiveness"),
+                "interfaces": iface_snap,
+            }
+
+        comandi.append(
+            f'reg.exe add "HKLM\\{_MMCSS_PROFILE_SUBKEY}" '
+            f'/v NetworkThrottlingIndex /t REG_DWORD /d {_NET_THROTTLING_DISABLED} /f | Out-Null'
+        )
+        comandi.append(
+            f'reg.exe add "HKLM\\{_MMCSS_PROFILE_SUBKEY}" '
+            '/v SystemResponsiveness /t REG_DWORD /d 0 /f | Out-Null'
+        )
+        for guid in (snapshot.get("interfaces") or {}).keys():
+            if not _valida_guid_rete(guid):
+                continue
+            comandi.append(
+                f'reg.exe add "HKLM\\{_TCPIP_INTERFACES_SUBKEY}\\{guid}" '
+                '/v TcpAckFrequency /t REG_DWORD /d 1 /f | Out-Null'
+            )
+            comandi.append(
+                f'reg.exe add "HKLM\\{_TCPIP_INTERFACES_SUBKEY}\\{guid}" '
+                '/v TCPNoDelay /t REG_DWORD /d 1 /f | Out-Null'
+            )
+        comandi.append(
+            "Get-NetAdapter -Physical -ErrorAction SilentlyContinue | Where-Object { $_.Status -eq 'Up' } | "
+            "ForEach-Object { "
+            "Disable-NetAdapterPowerManagement -Name $_.Name -ErrorAction SilentlyContinue; "
+            "Set-NetAdapterAdvancedProperty -Name $_.Name "
+            "-RegistryKeyword '*EEE','EEE','AdvancedEEE','GreenEthernet','PowerSavingMode','UltraLowPowerMode' "
+            "-RegistryValue 0 -NoRestart -ErrorAction SilentlyContinue }"
+        )
+        return comandi, snapshot
+
+    # Ripristino ai valori salvati (o default sicuri di Windows: Throttling=10, SystemResponsiveness=20)
+    snapshot = stato.get("net_tuning_snapshot") if isinstance(stato.get("net_tuning_snapshot"), dict) else {}
+    orig_throt = snapshot.get("NetworkThrottlingIndex")
+    orig_throt_val = int(orig_throt) if isinstance(orig_throt, int) and 0 <= orig_throt <= _NET_THROTTLING_DISABLED else 10
+    orig_resp = snapshot.get("SystemResponsiveness")
+    orig_resp_val = int(orig_resp) if isinstance(orig_resp, int) and 0 <= orig_resp <= 100 else 20
+
+    comandi.append(
+        f'reg.exe add "HKLM\\{_MMCSS_PROFILE_SUBKEY}" '
+        f'/v NetworkThrottlingIndex /t REG_DWORD /d {orig_throt_val} /f | Out-Null'
+    )
+    comandi.append(
+        f'reg.exe add "HKLM\\{_MMCSS_PROFILE_SUBKEY}" '
+        f'/v SystemResponsiveness /t REG_DWORD /d {orig_resp_val} /f | Out-Null'
+    )
+
+    iface_map = snapshot.get("interfaces") if isinstance(snapshot.get("interfaces"), dict) else {}
+    if not iface_map:
+        iface_map = {g: {"TcpAckFrequency": None, "TCPNoDelay": None} for g in _trova_guid_interfacce_rete_attive()}
+
+    for guid, vals in iface_map.items():
+        if not _valida_guid_rete(guid):
+            continue
+        vals_dict = vals if isinstance(vals, dict) else {}
+        for field in ("TcpAckFrequency", "TCPNoDelay"):
+            prev = vals_dict.get(field)
+            if isinstance(prev, int) and 0 <= prev <= 255:
+                comandi.append(
+                    f'reg.exe add "HKLM\\{_TCPIP_INTERFACES_SUBKEY}\\{guid}" '
+                    f'/v {field} /t REG_DWORD /d {prev} /f | Out-Null'
+                )
+            else:
+                comandi.append(
+                    f'reg.exe delete "HKLM\\{_TCPIP_INTERFACES_SUBKEY}\\{guid}" '
+                    f'/v {field} /f 2>$null | Out-Null'
+                )
+
+    comandi.append(
+        "Get-NetAdapter -Physical -ErrorAction SilentlyContinue | Where-Object { $_.Status -eq 'Up' } | "
+        "ForEach-Object { Enable-NetAdapterPowerManagement -Name $_.Name -ErrorAction SilentlyContinue }"
+    )
+    return comandi, snapshot
+
+
+def attiva_ottimizzazione_rete() -> str:
+    """Attiva Net Tuning (No Network Throttling, Nagle OFF, NIC Power Saving/EEE OFF) con 1 solo UAC."""
+    comandi, snapshot = _prepara_comandi_ottimizzazione_rete(attiva=True)
+    parametri = f'-NoProfile -WindowStyle Hidden -Command "{"; ".join(comandi)}"'
+    try:
+        ret = ctypes.windll.shell32.ShellExecuteW(None, "runas", "powershell.exe", parametri, None, 0)
+        if ret > 32:
+            stato = _carica_gaming_state()
+            stato["net_tuning_snapshot"] = snapshot
+            _salva_gaming_state(stato)
+            n_if = len(snapshot.get("interfaces") or {})
+            return (
+                f"Net Tuning attivato (UAC confermato): NetworkThrottlingIndex OFF, SystemResponsiveness=0, "
+                f"Nagle OFF su {n_if} interfacce e risparmio energetico/EEE NIC disabilitato ●."
+            )
+        return "Attivazione Net Tuning annullata dall'utente nella finestra UAC ○."
+    except Exception as exc:
+        return f"Errore durante l'attivazione del Net Tuning: {exc}"
+
+
+def ripristina_ottimizzazione_rete() -> str:
+    """Ripristina le impostazioni di rete Windows originali (NetworkThrottling, Nagle, NIC Power Management)."""
+    comandi, _ = _prepara_comandi_ottimizzazione_rete(attiva=False)
+    parametri = f'-NoProfile -WindowStyle Hidden -Command "{"; ".join(comandi)}"'
+    try:
+        ret = ctypes.windll.shell32.ShellExecuteW(None, "runas", "powershell.exe", parametri, None, 0)
+        if ret > 32:
+            stato = _carica_gaming_state()
+            if "net_tuning_snapshot" in stato:
+                stato.pop("net_tuning_snapshot", None)
+                _salva_gaming_state(stato)
+            return "Net Tuning ripristinato ai valori Windows predefiniti (UAC confermato) ○."
+        return "Ripristino Net Tuning annullato dall'utente nella finestra UAC."
+    except Exception as exc:
+        return f"Errore durante il ripristino del Net Tuning: {exc}"
 
 
 def stato_ottimizzazioni_gaming() -> dict:
@@ -2127,6 +2380,8 @@ def stato_ottimizzazioni_gaming() -> dict:
     vbs_on = vbs_info.get("attivo")
     lhm_sec = stato_sicurezza_lhm()
     lhm_locked = bool(lhm_sec.get("protetto_firewall"))
+    net_tune = stato_ottimizzazione_rete()
+    net_opt = bool(net_tune.get("attivo"))
     mon = info_monitor_principale()
     dldsr_on = bool(mon.get("dldsr_attivo", False))
     dldsr_res = mon.get("risoluzioni_dldsr", [])
@@ -2170,6 +2425,13 @@ def stato_ottimizzazioni_gaming() -> dict:
     else:
         nv_tune_txt = "NV Tuning: OFF ○"
 
+    if net_opt:
+        net_txt = "Net Tuning: OPT ●"
+    elif net_tune.get("throttling_off"):
+        net_txt = "Net Tuning: NoThrot ◐"
+    else:
+        net_txt = "Net Tuning: STD ○"
+
     if timer_ms is not None:
         timer_txt = f"Timer: {timer_ms:.2f}ms {'●' if timer_opt else '○'}"
     else:
@@ -2206,6 +2468,7 @@ def stato_ottimizzazioni_gaming() -> dict:
         _badge("vbs", vbs_txt, vbs_on is False),
         _badge("lhm", lhm_txt, lhm_locked),
         _badge("nv_tuning", nv_tune_txt, bool(nv_tune.get("attivo"))),
+        _badge("net", net_txt, net_opt),
     ]
 
     attivi_count = sum([
@@ -2217,6 +2480,7 @@ def stato_ottimizzazioni_gaming() -> dict:
         physx_auto is False,
         vbs_on is False,
         bool(nv_tune.get("attivo")),
+        net_opt,
     ])
     colore = "#81c784" if attivi_count >= 4 else ("#ffb74d" if attivi_count >= 1 else "#9e9e9e")
 
@@ -2236,10 +2500,13 @@ def stato_ottimizzazioni_gaming() -> dict:
         "vbs_hvci_attivo": vbs_on,
         "lhm_locked": lhm_locked,
         "nv_tuning_attivo": bool(nv_tune.get("attivo")),
+        "net_tuning_attivo": net_opt,
+        "net_throttling_off": bool(net_tune.get("throttling_off")),
+        "net_nagle_off": bool(net_tune.get("nagle_off")),
         "dldsr_attivo": dldsr_on,
         "risoluzioni_dldsr": dldsr_res,
         "badges": badges,
-        "testo_barra": f"Gaming: {fps_txt} | {timer_txt} | {standby_txt} | {svc_txt} | {hags_txt} | {dldsr_txt} | {physx_txt} | {vbs_txt} | {lhm_txt} | {nv_tune_txt}",
+        "testo_barra": f"Gaming: {fps_txt} | {timer_txt} | {standby_txt} | {svc_txt} | {hags_txt} | {dldsr_txt} | {physx_txt} | {vbs_txt} | {lhm_txt} | {nv_tune_txt} | {net_txt}",
         "colore": colore,
     }
 
@@ -2333,10 +2600,11 @@ def esegui_batch_uac_gaming(
     servizi: list[str] | None = None,
     abilita_hags_flag: bool = False,
     pulisci_standby: bool = False,
+    ottimizza_rete: bool = False,
 ) -> dict:
     """Esegue in un unico prompt UAC (User Account Control) le azioni elevate confermate in Gaming Mode."""
     candidati = [s for s in (servizi or []) if s in GAMING_PAUSABLE_SERVICES]
-    if not candidati and not abilita_hags_flag and not pulisci_standby:
+    if not candidati and not abilita_hags_flag and not pulisci_standby and not ottimizza_rete:
         return {"eseguito": False, "messaggio": ""}
 
     comandi: list[str] = []
@@ -2344,6 +2612,7 @@ def esegui_batch_uac_gaming(
     stato = _carica_gaming_state()
     saved_types = stato.get("servizi_start_type")
     start_types: dict[str, str] = dict(saved_types) if isinstance(saved_types, dict) else {}
+    net_snapshot: dict | None = None
 
     if candidati:
         for s in candidati:
@@ -2360,6 +2629,11 @@ def esegui_batch_uac_gaming(
             "/v HwSchMode /t REG_DWORD /d 2 /f | Out-Null"
         )
         descrizioni.append("HAGS abilitato (richiede riavvio PC)")
+
+    if ottimizza_rete:
+        net_cmds, net_snapshot = _prepara_comandi_ottimizzazione_rete(attiva=True)
+        comandi.extend(net_cmds)
+        descrizioni.append("Net Tuning attivo (No Throttling + Nagle OFF + NIC EEE OFF)")
 
     standby_in_process = False
     if pulisci_standby:
@@ -2384,12 +2658,18 @@ def esegui_batch_uac_gaming(
     try:
         ret = ctypes.windll.shell32.ShellExecuteW(None, "runas", "powershell.exe", parametri, BASE_DIR, 0)
         if ret > 32:
+            salva_stato = False
             if candidati:
                 for s in candidati:
                     if s not in _SERVIZI_IN_PAUSA:
                         _SERVIZI_IN_PAUSA.append(s)
                 stato["servizi_in_pausa"] = _servizi_salvati_da_riavviare()
                 stato["servizi_start_type"] = start_types
+                salva_stato = True
+            if ottimizza_rete and net_snapshot is not None:
+                stato["net_tuning_snapshot"] = net_snapshot
+                salva_stato = True
+            if salva_stato:
                 _salva_gaming_state(stato)
             return {
                 "eseguito": True,

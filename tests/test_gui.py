@@ -244,6 +244,7 @@ def test_gui_local_actions_and_chat_flow(gui_app):
          patch("modules.tools.servizi_gaming_attivi", return_value=["WSearch"]), \
          patch("modules.tools._leggi_hags_attivo", return_value=False), \
          patch("modules.tools._leggi_physx_auto", return_value=False), \
+         patch("modules.tools.stato_ottimizzazione_rete", return_value={"attivo": False}), \
          patch.object(app, "_chiedi_conferma_utente", return_value=True), \
          patch("modules.tools.esegui_batch_uac_gaming", return_value={"eseguito": True, "messaggio": "Batch UAC (User Account Control) confermato (1 solo prompt): Servizi in pausa OK | HAGS abilitato OK ●."}) as mock_batch:
         app.azione_gaming_locale()
@@ -253,7 +254,9 @@ def test_gui_local_actions_and_chat_flow(gui_app):
         assert "Check-up OK" in txt
         assert "Servizi in pausa OK" in txt
         assert "HAGS abilitato OK" in txt
-        mock_batch.assert_called_once_with(servizi=["WSearch"], abilita_hags_flag=True, pulisci_standby=False)
+        mock_batch.assert_called_once_with(
+            servizi=["WSearch"], abilita_hags_flag=True, pulisci_standby=False, ottimizza_rete=True
+        )
         assert "DLDSR: ATTIVO ●" in txt
         assert "PhysX NVIDIA: GPU dedicata ●" in txt
         assert "Isolamento core): OFF ●" in txt
@@ -736,6 +739,34 @@ def test_windows_tray_icon_run_loop_e_start():
         mock_u32.CreateWindowExW.return_value = 0
         tray._run_loop()
         assert tray.active is False
+
+
+def test_badge_net_tuning_toggle(gui_app):
+    app, root, _ = gui_app
+
+    # Attivazione dal badge net (confermata)
+    with patch("modules.tools.stato_ottimizzazione_rete", return_value={"attivo": False}), \
+         patch.object(app, "_chiedi_conferma_utente", return_value=True), \
+         patch("modules.tools.attiva_ottimizzazione_rete", return_value="Net Tuning attivato ●.") as mock_on, \
+         patch.object(app, "_aggiorna_barra_gaming_async"):
+        app._toggle_gaming_badge("net")
+    mock_on.assert_called_once()
+
+    # Ripristino dal badge net (confermato)
+    with patch("modules.tools.stato_ottimizzazione_rete", return_value={"attivo": True}), \
+         patch.object(app, "_chiedi_conferma_utente", return_value=True), \
+         patch("modules.tools.ripristina_ottimizzazione_rete", return_value="Net Tuning ripristinato ○.") as mock_off, \
+         patch.object(app, "_aggiorna_barra_gaming_async"):
+        app._toggle_gaming_badge("net")
+    mock_off.assert_called_once()
+
+    # Annullamento utente -> nessuna azione UAC
+    with patch("modules.tools.stato_ottimizzazione_rete", return_value={"attivo": False}), \
+         patch.object(app, "_chiedi_conferma_utente", return_value=False), \
+         patch("modules.tools.attiva_ottimizzazione_rete") as mock_no, \
+         patch.object(app, "_aggiorna_barra_gaming_async"):
+        app._toggle_gaming_badge("net")
+    mock_no.assert_not_called()
 
 
 

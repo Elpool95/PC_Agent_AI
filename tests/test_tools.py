@@ -781,6 +781,7 @@ def test_stato_ottimizzazioni_gaming():
          patch("modules.tools._leggi_physx_auto", return_value=False), \
          patch("modules.tools._leggi_stato_vbs_hvci", return_value={"vbs_attivo": False, "hvci_attivo": False, "attivo": False}), \
          patch("modules.tools.stato_sicurezza_lhm", return_value={"attivo": True, "esposto_lan": True, "protetto_firewall": True, "sicuro": True}), \
+         patch("modules.tools.stato_ottimizzazione_rete", return_value={"attivo": True, "throttling_off": True, "nagle_off": True}), \
          patch("modules.tools.leggi_timer_resolution_ms", return_value=0.5), \
          patch("modules.tools.leggi_memoria_standby", return_value={"standby_mb": 420, "free_mb": 4096}), \
          patch("modules.tools.info_monitor_principale", return_value={"dldsr_attivo": True, "risoluzioni_dldsr": ["3413x1440"]}):
@@ -795,7 +796,8 @@ def test_stato_ottimizzazioni_gaming():
     assert "VBS/CoreIso: OFF ●" in st_on["testo_barra"]
     assert "LHM Lock: ON ●" in st_on["testo_barra"]
     assert "NV Tuning: LL+MaxP ●" in st_on["testo_barra"]
-    assert len(st_on["badges"]) == 10
+    assert "Net Tuning: OPT ●" in st_on["testo_barra"]
+    assert len(st_on["badges"]) == 11
     assert st_on["colore"] == "#81c784"
     for b in st_on["badges"]:
         assert b["attivo"] is True
@@ -812,6 +814,7 @@ def test_stato_ottimizzazioni_gaming():
          patch("modules.tools._leggi_physx_auto", return_value=True), \
          patch("modules.tools._leggi_stato_vbs_hvci", return_value={"vbs_attivo": True, "hvci_attivo": True, "attivo": True}), \
          patch("modules.tools.stato_sicurezza_lhm", return_value={"attivo": True, "esposto_lan": True, "protetto_firewall": False, "sicuro": False}), \
+         patch("modules.tools.stato_ottimizzazione_rete", return_value={"attivo": False, "throttling_off": False, "nagle_off": False}), \
          patch("modules.tools.leggi_timer_resolution_ms", return_value=15.63), \
          patch("modules.tools.leggi_memoria_standby", return_value={"standby_mb": 2048, "free_mb": 200}), \
          patch("modules.tools.info_monitor_principale", return_value={"dldsr_attivo": False, "risoluzioni_dldsr": []}):
@@ -826,7 +829,8 @@ def test_stato_ottimizzazioni_gaming():
     assert "VBS/CoreIso: ON ○" in st_off["testo_barra"]
     assert "LHM Lock: OFF ○" in st_off["testo_barra"]
     assert "NV Tuning: OFF ○" in st_off["testo_barra"]
-    assert len(st_off["badges"]) == 10
+    assert "Net Tuning: STD ○" in st_off["testo_barra"]
+    assert len(st_off["badges"]) == 11
     assert st_off["colore"] == "#9e9e9e"
     for b in st_off["badges"]:
         assert b["attivo"] is False
@@ -1176,5 +1180,77 @@ def test_esegui_trim_ssd_admin_and_uac():
          patch("ctypes.windll.shell32.ShellExecuteW", return_value=5):
         res_cancel = tools.esegui_trim_ssd("C")
         assert "annullata" in res_cancel.lower()
+
+
+def test_ottimizzazione_rete_anti_jitter_e_dast(tmp_path):
+    state_file = str(tmp_path / "gaming_state.json")
+    valid_guid = "{12345678-1234-5678-9ABC-1234567890AB}"
+
+    # DAST: validazione GUID anti command-injection / path traversal
+    assert tools._valida_guid_rete(valid_guid) is True
+    for bad in ("", "   ", "{123}; calc.exe", "..\\..\\System32", "{12345678-1234-5678-9ABC-1234567890AB}&whoami", None):
+        assert tools._valida_guid_rete(bad) is False
+    assert tools._leggi_nagle_interfaccia("{bad}; calc") == (None, None)
+
+    # Stato ottimizzazione rete (ottimizzato vs standard)
+    with patch("modules.tools._leggi_mmcss_dword", side_effect=[0xFFFFFFFF, 0]), \
+         patch("modules.tools._trova_guid_interfacce_rete_attive", return_value=[valid_guid]), \
+         patch("modules.tools._leggi_nagle_interfaccia", return_value=(1, 1)):
+        st = tools.stato_ottimizzazione_rete()
+    assert st["attivo"] is True
+    assert st["throttling_off"] is True
+    assert st["nagle_off"] is True
+
+    # Attivazione Net Tuning + salvataggio snapshot + ripristino
+    with patch("modules.tools.GAMING_STATE_FILE", state_file), \
+         patch("modules.tools._leggi_mmcss_dword", side_effect=[10, 20]), \
+         patch("modules.tools._trova_guid_interfacce_rete_attive", return_value=[valid_guid]), \
+         patch("modules.tools._leggi_nagle_interfaccia", return_value=(None, 0)), \
+         patch("ctypes.windll.shell32.ShellExecuteW", return_value=42) as mock_uac:
+        msg_on = tools.attiva_ottimizzazione_rete()
+        assert "attivato" in msg_on.lower()
+        assert tools.ha_ottimizzazione_rete_attiva() is True
+        cmd_on = mock_uac.call_args[0][3]
+        assert "NetworkThrottlingIndex" in cmd_on
+        assert "4294967295" in cmd_on
+        assert "SystemResponsiveness" in cmd_on
+        assert "TcpAckFrequency" in cmd_on
+        assert "TCPNoDelay" in cmd_on
+        assert "Disable-NetAdapterPowerManagement" in cmd_on
+        assert "*EEE" in cmd_on
+
+        msg_off = tools.ripristina_ottimizzazione_rete()
+        assert "ripristinato" in msg_off.lower()
+        assert tools.ha_ottimizzazione_rete_attiva() is False
+        cmd_off = mock_uac.call_args[0][3]
+        assert "/d 10 /f" in cmd_off
+        assert "/d 20 /f" in cmd_off
+        assert "delete" in cmd_off.lower()
+        assert "Enable-NetAdapterPowerManagement" in cmd_off
+
+    # UAC annullato su attivazione e ripristino + eccezione
+    with patch("modules.tools.GAMING_STATE_FILE", state_file), \
+         patch("modules.tools._trova_guid_interfacce_rete_attive", return_value=[]), \
+         patch("ctypes.windll.shell32.ShellExecuteW", return_value=5):
+        assert "annullata" in tools.attiva_ottimizzazione_rete().lower()
+        assert "annullato" in tools.ripristina_ottimizzazione_rete().lower()
+
+    with patch("modules.tools.GAMING_STATE_FILE", state_file), \
+         patch("modules.tools._trova_guid_interfacce_rete_attive", return_value=[]), \
+         patch("ctypes.windll.shell32.ShellExecuteW", side_effect=OSError("uac_fail")):
+        assert "errore" in tools.attiva_ottimizzazione_rete().lower()
+        assert "errore" in tools.ripristina_ottimizzazione_rete().lower()
+
+    # Integrazione in esegui_batch_uac_gaming con ottimizza_rete=True
+    with patch("modules.tools.GAMING_STATE_FILE", state_file), \
+         patch("modules.tools._leggi_mmcss_dword", side_effect=[10, 20]), \
+         patch("modules.tools._trova_guid_interfacce_rete_attive", return_value=[valid_guid]), \
+         patch("modules.tools._leggi_nagle_interfaccia", return_value=(None, None)), \
+         patch("ctypes.windll.shell32.ShellExecuteW", return_value=42) as mock_batch:
+        rb = tools.esegui_batch_uac_gaming(ottimizza_rete=True)
+        assert rb["eseguito"] is True
+        assert "Net Tuning" in rb["messaggio"]
+        assert tools.ha_ottimizzazione_rete_attiva() is True
+        assert "NetworkThrottlingIndex" in mock_batch.call_args[0][3]
 
 
