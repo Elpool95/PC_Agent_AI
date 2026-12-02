@@ -209,6 +209,23 @@ class GeminiAgent:
                 return "Operazione annullata dall'utente."
             return tools.ripristina_componenti_background_uwp()
 
+        def attiva_defender_scan_tuning(max_cpu_pct: int = 20) -> str:
+            """Limita la CPU delle scansioni Windows Defender (10-50%, default 20%) e abilita scansioni solo in idle (1 UAC, protezione sempre attiva) previa conferma utente."""
+            if not self._richiedi_conferma(
+                f"Ottimizzare le scansioni Windows Defender (CPU max {max_cpu_pct}%, scansioni solo a PC inattivo, protezione in tempo reale sempre attiva)?\n"
+                "Richiederà 1 conferma UAC ed è completamente reversibile."
+            ):
+                return "Operazione annullata dall'utente."
+            return tools.attiva_defender_scan_tuning(max_cpu_pct=max_cpu_pct)
+
+        def ripristina_defender_scan_tuning() -> str:
+            """Ripristina i parametri di scansione Windows Defender ai valori originali (1 UAC) previa conferma utente."""
+            if not self._richiedi_conferma(
+                "Ripristinare i parametri di scansione Windows Defender ai valori originali (richiederà 1 conferma UAC)?"
+            ):
+                return "Operazione annullata dall'utente."
+            return tools.ripristina_defender_scan_tuning()
+
         return [
             tools.analizza_sistema,
             tools.leggi_sensori_cpu,
@@ -229,6 +246,7 @@ class GeminiAgent:
             tools.stato_ram_windows_lite,
             tools.stato_game_mode_windows,
             tools.stato_componenti_background_uwp,
+            tools.stato_defender_scan_tuning,
             tools.info_versioni_sistema,
             tools.piano_energetico_attivo,
             tools.stato_sicurezza_lhm,
@@ -253,6 +271,8 @@ class GeminiAgent:
             ripristina_game_mode_windows,
             imposta_componenti_background_mai,
             ripristina_componenti_background_uwp,
+            attiva_defender_scan_tuning,
+            ripristina_defender_scan_tuning,
         ]
 
     def _costruisci_config(self):

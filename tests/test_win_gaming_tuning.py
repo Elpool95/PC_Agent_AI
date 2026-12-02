@@ -324,6 +324,42 @@ def test_componenti_background_uwp_mai_e_ripristino(tmp_path):
         assert wgt.stato_componenti_background_uwp()["tutti_su_mai"] is False
 
 
+def test_defender_scan_tuning_attiva_e_ripristina(tmp_path):
+    state_file = str(tmp_path / "gaming_state.json")
+
+    with patch("modules.win_gaming_tuning._leggi_reg_valore", side_effect=[None, None]):
+        st0 = wgt.stato_defender_scan_tuning()
+    assert st0["attivo"] is False
+    assert st0["scan_avg_cpu_load_factor"] == 50
+    assert st0["scan_only_if_idle"] is True
+
+    with patch("modules.win_gaming_tuning._leggi_reg_valore", side_effect=[20, 1]):
+        st1 = wgt.stato_defender_scan_tuning()
+    assert st1["attivo"] is True
+
+    # Attivazione con clamp sicuro (5 -> 10) e snapshot salvato
+    with patch("modules.win_gaming_tuning.GAMING_STATE_FILE", state_file), \
+         patch("modules.win_gaming_tuning._leggi_reg_valore", side_effect=[50, 1]), \
+         patch("ctypes.windll.shell32.ShellExecuteW", return_value=42) as m_uac:
+        msg_on = wgt.attiva_defender_scan_tuning(max_cpu_pct=5)
+    assert "10%" in msg_on
+    assert "-ScanAvgCPULoadFactor 10 -ScanOnlyIfIdleEnabled $true" in m_uac.call_args[0][3]
+
+    # Ripristino dallo snapshot (torna a 50%)
+    with patch("modules.win_gaming_tuning.GAMING_STATE_FILE", state_file), \
+         patch("ctypes.windll.shell32.ShellExecuteW", return_value=42) as m_uac2:
+        msg_off = wgt.ripristina_defender_scan_tuning()
+    assert "50%" in msg_off
+    assert "-ScanAvgCPULoadFactor 50 -ScanOnlyIfIdleEnabled $true" in m_uac2.call_args[0][3]
+
+    # UAC annullato
+    with patch("modules.win_gaming_tuning.GAMING_STATE_FILE", state_file), \
+         patch("ctypes.windll.shell32.ShellExecuteW", return_value=5):
+        assert "annullata" in wgt.attiva_defender_scan_tuning().lower()
+        assert "annullato" in wgt.ripristina_defender_scan_tuning().lower()
+
+
+
 
 
 

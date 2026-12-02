@@ -115,6 +115,7 @@ def test_gui_carica_info_hw_and_chiama_gemini(gui_app):
          patch("modules.tools.info_banchi_ram", return_value={"banchi": [], "frequenza_mhz": 0, "tipo": "RAM", "modalita_canale": "", "totale_gb": 0}), \
          patch("modules.agent_win11.GeminiAgent", return_value=mock_agent), \
          patch("modules.tools.stato_sicurezza_lhm", return_value={"attivo": False, "sicuro": False}), \
+         patch("modules.installer._lhm_processo_attivo", return_value=False), \
          patch("modules.installer.avvia_libre_hardware_monitor", return_value=(True, "ok")) as mock_lhm_start:
         app._carica_info_hw()
         root.update()

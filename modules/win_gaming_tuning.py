@@ -20,7 +20,9 @@ _GAME_CONFIG_STORE_SUBKEY = r"System\GameConfigStore"
 _GAMEDVR_SUBKEY = r"SOFTWARE\Microsoft\Windows\CurrentVersion\GameDVR"
 _DWM_SUBKEY = r"SOFTWARE\Microsoft\Windows\Dwm"
 _PCI_ENUM_SUBKEY = r"SYSTEM\CurrentControlSet\Enum\PCI"
+_EXPLORER_SUBKEY = r"Software\Microsoft\Windows\CurrentVersion\Explorer"
 _EXPLORER_ADV_SUBKEY = r"Software\Microsoft\Windows\CurrentVersion\Explorer\Advanced"
+_DEFENDER_SCAN_SUBKEY = r"SOFTWARE\Microsoft\Windows Defender\Scan"
 _BG_APPS_SUBKEY = r"Software\Microsoft\Windows\CurrentVersion\BackgroundAccessApplications"
 _SEARCH_SUBKEY = r"Software\Microsoft\Windows\CurrentVersion\Search"
 _SEARCH_SETTINGS_SUBKEY = r"Software\Microsoft\Windows\CurrentVersion\SearchSettings"
@@ -492,12 +494,16 @@ def _scrivi_hkcu_dword(subkey: str, nome: str, valore: int | None) -> None:
 
 
 def stato_ram_windows_lite() -> dict:
-    """Verifica lo stato del profilo RAM & Windows Lite (Widget OFF, App UWP BG OFF, Search Lite, Edge Preload OFF)."""
+    """Verifica lo stato del profilo RAM & Windows Lite (Widget OFF, App UWP BG OFF, Search Lite, Explorer Lite, Edge Preload OFF)."""
     taskbar_da = _leggi_reg_valore(winreg.HKEY_CURRENT_USER, _EXPLORER_ADV_SUBKEY, "TaskbarDa")
     bg_global = _leggi_reg_valore(winreg.HKEY_CURRENT_USER, _BG_APPS_SUBKEY, "GlobalUserDisabled")
     bg_search = _leggi_reg_valore(winreg.HKEY_CURRENT_USER, _SEARCH_SUBKEY, "BackgroundAppGlobalToggle")
     dyn_search = _leggi_reg_valore(winreg.HKEY_CURRENT_USER, _SEARCH_SETTINGS_SUBKEY, "IsDynamicSearchBoxEnabled")
     no_web_sugg = _leggi_reg_valore(winreg.HKEY_CURRENT_USER, _EXPLORER_POL_SUBKEY, "DisableSearchBoxSuggestions")
+    sync_notif = _leggi_reg_valore(winreg.HKEY_CURRENT_USER, _EXPLORER_ADV_SUBKEY, "ShowSyncProviderNotifications")
+    show_rec = _leggi_reg_valore(winreg.HKEY_CURRENT_USER, _EXPLORER_ADV_SUBKEY, "ShowRecommendations")
+    show_freq = _leggi_reg_valore(winreg.HKEY_CURRENT_USER, _EXPLORER_SUBKEY, "ShowFrequent")
+    show_recent = _leggi_reg_valore(winreg.HKEY_CURRENT_USER, _EXPLORER_SUBKEY, "ShowRecent")
     allow_news = _leggi_reg_valore(winreg.HKEY_LOCAL_MACHINE, _DSH_POL_SUBKEY, "AllowNewsAndInterests")
     edge_boost = _leggi_reg_valore(winreg.HKEY_LOCAL_MACHINE, _EDGE_POL_SUBKEY, "StartupBoostEnabled")
     edge_bg = _leggi_reg_valore(winreg.HKEY_LOCAL_MACHINE, _EDGE_POL_SUBKEY, "BackgroundModeEnabled")
@@ -505,10 +511,11 @@ def stato_ram_windows_lite() -> dict:
     widgets_off = (taskbar_da == 0) or (allow_news == 0)
     bg_apps_off = (bg_global == 1) and (bg_search in (0, None))
     search_lite = (dyn_search == 0) or (no_web_sugg == 1)
+    explorer_lite = (sync_notif == 0) and (show_rec in (0, None)) and (show_freq == 0) and (show_recent == 0)
     edge_preload_off = (edge_boost == 0) and (edge_bg == 0)
 
     attivo = widgets_off and bg_apps_off and search_lite
-    parziale = widgets_off or bg_apps_off or search_lite or edge_preload_off
+    parziale = widgets_off or bg_apps_off or search_lite or explorer_lite or edge_preload_off
 
     return {
         "attivo": attivo,
@@ -516,12 +523,17 @@ def stato_ram_windows_lite() -> dict:
         "widgets_off": widgets_off,
         "bg_apps_off": bg_apps_off,
         "search_lite": search_lite,
+        "explorer_lite": explorer_lite,
         "edge_preload_off": edge_preload_off,
         "TaskbarDa": taskbar_da,
         "GlobalUserDisabled": bg_global,
         "BackgroundAppGlobalToggle": bg_search,
         "IsDynamicSearchBoxEnabled": dyn_search,
         "DisableSearchBoxSuggestions": no_web_sugg,
+        "ShowSyncProviderNotifications": sync_notif,
+        "ShowRecommendations": show_rec,
+        "ShowFrequent": show_freq,
+        "ShowRecent": show_recent,
         "AllowNewsAndInterests": allow_news,
         "StartupBoostEnabled": edge_boost,
         "BackgroundModeEnabled": edge_bg,
@@ -554,6 +566,8 @@ def attiva_ram_windows_lite(includi_policy_sistema: bool = True) -> str:
             k: cur.get(k) for k in (
                 "TaskbarDa", "GlobalUserDisabled", "BackgroundAppGlobalToggle",
                 "IsDynamicSearchBoxEnabled", "DisableSearchBoxSuggestions",
+                "ShowSyncProviderNotifications", "ShowRecommendations",
+                "ShowFrequent", "ShowRecent",
                 "AllowNewsAndInterests", "StartupBoostEnabled", "BackgroundModeEnabled",
             )
         }
@@ -564,6 +578,10 @@ def attiva_ram_windows_lite(includi_policy_sistema: bool = True) -> str:
     _scrivi_hkcu_dword(_SEARCH_SUBKEY, "BackgroundAppGlobalToggle", 0)
     _scrivi_hkcu_dword(_SEARCH_SETTINGS_SUBKEY, "IsDynamicSearchBoxEnabled", 0)
     _scrivi_hkcu_dword(_EXPLORER_POL_SUBKEY, "DisableSearchBoxSuggestions", 1)
+    _scrivi_hkcu_dword(_EXPLORER_ADV_SUBKEY, "ShowSyncProviderNotifications", 0)
+    _scrivi_hkcu_dword(_EXPLORER_ADV_SUBKEY, "ShowRecommendations", 0)
+    _scrivi_hkcu_dword(_EXPLORER_SUBKEY, "ShowFrequent", 0)
+    _scrivi_hkcu_dword(_EXPLORER_SUBKEY, "ShowRecent", 0)
     imposta_componenti_background_mai()
     chiusi = _chiudi_bloat_ram_safe()
 
@@ -613,6 +631,10 @@ def ripristina_ram_windows_lite() -> str:
     _scrivi_hkcu_dword(_SEARCH_SUBKEY, "BackgroundAppGlobalToggle", _int_or("BackgroundAppGlobalToggle", 1))
     _scrivi_hkcu_dword(_SEARCH_SETTINGS_SUBKEY, "IsDynamicSearchBoxEnabled", _int_or("IsDynamicSearchBoxEnabled", 1))
     _scrivi_hkcu_dword(_EXPLORER_POL_SUBKEY, "DisableSearchBoxSuggestions", _int_or("DisableSearchBoxSuggestions", None))
+    _scrivi_hkcu_dword(_EXPLORER_ADV_SUBKEY, "ShowSyncProviderNotifications", _int_or("ShowSyncProviderNotifications", 1))
+    _scrivi_hkcu_dword(_EXPLORER_ADV_SUBKEY, "ShowRecommendations", _int_or("ShowRecommendations", None))
+    _scrivi_hkcu_dword(_EXPLORER_SUBKEY, "ShowFrequent", _int_or("ShowFrequent", 1))
+    _scrivi_hkcu_dword(_EXPLORER_SUBKEY, "ShowRecent", _int_or("ShowRecent", 1))
     ripristina_componenti_background_uwp()
 
     comandi = []
@@ -946,3 +968,70 @@ def ripristina_componenti_background_uwp() -> str:
     stato_file.pop("uwp_bg_components_snapshot", None)
     _salva_stato_file(stato_file)
     return f"Autorizzazioni background ripristinate per {ripristinati} componenti UWP (zero UAC) ○."
+
+
+def stato_defender_scan_tuning() -> dict:
+    """Legge da HKLM (zero UAC, zero subprocess) i limiti di scansione Windows Defender (AvgCPULoadFactor e ScanOnlyIfIdle)."""
+    cpu_raw = _leggi_reg_valore(winreg.HKEY_LOCAL_MACHINE, _DEFENDER_SCAN_SUBKEY, "AvgCPULoadFactor")
+    idle_raw = _leggi_reg_valore(winreg.HKEY_LOCAL_MACHINE, _DEFENDER_SCAN_SUBKEY, "ScanOnlyIfIdle")
+
+    cpu_pct = int(cpu_raw) if isinstance(cpu_raw, int) else 50
+    only_idle = (int(idle_raw) != 0) if isinstance(idle_raw, int) else True
+    return {
+        "attivo": cpu_pct <= 25 and only_idle,
+        "scan_avg_cpu_load_factor": cpu_pct,
+        "scan_only_if_idle": only_idle,
+    }
+
+
+def attiva_defender_scan_tuning(max_cpu_pct: int = 20) -> str:
+    """Limita la CPU delle scansioni Windows Defender (10-50%, default 20%) e forza scansioni solo in idle senza disattivare l'antivirus (1 UAC)."""
+    try:
+        pct = max(10, min(int(max_cpu_pct), 50))
+    except (TypeError, ValueError):
+        pct = 20
+
+    stato_file = _carica_stato_file()
+    if not isinstance(stato_file.get("defender_scan_snapshot"), dict):
+        cur = stato_defender_scan_tuning()
+        stato_file["defender_scan_snapshot"] = {
+            "scan_avg_cpu_load_factor": cur["scan_avg_cpu_load_factor"],
+            "scan_only_if_idle": cur["scan_only_if_idle"],
+        }
+
+    cmd = f"Set-MpPreference -ScanAvgCPULoadFactor {pct} -ScanOnlyIfIdleEnabled $true"
+    parametri = f'-NoProfile -WindowStyle Hidden -Command "{cmd}"'
+    try:
+        ret = ctypes.windll.shell32.ShellExecuteW(None, "runas", "powershell.exe", parametri, None, 0)
+        if ret > 32:
+            _salva_stato_file(stato_file)
+            return (
+                f"Tuning sicuro Windows Defender attivato (1 UAC): limite CPU scansioni {pct}% "
+                "e scansioni pianificate solo a PC inattivo (protezione in tempo reale sempre attiva) ●."
+            )
+        return "Ottimizzazione scansioni Windows Defender annullata nella finestra UAC ○."
+    except Exception as exc:
+        return f"Errore durante l'ottimizzazione di Windows Defender: {exc}"
+
+
+def ripristina_defender_scan_tuning() -> str:
+    """Ripristina i parametri di scansione Windows Defender ai valori precedenti salvati (o default Windows 50%) con 1 UAC."""
+    stato_file = _carica_stato_file()
+    snap = stato_file.get("defender_scan_snapshot")
+    snapshot = snap if isinstance(snap, dict) else {}
+
+    orig_cpu = snapshot.get("scan_avg_cpu_load_factor", 50)
+    orig_cpu_int = int(orig_cpu) if isinstance(orig_cpu, int) and 5 <= orig_cpu <= 100 else 50
+    orig_idle = "$true" if snapshot.get("scan_only_if_idle", True) else "$false"
+
+    cmd = f"Set-MpPreference -ScanAvgCPULoadFactor {orig_cpu_int} -ScanOnlyIfIdleEnabled {orig_idle}"
+    parametri = f'-NoProfile -WindowStyle Hidden -Command "{cmd}"'
+    try:
+        ret = ctypes.windll.shell32.ShellExecuteW(None, "runas", "powershell.exe", parametri, None, 0)
+        if ret > 32:
+            stato_file.pop("defender_scan_snapshot", None)
+            _salva_stato_file(stato_file)
+            return f"Parametri scansioni Windows Defender ripristinati (CPU max {orig_cpu_int}%, 1 UAC) ○."
+        return "Ripristino Windows Defender annullato nella finestra UAC."
+    except Exception as exc:
+        return f"Errore durante il ripristino di Windows Defender: {exc}"
