@@ -30,6 +30,30 @@ _EDGE_POL_SUBKEY = r"SOFTWARE\Policies\Microsoft\Edge"
 _GAMEBAR_SUBKEY = r"Software\Microsoft\GameBar"
 _DX_USER_GPU_SUBKEY = r"Software\Microsoft\DirectX\UserGpuPreferences"
 _BLOAT_RAM_PROCS = frozenset({"widgets.exe", "widgetservice.exe", "phoneexperiencehost.exe"})
+_UWP_BG_DISABLE_ALLOWLIST = (
+    "Microsoft.YourPhone_8wekyb3d8bbwe",
+    "MicrosoftWindows.CrossDevice_cw5n1h2txyewy",
+    "MicrosoftWindows.Client.WebExperience_cw5n1h2txyewy",
+    "Microsoft.WidgetsPlatformRuntime_8wekyb3d8bbwe",
+    "Microsoft.BingNews_8wekyb3d8bbwe",
+    "Microsoft.BingWeather_8wekyb3d8bbwe",
+    "Microsoft.BingSearch_8wekyb3d8bbwe",
+    "Microsoft.Edge.GameAssist_8wekyb3d8bbwe",
+    "Microsoft.GetHelp_8wekyb3d8bbwe",
+    "Microsoft.Getstarted_8wekyb3d8bbwe",
+    "Microsoft.WindowsFeedbackHub_8wekyb3d8bbwe",
+    "Microsoft.Windows.DevHome_8wekyb3d8bbwe",
+    "Microsoft.PowerAutomateDesktop_8wekyb3d8bbwe",
+    "Clipchamp.Clipchamp_yxz26nhyzhsrt",
+    "Microsoft.MicrosoftSolitaireCollection_8wekyb3d8bbwe",
+    "Microsoft.People_8wekyb3d8bbwe",
+    "Microsoft.Windows.PeopleExperienceHost_cw5n1h2txyewy",
+    "MicrosoftCorporationII.MicrosoftFamily_8wekyb3d8bbwe",
+    "Microsoft.WindowsMaps_8wekyb3d8bbwe",
+    "Microsoft.XboxGameOverlay_8wekyb3d8bbwe",
+    "Microsoft.XboxGamingOverlay_8wekyb3d8bbwe",
+    "Microsoft.XboxSpeechToTextOverlay_8wekyb3d8bbwe",
+)
 _WORKING_SET_SKIP_PROCS = frozenset({
     "system", "system idle process", "registry", "smss.exe", "csrss.exe",
     "wininit.exe", "winlogon.exe", "services.exe", "lsass.exe", "svchost.exe",
@@ -540,6 +564,7 @@ def attiva_ram_windows_lite(includi_policy_sistema: bool = True) -> str:
     _scrivi_hkcu_dword(_SEARCH_SUBKEY, "BackgroundAppGlobalToggle", 0)
     _scrivi_hkcu_dword(_SEARCH_SETTINGS_SUBKEY, "IsDynamicSearchBoxEnabled", 0)
     _scrivi_hkcu_dword(_EXPLORER_POL_SUBKEY, "DisableSearchBoxSuggestions", 1)
+    imposta_componenti_background_mai()
     chiusi = _chiudi_bloat_ram_safe()
 
     stato_file["ram_windows_lite_snapshot"] = snapshot
@@ -588,6 +613,7 @@ def ripristina_ram_windows_lite() -> str:
     _scrivi_hkcu_dword(_SEARCH_SUBKEY, "BackgroundAppGlobalToggle", _int_or("BackgroundAppGlobalToggle", 1))
     _scrivi_hkcu_dword(_SEARCH_SETTINGS_SUBKEY, "IsDynamicSearchBoxEnabled", _int_or("IsDynamicSearchBoxEnabled", 1))
     _scrivi_hkcu_dword(_EXPLORER_POL_SUBKEY, "DisableSearchBoxSuggestions", _int_or("DisableSearchBoxSuggestions", None))
+    ripristina_componenti_background_uwp()
 
     comandi = []
     for subkey, key in (
@@ -823,3 +849,100 @@ def ripristina_game_mode_windows() -> str:
         stato_file.pop("windows_game_mode_snapshot", None)
         _salva_stato_file(stato_file)
     return "Windows Game Mode e Windowed Game Optimizations ripristinati allo stato originale (zero UAC) ○."
+
+
+def _elenca_subkeys_bg_apps_hkcu() -> set[str]:
+    """Elenca i nomi dei pacchetti UWP presenti in HKCU\\...\\BackgroundAccessApplications."""
+    presenti: set[str] = set()
+    try:
+        with winreg.OpenKey(winreg.HKEY_CURRENT_USER, _BG_APPS_SUBKEY, 0, winreg.KEY_READ) as root:
+            idx = 0
+            while True:
+                try:
+                    presenti.add(winreg.EnumKey(root, idx))
+                    idx += 1
+                except OSError:
+                    break
+    except OSError:
+        pass
+    return presenti
+
+
+def stato_componenti_background_uwp() -> dict:
+    """Verifica quali componenti UWP non essenziali (Phone Link, CrossDevice, Widget, Bing, ecc.) sono impostati su 'Mai' in HKCU."""
+    presenti_reg = _elenca_subkeys_bg_apps_hkcu()
+    presenti = [pkg for pkg in _UWP_BG_DISABLE_ALLOWLIST if pkg in presenti_reg]
+    su_mai: list[str] = []
+    attivi: list[str] = []
+    for pkg in presenti:
+        sub = f"{_BG_APPS_SUBKEY}\\{pkg}"
+        dis = _leggi_reg_valore(winreg.HKEY_CURRENT_USER, sub, "Disabled")
+        dis_u = _leggi_reg_valore(winreg.HKEY_CURRENT_USER, sub, "DisabledByUser")
+        if dis == 1 and dis_u == 1:
+            su_mai.append(pkg)
+        else:
+            attivi.append(pkg)
+    return {
+        "totale_presenti": len(presenti),
+        "su_mai": su_mai,
+        "attivi": attivi,
+        "tutti_su_mai": bool(presenti) and not attivi,
+    }
+
+
+def imposta_componenti_background_mai() -> str:
+    """Imposta su 'Mai' (Disabled=1, DisabledByUser=1 in HKCU, zero UAC) i componenti UWP non essenziali presenti, con snapshot reversibile."""
+    presenti_reg = _elenca_subkeys_bg_apps_hkcu()
+    target_pkgs = [pkg for pkg in _UWP_BG_DISABLE_ALLOWLIST if pkg in presenti_reg]
+    if not target_pkgs:
+        return "Nessun componente UWP non essenziale rilevato da disattivare in background."
+
+    stato_file = _carica_stato_file()
+    snap_esistente = stato_file.get("uwp_bg_components_snapshot")
+    snap: dict = dict(snap_esistente) if isinstance(snap_esistente, dict) else {}
+
+    modificati = 0
+    for pkg in target_pkgs:
+        sub = f"{_BG_APPS_SUBKEY}\\{pkg}"
+        if pkg not in snap:
+            cur_dis = _leggi_reg_valore(winreg.HKEY_CURRENT_USER, sub, "Disabled")
+            cur_dis_u = _leggi_reg_valore(winreg.HKEY_CURRENT_USER, sub, "DisabledByUser")
+            snap[pkg] = {
+                "Disabled": int(cur_dis) if isinstance(cur_dis, int) else None,
+                "DisabledByUser": int(cur_dis_u) if isinstance(cur_dis_u, int) else None,
+            }
+        _scrivi_hkcu_dword(sub, "Disabled", 1)
+        _scrivi_hkcu_dword(sub, "DisabledByUser", 1)
+        modificati += 1
+
+    stato_file["uwp_bg_components_snapshot"] = snap
+    _salva_stato_file(stato_file)
+    chiusi = _chiudi_bloat_ram_safe()
+    return (
+        f"Componenti di sistema non essenziali impostati su 'Mai' in background (HKCU, zero UAC): "
+        f"{modificati} componenti aggiornati (chiusi {chiusi} processi bloat) ●."
+    )
+
+
+def ripristina_componenti_background_uwp() -> str:
+    """Ripristina le autorizzazioni background dei componenti UWP allo stato originale salvato in gaming_state.json (zero UAC)."""
+    stato_file = _carica_stato_file()
+    snap = stato_file.get("uwp_bg_components_snapshot")
+    if not isinstance(snap, dict) or not snap:
+        return "Nessuno snapshot di componenti background UWP da ripristinare."
+
+    ripristinati = 0
+    allow_set = set(_UWP_BG_DISABLE_ALLOWLIST)
+    for pkg, orig in snap.items():
+        if pkg not in allow_set or not isinstance(orig, dict):
+            continue
+        sub = f"{_BG_APPS_SUBKEY}\\{pkg}"
+        orig_dis = orig.get("Disabled")
+        orig_dis_u = orig.get("DisabledByUser")
+        _scrivi_hkcu_dword(sub, "Disabled", int(orig_dis) if isinstance(orig_dis, int) else None)
+        _scrivi_hkcu_dword(sub, "DisabledByUser", int(orig_dis_u) if isinstance(orig_dis_u, int) else None)
+        ripristinati += 1
+
+    stato_file.pop("uwp_bg_components_snapshot", None)
+    _salva_stato_file(stato_file)
+    return f"Autorizzazioni background ripristinate per {ripristinati} componenti UWP (zero UAC) ○."

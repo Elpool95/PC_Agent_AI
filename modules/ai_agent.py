@@ -192,6 +192,23 @@ class GeminiAgent:
                 return "Operazione annullata dall'utente."
             return tools.ripristina_game_mode_windows()
 
+        def imposta_componenti_background_mai() -> str:
+            """Imposta su 'Mai' in background (HKCU, zero UAC, reversibile) i componenti UWP non essenziali (Phone Link, CrossDevice, Widget, Bing, ecc.) previa conferma utente."""
+            if not self._richiedi_conferma(
+                "Impostare su 'Mai' le autorizzazioni in background dei componenti non essenziali "
+                "(Phone Link, CrossDevice, Widget, Bing, Edge Game Assist, Feedback Hub, ecc.)? Zero UAC e 100% reversibile."
+            ):
+                return "Operazione annullata dall'utente."
+            return tools.imposta_componenti_background_mai()
+
+        def ripristina_componenti_background_uwp() -> str:
+            """Ripristina le autorizzazioni in background dei componenti UWP allo stato originale previa conferma utente."""
+            if not self._richiedi_conferma(
+                "Ripristinare le autorizzazioni in background originali dei componenti UWP modificati?"
+            ):
+                return "Operazione annullata dall'utente."
+            return tools.ripristina_componenti_background_uwp()
+
         return [
             tools.analizza_sistema,
             tools.leggi_sensori_cpu,
@@ -211,6 +228,7 @@ class GeminiAgent:
             tools.stato_msi_mode_dispositivi,
             tools.stato_ram_windows_lite,
             tools.stato_game_mode_windows,
+            tools.stato_componenti_background_uwp,
             tools.info_versioni_sistema,
             tools.piano_energetico_attivo,
             tools.stato_sicurezza_lhm,
@@ -233,6 +251,8 @@ class GeminiAgent:
             riduci_working_set_background,
             attiva_game_mode_windows,
             ripristina_game_mode_windows,
+            imposta_componenti_background_mai,
+            ripristina_componenti_background_uwp,
         ]
 
     def _costruisci_config(self):

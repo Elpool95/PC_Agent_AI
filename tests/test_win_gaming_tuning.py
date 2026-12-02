@@ -141,7 +141,7 @@ def test_stato_attiva_ripristina_ram_windows_lite(tmp_path):
         msg_hkcu = wgt.attiva_ram_windows_lite(includi_policy_sistema=False)
     assert "zero uac" in msg_hkcu.lower()
     assert "chiusi 2" in msg_hkcu.lower()
-    assert mock_hkcu.call_count == 5
+    assert mock_hkcu.call_count >= 5
 
     # Attivazione completa HKCU + Policy HKLM (1 UAC) e ripristino
     with patch.object(wgt, "GAMING_STATE_FILE", state_file), \
@@ -282,6 +282,47 @@ def test_efficiency_mode_ecoqos_e_self_trim():
          patch("ctypes.windll.psapi.EmptyWorkingSet", return_value=1) as m_empty:
         assert wgt.riduci_working_set_corrente() is True
         m_empty.assert_called_once_with(999)
+
+
+def test_componenti_background_uwp_mai_e_ripristino(tmp_path):
+    state_file = str(tmp_path / "gaming_state.json")
+    pkg_phone = "Microsoft.YourPhone_8wekyb3d8bbwe"
+    pkg_cross = "MicrosoftWindows.CrossDevice_cw5n1h2txyewy"
+    presenti = {pkg_phone, pkg_cross, "Microsoft.SecHealthUI_8wekyb3d8bbwe"}
+    reg_store: dict[tuple[str, str], int] = {}
+
+    def _fake_read(_hive, subkey, name):
+        return reg_store.get((subkey, name))
+
+    def _fake_write(_subkey, name, val):
+        if val is None:
+            reg_store.pop((_subkey, name), None)
+        else:
+            reg_store[(_subkey, name)] = val
+
+    with patch("modules.win_gaming_tuning.GAMING_STATE_FILE", state_file), \
+         patch("modules.win_gaming_tuning._elenca_subkeys_bg_apps_hkcu", return_value=presenti), \
+         patch("modules.win_gaming_tuning._leggi_reg_valore", side_effect=_fake_read), \
+         patch("modules.win_gaming_tuning._scrivi_hkcu_dword", side_effect=_fake_write), \
+         patch("modules.win_gaming_tuning._chiudi_bloat_ram_safe", return_value=1):
+        st0 = wgt.stato_componenti_background_uwp()
+        assert st0["totale_presenti"] == 2
+        assert st0["tutti_su_mai"] is False
+
+        msg_on = wgt.imposta_componenti_background_mai()
+        assert "2 componenti aggiornati" in msg_on
+        # SecHealthUI non deve MAI essere toccato
+        assert all("SecHealthUI" not in k[0] for k in reg_store)
+
+        st1 = wgt.stato_componenti_background_uwp()
+        assert st1["tutti_su_mai"] is True
+        assert len(st1["su_mai"]) == 2
+
+        msg_off = wgt.ripristina_componenti_background_uwp()
+        assert "2 componenti" in msg_off
+        assert reg_store == {}
+        assert wgt.stato_componenti_background_uwp()["tutti_su_mai"] is False
+
 
 
 

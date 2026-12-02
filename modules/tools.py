@@ -44,6 +44,9 @@ from modules.win_gaming_tuning import (
     stato_game_mode_windows,
     attiva_game_mode_windows,
     ripristina_game_mode_windows,
+    stato_componenti_background_uwp,
+    imposta_componenti_background_mai,
+    ripristina_componenti_background_uwp,
 )
 
 def _trova_nvidia_smi() -> str:
