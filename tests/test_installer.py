@@ -576,3 +576,30 @@ def test_chiudi_libre_hardware_monitor_stati():
         ok_exc, msg_exc = installer.chiudi_libre_hardware_monitor(silenzioso=False)
     assert ok_exc is False
     assert "errore" in msg_exc.lower()
+
+
+def test_trova_task_lhm_preesistente_evita_duplicati(tmp_path):
+    exe_path = tmp_path / "LibreHardwareMonitor.exe"
+    exe_path.write_bytes(b"MZ")
+
+    fake_csv = (
+        '"HostName","TaskName","Next Run Time","Status","Task To Run"\n'
+        '"PC","\\LibreHardwareMonitor_Auto","N/A","Ready","C:\\Apps\\LibreHardwareMonitor.exe"\n'
+    )
+
+    def _fake_run(cmd, **_kwargs):
+        if "/TN" in cmd:
+            return MagicMock(returncode=1, stdout="")
+        return MagicMock(returncode=0, stdout=fake_csv)
+
+    with patch("subprocess.run", side_effect=_fake_run):
+        assert installer._trova_task_avvio_lhm_esistente() == "LibreHardwareMonitor_Auto"
+
+    # registra_avvio_automatico_lhm NON deve creare un secondo task se ne esiste già uno
+    with patch.object(installer, "_trova_task_avvio_lhm_esistente", return_value="LibreHardwareMonitor_Auto"), \
+         patch("ctypes.windll.shell32.ShellExecuteW") as mock_uac:
+        ok, msg = installer.registra_avvio_automatico_lhm(str(exe_path), avvia_subito=False)
+    assert ok is True
+    assert "LibreHardwareMonitor_Auto" in msg
+    mock_uac.assert_not_called()
+

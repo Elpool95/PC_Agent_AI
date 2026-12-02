@@ -405,9 +405,9 @@ class PCAgentGUI:
         self.root.after(0, lambda: self.lbl_ram_banchi.config(text=testo_banchi))
 
         lhm_sec = tools.stato_sicurezza_lhm()
-        if not lhm_sec["attivo"]:
+        if not lhm_sec["attivo"] and not installer._lhm_processo_attivo():
             ok_lhm, _ = installer.avvia_libre_hardware_monitor(config.BASE_DIR, silenzioso=True)
-            if not ok_lhm and not installer._task_avvio_lhm_esiste():
+            if not ok_lhm and not installer._trova_task_avvio_lhm_esistente():
                 exe_lhm = installer.trova_libre_hardware_monitor(config.BASE_DIR)
                 if exe_lhm and os.path.isfile(exe_lhm):
                     ok_lhm, _ = installer.registra_avvio_automatico_lhm(exe_lhm, avvia_subito=True)

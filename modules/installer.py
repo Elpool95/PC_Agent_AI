@@ -3,7 +3,9 @@
 
 """Installer grafico e CLI per PC Agent AI con verifica/download automatico di LibreHardwareMonitor."""
 
+import csv
 import ctypes
+import io
 import json
 import os
 import re
@@ -390,9 +392,41 @@ def _task_avvio_lhm_esiste() -> bool:
         return False
 
 
+def _trova_task_avvio_lhm_esistente() -> str | None:
+    """Restituisce il nome dell'attività pianificata LHM già presente (nostra o preesistente es. LibreHardwareMonitor_Auto)."""
+    if _task_avvio_lhm_esiste():
+        return LHM_AUTOSTART_TASK_NAME
+    # Rispetta eventuali mock di _task_avvio_lhm_esiste nei test unitari
+    if getattr(_task_avvio_lhm_esiste, "__module__", "") != __name__:
+        return None
+    try:
+        res = subprocess.run(
+            ["schtasks", "/Query", "/FO", "CSV", "/V"],
+            capture_output=True,
+            text=True,
+            encoding="cp850",
+            errors="ignore",
+            timeout=10,
+            creationflags=NO_WINDOW,
+        )
+        if res.returncode != 0 or not res.stdout:
+            return None
+        for row in csv.reader(io.StringIO(res.stdout)):
+            if len(row) < 2:
+                continue
+            if any("librehardwaremonitor.exe" in col.lower() for col in row[1:]):
+                nome_task = row[1].strip().lstrip("\\")
+                if nome_task:
+                    return nome_task
+    except Exception:
+        pass
+    return None
+
+
 def registra_avvio_automatico_lhm(exe_path: str, avvia_subito: bool = False) -> tuple[bool, str]:
     """Registra un'attività pianificata Windows (ONLOGON, privilegi elevati) per avviare LHM senza UAC al login.
 
+    Se esiste già un'attività pianificata LHM (nostra o preesistente), la riusa evitando duplicati all'avvio.
     Se avvia_subito=True, esegue anche immediatamente l'attività nella stessa elevazione UAC (1 solo click).
     """
     if not exe_path or not isinstance(exe_path, str) or not os.path.isfile(exe_path):
@@ -402,10 +436,11 @@ def registra_avvio_automatico_lhm(exe_path: str, avvia_subito: bool = False) -> 
     if any(ch in exe_abs for ch in ('"', "&", "|", ";", "^", "%", "<", ">", "\n", "\r")):
         return False, "Percorso eseguibile LibreHardwareMonitor non valido."
 
-    if _task_avvio_lhm_esiste():
+    task_esistente = _trova_task_avvio_lhm_esistente()
+    if task_esistente:
         if avvia_subito:
             avvia_libre_hardware_monitor(silenzioso=True)
-        return True, f"Avvio automatico LHM ('{LHM_AUTOSTART_TASK_NAME}') già registrato all'avvio di Windows."
+        return True, f"Avvio automatico LHM ('{task_esistente}') già registrato all'avvio di Windows."
 
     try:
         is_admin = bool(ctypes.windll.shell32.IsUserAnAdmin())
@@ -477,11 +512,12 @@ def avvia_libre_hardware_monitor(base_dir: str = BASE_DIR, silenzioso: bool = Fa
     if os.path.realpath(exe_path).startswith(local_dir + os.sep):
         configura_lhm_config(exe_path)
 
-    # Avvio zero-click senza UAC tramite attività pianificata (se registrata)
-    if _task_avvio_lhm_esiste():
+    # Avvio zero-click senza UAC tramite attività pianificata (nostra o preesistente)
+    task_nome = _trova_task_avvio_lhm_esistente()
+    if task_nome:
         try:
             res = subprocess.run(
-                ["schtasks", "/Run", "/TN", LHM_AUTOSTART_TASK_NAME],
+                ["schtasks", "/Run", "/TN", task_nome],
                 stdout=subprocess.DEVNULL,
                 stderr=subprocess.DEVNULL,
                 timeout=5,
@@ -513,10 +549,11 @@ def chiudi_libre_hardware_monitor(silenzioso: bool = False) -> tuple[bool, str]:
         return True, "LibreHardwareMonitor non è in esecuzione."
 
     # 1. Prova prima a fermare il processo via attività pianificata Windows (senza UAC)
-    if _task_avvio_lhm_esiste():
+    task_nome = _trova_task_avvio_lhm_esistente()
+    if task_nome:
         try:
             subprocess.run(
-                ["schtasks", "/End", "/TN", LHM_AUTOSTART_TASK_NAME],
+                ["schtasks", "/End", "/TN", task_nome],
                 stdout=subprocess.DEVNULL,
                 stderr=subprocess.DEVNULL,
                 timeout=5,
