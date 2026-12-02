@@ -68,6 +68,7 @@ TELEMETRY_INTERVAL_GAMING = 2.5
 FPS_CAP_MARGIN_HZ = 3
 FPS_CAP_MIN = 30
 START_MINIMIZED = False
+CHAT_MAX_LINES = 500
 
 # Ottimizzazione stile ISLC in Gaming Mode (Timer Resolution 0.5 ms + Standby List RAM)
 ISLC_TIMER_RES_100NS = 5000

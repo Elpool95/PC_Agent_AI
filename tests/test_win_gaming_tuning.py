@@ -261,4 +261,28 @@ def test_game_mode_windows_attiva_e_ripristina(tmp_path):
         assert reg_store["DirectXUserGlobalSettings"] == "VRROptimizeEnable=1;"
 
 
+def test_efficiency_mode_ecoqos_e_self_trim():
+    # PID sistema/non valido -> False
+    assert wgt.imposta_efficiency_mode_processo(0, True) is False
+    assert wgt.imposta_efficiency_mode_processo(4, True) is False
+
+    # Verifica chiamata Win32 SetProcessInformation con ProcessPowerThrottling=4
+    with patch("ctypes.windll.kernel32.OpenProcess", return_value=777) as m_open, \
+         patch("ctypes.windll.kernel32.SetProcessInformation", return_value=1) as m_set, \
+         patch("ctypes.windll.kernel32.CloseHandle") as m_close:
+        assert wgt.imposta_efficiency_mode_processo(1234, abilita=True) is True
+        assert wgt.imposta_efficiency_mode_processo(1234, abilita=False) is True
+        assert m_open.call_count == 2
+        assert m_set.call_count == 2
+        assert m_set.call_args[0][1] == 4
+        assert m_close.call_count == 2
+
+    # Verifica auto-trim Working Set processo corrente
+    with patch("ctypes.windll.kernel32.GetCurrentProcess", return_value=999), \
+         patch("ctypes.windll.psapi.EmptyWorkingSet", return_value=1) as m_empty:
+        assert wgt.riduci_working_set_corrente() is True
+        m_empty.assert_called_once_with(999)
+
+
+
 

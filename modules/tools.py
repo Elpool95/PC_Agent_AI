@@ -39,6 +39,8 @@ from modules.win_gaming_tuning import (
     attiva_ram_windows_lite,
     ripristina_ram_windows_lite,
     riduci_working_set_background,
+    riduci_working_set_corrente,
+    imposta_efficiency_mode_processo,
     stato_game_mode_windows,
     attiva_game_mode_windows,
     ripristina_game_mode_windows,
@@ -1737,13 +1739,13 @@ def apri_pannello_nvidia() -> bool:
 
 
 def imposta_priorita_background_gaming(bassa: bool) -> list[str]:
-    """Abbassa a BELOW_NORMAL (o ripristina a NORMAL) la priorità CPU dei processi background in GAMING_THROTTLE_PROCESSES senza chiuderli."""
+    """Abbassa a BELOW_NORMAL + Windows 11 Efficiency Mode EcoQoS (o ripristina a NORMAL) i processi background in GAMING_THROTTLE_PROCESSES senza chiuderli."""
     target = psutil.BELOW_NORMAL_PRIORITY_CLASS if bassa else psutil.NORMAL_PRIORITY_CLASS
     esclusi = _PROCESSI_SISTEMA_PROTETTI | _ANTICHEAT_MAI_TOCCARE
     modificati = set()
-    for p in psutil.process_iter(['name']):
+    for p in psutil.process_iter(['pid', 'name']):
         try:
-            nome = p.info['name']
+            nome = p.info.get('name')
             if not nome:
                 continue
             nome_lower = nome.lower()
@@ -1751,6 +1753,9 @@ def imposta_priorita_background_gaming(bassa: bool) -> list[str]:
                 continue
             if nome_lower in GAMING_THROTTLE_PROCESSES:
                 p.nice(target)
+                pid = p.info.get('pid') or getattr(p, 'pid', 0)
+                if pid:
+                    imposta_efficiency_mode_processo(pid, abilita=bassa)
                 modificati.add(nome)
         except (psutil.NoSuchProcess, psutil.AccessDenied, OSError):
             pass

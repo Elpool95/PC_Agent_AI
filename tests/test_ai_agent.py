@@ -200,3 +200,12 @@ def test_gemini_agent_stream_fallback_e_nuovi_tool():
             m_no1.assert_not_called()
             m_no2.assert_not_called()
 
+
+def test_gemini_agent_lazy_without_api_key(monkeypatch):
+    monkeypatch.delenv("GEMINI_API_KEY", raising=False)
+    with patch("modules.ai_agent.GeminiAgent._inizializza") as m_init:
+        ag = GeminiAgent(lazy=True)
+        m_init.assert_not_called()
+        assert ag.chat is None
+
+

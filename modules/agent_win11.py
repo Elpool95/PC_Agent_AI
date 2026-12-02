@@ -312,12 +312,13 @@ class PCAgentGUI:
         threading.Thread(target=self._loop_telemetria, daemon=True).start()
 
     def nascondi_in_tray(self):
-        """Nasconde la finestra principale riducendola nella System Tray (mantenendo attivi guardiano ISLC e worker)."""
+        """Nasconde la finestra principale riducendola nella System Tray e comprime la RAM di PC Agent AI."""
         self._window_minimized = True
         try:
             self.root.withdraw()
         except Exception:
             pass
+        tools.riduci_working_set_corrente()
 
     def mostra_da_tray(self):
         """Ripristina la finestra principale dalla System Tray e riattiva subito la telemetria live."""
@@ -364,7 +365,9 @@ class PCAgentGUI:
             minimized = False
         if minimized != self._window_minimized:
             self._window_minimized = minimized
-            if not minimized:
+            if minimized:
+                tools.riduci_working_set_corrente()
+            else:
                 self._telemetry_wake.set()
 
     def _carica_info_hw(self):
@@ -381,6 +384,7 @@ class PCAgentGUI:
                 "cpu": tools.info_cpu_nome(),
                 "gpu": gpu_info.get("gpu") if isinstance(gpu_info, dict) else None,
             },
+            lazy=True,
         )
         if self.agent.errore_init:
             err = self.agent.errore_init
@@ -976,11 +980,22 @@ class PCAgentGUI:
                 else:
                     self.disk_labels[lettera].config(text=contenuto, fg=colore)
 
+    def _tronca_righe_chat(self):
+        """Mantiene entro config.CHAT_MAX_LINES le righe della console per evitare crescita RAM nelle sessioni lunghe."""
+        try:
+            tot_righe = int(self.chat_area.index("end-1c").split(".")[0])
+            limite = getattr(config, "CHAT_MAX_LINES", 500)
+            if tot_righe > limite:
+                self.chat_area.delete("1.0", f"{tot_righe - limite + 1}.0")
+        except Exception:
+            pass
+
     def aggiungi_testo(self, mittente, testo):
         self.chat_area.config(state=tk.NORMAL)
         tag = "utente" if mittente == "Tu" else ("locale" if mittente == "Sistema" else "agent")
         self.chat_area.insert(tk.END, f"{mittente}: ", tag)
         self.chat_area.insert(tk.END, f"{testo}\n")
+        self._tronca_righe_chat()
         self.chat_area.see(tk.END)
         self.chat_area.config(state=tk.DISABLED)
 
@@ -1064,9 +1079,11 @@ class PCAgentGUI:
     def azione_gaming_locale(self):
         res_perf = tools.attiva_modalita_prestazioni()
         res_temp = tools.pulisci_file_temporanei()
+        res_ws = tools.riduci_working_set_background()
         checkup = tools.diagnostica_pre_partita(self.ram_info_hw, self.dischi_info_hw or None)
         self.root.after(0, self._imposta_stato_modalita, "gaming")
-        self.root.after(0, self.aggiungi_testo, "Sistema", f"{res_perf}\n{res_temp}\n{checkup['testo']}\n")
+        ws_msg = f"\n{res_ws['messaggio']}" if isinstance(res_ws, dict) and res_ws.get("messaggio") else ""
+        self.root.after(0, self.aggiungi_testo, "Sistema", f"{res_perf}\n{res_temp}{ws_msg}\n{checkup['testo']}\n")
 
         servizi_da_pausare: list[str] = []
         vuole_hags = False
@@ -1391,6 +1408,7 @@ class PCAgentGUI:
     def _termina_risposta_stream(self):
         self.chat_area.config(state=tk.NORMAL)
         self.chat_area.insert(tk.END, "\n\n")
+        self._tronca_righe_chat()
         self.chat_area.see(tk.END)
         self.chat_area.config(state=tk.DISABLED)
         self.send_btn.config(state=tk.NORMAL)

@@ -1,15 +1,43 @@
 # Copyright (c) 2026 Elpool95
 # SPDX-License-Identifier: MIT
 
+import importlib
+import os
 import psutil
-import time
-from google import genai
-from google.genai import types
 import config.settings as settings
 from modules import tools
 
+
+class _LazyModuleProxy:
+    """Proxy leggero per importare google.genai on-demand solo al primo utilizzo effettivo (risparmia ~40-55 MB RAM all'avvio)."""
+
+    def __init__(self, module_name: str):
+        object.__setattr__(self, "_module_name", module_name)
+        object.__setattr__(self, "_mod", None)
+
+    def _load(self):
+        mod = object.__getattribute__(self, "_mod")
+        if mod is None:
+            mod = importlib.import_module(object.__getattribute__(self, "_module_name"))
+            object.__setattr__(self, "_mod", mod)
+        return mod
+
+    def __getattr__(self, item: str):
+        return getattr(self._load(), item)
+
+    def __setattr__(self, key: str, value):
+        setattr(self._load(), key, value)
+
+    def __delattr__(self, item: str):
+        delattr(self._load(), item)
+
+
+genai = _LazyModuleProxy("google.genai")
+types = _LazyModuleProxy("google.genai.types")
+
+
 class GeminiAgent:
-    def __init__(self, confirm_callback=None, hw_info: dict | None = None):
+    def __init__(self, confirm_callback=None, hw_info: dict | None = None, lazy: bool = False):
         self.client = None
         self.chat = None
         self.errore_init = None
@@ -17,7 +45,8 @@ class GeminiAgent:
         self.confirm_callback = confirm_callback
         self._hw_info = dict(hw_info) if isinstance(hw_info, dict) else {}
         self._config_chat = None
-        self._inizializza(settings.GEMINI_MODEL)
+        if not (lazy and not os.environ.get("GEMINI_API_KEY", "").strip()):
+            self._inizializza(settings.GEMINI_MODEL)
 
     def _richiedi_conferma(self, descrizione: str) -> bool:
         """Richiede conferma esplicita lato codice (Human-in-the-Loop) se un callback è configurato."""

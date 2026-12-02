@@ -4,6 +4,7 @@
 """Ottimizzazioni avanzate Windows Gaming (MMCSS Tasks\\Games, CPU Core Parking, GameDVR, MPO, MSI Mode)."""
 
 import ctypes
+import gc
 import json
 import os
 import re
@@ -613,6 +614,77 @@ def ripristina_ram_windows_lite() -> str:
         return f"Impostazioni HKCU ripristinate; errore sulle Policy HKLM: {exc}"
 
 
+class _PROCESS_POWER_THROTTLING_STATE(ctypes.Structure):
+    _fields_ = [
+        ("Version", ctypes.c_uint32),
+        ("ControlMask", ctypes.c_uint32),
+        ("StateMask", ctypes.c_uint32),
+    ]
+
+
+def imposta_efficiency_mode_processo(pid: int, abilita: bool = True) -> bool:
+    """Attiva o disattiva la Windows 11 Efficiency Mode (EcoQoS) su un processo utente via SetProcessInformation (zero UAC)."""
+    if os.name != "nt" or not pid or int(pid) <= 4:
+        return False
+    PROCESS_SET_INFORMATION = 0x0200
+    PROCESS_POWER_THROTTLING = 4
+    PROCESS_POWER_THROTTLING_CURRENT_VERSION = 1
+    PROCESS_POWER_THROTTLING_EXECUTION_SPEED = 0x1
+    try:
+        kernel32 = ctypes.windll.kernel32
+        handle = kernel32.OpenProcess(PROCESS_SET_INFORMATION, False, int(pid))
+        if not handle:
+            return False
+        try:
+            state = _PROCESS_POWER_THROTTLING_STATE(
+                Version=PROCESS_POWER_THROTTLING_CURRENT_VERSION,
+                ControlMask=PROCESS_POWER_THROTTLING_EXECUTION_SPEED,
+                StateMask=PROCESS_POWER_THROTTLING_EXECUTION_SPEED if abilita else 0,
+            )
+            return bool(
+                kernel32.SetProcessInformation(
+                    handle,
+                    PROCESS_POWER_THROTTLING,
+                    ctypes.byref(state),
+                    ctypes.sizeof(state),
+                )
+            )
+        finally:
+            kernel32.CloseHandle(handle)
+    except Exception:
+        return False
+
+
+def riduci_working_set_corrente() -> bool:
+    """Esegue gc.collect() e comprime il Working Set RAM del processo corrente (PC Agent AI) quando minimizzato o in tray."""
+    gc.collect()
+    if os.name != "nt":
+        return False
+    try:
+        kernel32 = ctypes.windll.kernel32
+        psapi = ctypes.windll.psapi
+        handle = kernel32.GetCurrentProcess()
+        return bool(psapi.EmptyWorkingSet(handle))
+    except Exception:
+        return False
+
+
+def _pid_finestra_attiva() -> int:
+    """Restituisce il PID della finestra attualmente in primo piano (per non comprimere mai il gioco o l'app attiva)."""
+    if os.name != "nt":
+        return 0
+    try:
+        user32 = ctypes.windll.user32
+        hwnd = user32.GetForegroundWindow()
+        if not hwnd:
+            return 0
+        pid = ctypes.c_uint32(0)
+        user32.GetWindowThreadProcessId(hwnd, ctypes.byref(pid))
+        return int(pid.value)
+    except Exception:
+        return 0
+
+
 def riduci_working_set_background(min_rss_mb: int = 25) -> dict:
     """Riduce il Working Set RAM (psapi.EmptyWorkingSet) dei processi background non protetti senza chiudere nessuna app."""
     if os.name != "nt":
@@ -620,6 +692,7 @@ def riduci_working_set_background(min_rss_mb: int = 25) -> dict:
 
     min_bytes = max(1, int(min_rss_mb)) * 1024 * 1024
     my_pid = os.getpid()
+    fg_pid = _pid_finestra_attiva()
     ottimizzati = 0
     bytes_recuperati = 0
 
@@ -637,7 +710,7 @@ def riduci_working_set_background(min_rss_mb: int = 25) -> dict:
             pid = proc.info.get("pid")
             nome = (proc.info.get("name") or "").lower()
             mem = proc.info.get("memory_info")
-            if not pid or pid <= 4 or pid == my_pid or not mem or mem.rss < min_bytes:
+            if not pid or pid <= 4 or pid in (my_pid, fg_pid) or not mem or mem.rss < min_bytes:
                 continue
             if nome in PROTECTED_PROCESSES or nome in _WORKING_SET_SKIP_PROCS:
                 continue
