@@ -5,6 +5,7 @@
 
 import csv
 import ctypes
+import html
 import io
 import json
 import os
@@ -423,10 +424,40 @@ def _trova_task_avvio_lhm_esistente() -> str | None:
     return None
 
 
-def registra_avvio_automatico_lhm(exe_path: str, avvia_subito: bool = False) -> tuple[bool, str]:
-    """Registra un'attività pianificata Windows (ONLOGON, privilegi elevati) per avviare LHM senza UAC al login.
+def _genera_xml_task_lhm_ondemand(exe_abs: str) -> str:
+    """Genera l'XML Task Scheduler 1.2 per avviare LHM on-demand (senza trigger ONLOGON) con privilegi elevati."""
+    exe_xml = html.escape(exe_abs, quote=False)
+    return (
+        '<?xml version="1.0" encoding="UTF-16"?>\n'
+        '<Task version="1.2" xmlns="http://schemas.microsoft.com/windows/2004/02/mit/task">\n'
+        "  <Triggers />\n"
+        "  <Principals>\n"
+        '    <Principal id="Author">\n'
+        "      <LogonType>InteractiveToken</LogonType>\n"
+        "      <RunLevel>HighestAvailable</RunLevel>\n"
+        "    </Principal>\n"
+        "  </Principals>\n"
+        "  <Settings>\n"
+        "    <MultipleInstancesPolicy>IgnoreNew</MultipleInstancesPolicy>\n"
+        "    <DisallowStartIfOnBatteries>false</DisallowStartIfOnBatteries>\n"
+        "    <StopIfGoingOnBatteries>false</StopIfGoingOnBatteries>\n"
+        "    <ExecutionTimeLimit>PT0S</ExecutionTimeLimit>\n"
+        "    <Enabled>true</Enabled>\n"
+        "  </Settings>\n"
+        '  <Actions Context="Author">\n'
+        "    <Exec>\n"
+        f"      <Command>{exe_xml}</Command>\n"
+        "    </Exec>\n"
+        "  </Actions>\n"
+        "</Task>\n"
+    )
 
-    Se esiste già un'attività pianificata LHM (nostra o preesistente), la riusa evitando duplicati all'avvio.
+
+def registra_avvio_automatico_lhm(exe_path: str, avvia_subito: bool = False) -> tuple[bool, str]:
+    """Registra un'attività pianificata Windows on-demand (privilegi elevati, nessun trigger ONLOGON).
+
+    LHM non si avvia all'apertura di Windows, ma viene lanciato senza UAC solo quando si apre PC Agent AI.
+    Se esiste già un'attività pianificata LHM (nostra o preesistente), la riusa evitando duplicati.
     Se avvia_subito=True, esegue anche immediatamente l'attività nella stessa elevazione UAC (1 solo click).
     """
     if not exe_path or not isinstance(exe_path, str) or not os.path.isfile(exe_path):
@@ -440,12 +471,26 @@ def registra_avvio_automatico_lhm(exe_path: str, avvia_subito: bool = False) -> 
     if task_esistente:
         if avvia_subito:
             avvia_libre_hardware_monitor(silenzioso=True)
-        return True, f"Avvio automatico LHM ('{task_esistente}') già registrato all'avvio di Windows."
+        return True, f"Task LHM ('{task_esistente}') già registrato (riuso senza duplicati)."
 
     try:
         is_admin = bool(ctypes.windll.shell32.IsUserAnAdmin())
     except Exception:
         is_admin = False
+
+    xml_content = _genera_xml_task_lhm_ondemand(exe_abs)
+    try:
+        with tempfile.NamedTemporaryFile(
+            mode="w",
+            encoding="utf-16",
+            prefix="pc_agent_ai_lhm_",
+            suffix=".xml",
+            delete=False,
+        ) as tmp_xml:
+            tmp_xml.write(xml_content)
+            xml_path = tmp_xml.name
+    except Exception as exc:
+        return False, f"Impossibile preparare la definizione del task LHM: {exc}"
 
     if is_admin:
         try:
@@ -453,9 +498,7 @@ def registra_avvio_automatico_lhm(exe_path: str, avvia_subito: bool = False) -> 
                 [
                     "schtasks", "/Create",
                     "/TN", LHM_AUTOSTART_TASK_NAME,
-                    "/TR", f'"{exe_abs}"',
-                    "/SC", "ONLOGON",
-                    "/RL", "HIGHEST",
+                    "/XML", xml_path,
                     "/F",
                 ],
                 capture_output=True,
@@ -474,13 +517,18 @@ def registra_avvio_automatico_lhm(exe_path: str, avvia_subito: bool = False) -> 
                         timeout=5,
                         creationflags=NO_WINDOW,
                     )
-                return True, f"Avvio automatico LHM registrato ('{LHM_AUTOSTART_TASK_NAME}'): partirà minimizzato senza UAC al login."
+                return True, f"Task LHM on-demand registrato ('{LHM_AUTOSTART_TASK_NAME}'): partirà minimizzato senza UAC solo con PC Agent AI."
             err = (res.stderr or res.stdout or f"codice {res.returncode}").strip()
-            return False, f"Impossibile registrare l'avvio automatico LHM: {err}"
+            return False, f"Impossibile registrare il task LHM: {err}"
         except Exception as exc:
-            return False, f"Errore registrazione avvio automatico LHM: {exc}"
+            return False, f"Errore registrazione task LHM: {exc}"
+        finally:
+            try:
+                os.remove(xml_path)
+            except OSError:
+                pass
 
-    create_args = f'/Create /TN "{LHM_AUTOSTART_TASK_NAME}" /TR "\\"{exe_abs}\\"" /SC ONLOGON /RL HIGHEST /F'
+    create_args = f'/Create /TN "{LHM_AUTOSTART_TASK_NAME}" /XML "{xml_path}" /F'
     try:
         if avvia_subito:
             cmd_args = f'/c schtasks.exe {create_args} && schtasks.exe /Run /TN "{LHM_AUTOSTART_TASK_NAME}"'
@@ -489,12 +537,12 @@ def registra_avvio_automatico_lhm(exe_path: str, avvia_subito: bool = False) -> 
             ret = ctypes.windll.shell32.ShellExecuteW(None, "runas", "schtasks.exe", create_args, None, 0)
         if ret > 32:
             return True, (
-                f"Avvio automatico LHM registrato ('{LHM_AUTOSTART_TASK_NAME}'): "
-                "ai prossimi avvii di Windows partirà da solo, minimizzato e senza UAC."
+                f"Task LHM on-demand registrato ('{LHM_AUTOSTART_TASK_NAME}'): "
+                "partirà minimizzato senza UAC solo all'apertura di PC Agent AI."
             )
-        return False, "Registrazione avvio automatico LHM annullata nella finestra UAC di Windows."
+        return False, "Registrazione task LHM annullata nella finestra UAC di Windows."
     except Exception as exc:
-        return False, f"Errore durante la registrazione UAC dell'avvio automatico LHM: {exc}"
+        return False, f"Errore durante la registrazione UAC del task LHM: {exc}"
 
 
 def avvia_libre_hardware_monitor(base_dir: str = BASE_DIR, silenzioso: bool = False) -> tuple[bool, str]:

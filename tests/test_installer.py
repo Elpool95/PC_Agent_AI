@@ -454,7 +454,15 @@ def test_registra_avvio_automatico_lhm(tmp_path):
         ok_exists, msg_exists = installer.registra_avvio_automatico_lhm(str(exe_path))
     assert ok_exists is True and "già registrato" in msg_exists.lower()
 
-    # Registrazione da Admin (subprocess schtasks /Create)
+    # Verifica XML task on-demand (nessun trigger ONLOGON, HighestAvailable, IgnoreNew)
+    xml_out = installer._genera_xml_task_lhm_ondemand(str(exe_path))
+    assert "<Triggers />" in xml_out
+    assert "LogonTrigger" not in xml_out
+    assert "<RunLevel>HighestAvailable</RunLevel>" in xml_out
+    assert "<MultipleInstancesPolicy>IgnoreNew</MultipleInstancesPolicy>" in xml_out
+    assert str(exe_path) in xml_out
+
+    # Registrazione da Admin (subprocess schtasks /Create /XML)
     with (
         patch.object(installer, "_task_avvio_lhm_esiste", return_value=False),
         patch("ctypes.windll.shell32.IsUserAnAdmin", return_value=1),
@@ -463,7 +471,10 @@ def test_registra_avvio_automatico_lhm(tmp_path):
         ok_adm, msg_adm = installer.registra_avvio_automatico_lhm(str(exe_path))
     assert ok_adm is True and "registrato" in msg_adm.lower()
     cmd = mock_create.call_args[0][0]
-    assert "/SC" in cmd and "ONLOGON" in cmd and "HIGHEST" in cmd
+    assert "/XML" in cmd and "/SC" not in cmd
+    # Il file XML temporaneo viene rimosso nel ramo admin
+    xml_idx = cmd.index("/XML") + 1
+    assert not os.path.exists(cmd[xml_idx])
 
     # Registrazione da utente standard (UAC una tantum + avvio immediato)
     with (
@@ -474,6 +485,7 @@ def test_registra_avvio_automatico_lhm(tmp_path):
         ok_uac, _ = installer.registra_avvio_automatico_lhm(str(exe_path))
     assert ok_uac is True
     assert mock_uac.call_args[0][2] == "schtasks.exe"
+    assert "/XML" in mock_uac.call_args[0][3]
 
     with (
         patch.object(installer, "_task_avvio_lhm_esiste", return_value=False),
@@ -483,6 +495,7 @@ def test_registra_avvio_automatico_lhm(tmp_path):
         ok_uac2, _ = installer.registra_avvio_automatico_lhm(str(exe_path), avvia_subito=True)
     assert ok_uac2 is True
     assert mock_uac_run.call_args[0][2] == "cmd.exe"
+    assert "/XML" in mock_uac_run.call_args[0][3]
     assert "/Run /TN" in mock_uac_run.call_args[0][3]
 
 
