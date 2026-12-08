@@ -23,7 +23,7 @@ from config.settings import (
     DISK_CRIT, GPU_TEMP_WARN, GAMING_PAUSABLE_SERVICES,
     GAMING_THROTTLE_PROCESSES, GAMING_OPTIONAL_LAUNCHERS,
     GAMING_STATE_FILE, HW_CACHE_FILE, TELEMETRY_INTERVAL_NORMAL, TELEMETRY_INTERVAL_GAMING,
-    FPS_CAP_MARGIN_HZ, FPS_CAP_MIN,
+    FPS_CAP_MARGIN_HZ, FPS_CAP_MIN, PSU_WATTAGE,
     ISLC_TIMER_RES_100NS, ISLC_STANDBY_THRESHOLD_MB,
     ISLC_FREE_THRESHOLD_MB, ISLC_POLL_INTERVAL_SEC,
     DISK_TEMP_WARN_HDD, DISK_TEMP_CRIT_HDD, DISK_TEMP_WARN_SSD, DISK_TEMP_CRIT_SSD,
@@ -300,6 +300,74 @@ from modules.lhm_sensors import (
     leggi_temp_cpu,
 )
 _LHM_DISCHI_CACHE: dict = {}
+
+
+def stima_consumo_psu(
+    cpu_watt: float | None = None,
+    gpu_watt: float | None = None,
+    ram_info: dict | None = None,
+    dischi_info: dict | None = None,
+    num_ventole: int = 0,
+    psu_wattage: int | None = None,
+    picco_precedente_w: float = 0.0,
+) -> dict:
+    """Stima il consumo totale in Watt del PC (CPU + GPU + sistema) e il carico percentuale sull'alimentatore."""
+    cpu_w = max(0.0, float(cpu_watt)) if cpu_watt is not None else 0.0
+    gpu_w = max(0.0, float(gpu_watt)) if gpu_watt is not None else 0.0
+
+    ram_banchi = (ram_info or {}).get("banchi") if isinstance(ram_info, dict) else []
+    ram_w = len(ram_banchi) * 3.0 if ram_banchi else 6.0
+
+    dischi_w = 0.0
+    if isinstance(dischi_info, dict) and dischi_info:
+        visti: dict[str, dict] = {}
+        for lettera, info in dischi_info.items():
+            if not isinstance(info, dict):
+                continue
+            chiave = str(info.get("drive") or lettera).strip().lower()
+            if chiave not in visti:
+                visti[chiave] = info
+        for info in visti.values():
+            tipo = str(info.get("tipo") or "").upper()
+            bus = str(info.get("bus") or "").upper()
+            dischi_w += 6.5 if (tipo == "HDD" and bus != "NVME") else 3.0
+    if dischi_w <= 0.0:
+        dischi_w = 3.0
+
+    fan_w = max(0, int(num_ventole or 0)) * 2.0
+    sys_w = round(25.0 + (cpu_w * 0.08) + ram_w + dischi_w + fan_w, 1)
+
+    totale_w = round(cpu_w + gpu_w + sys_w, 1)
+    picco_w = round(max(totale_w, float(picco_precedente_w or 0.0)), 1)
+    psu_nom = max(
+        200,
+        int(psu_wattage if psu_wattage is not None else getattr(_cfg_mod, "PSU_WATTAGE", PSU_WATTAGE)),
+    )
+    carico_pct = round((totale_w / psu_nom) * 100.0, 1)
+    picco_pct = round((picco_w / psu_nom) * 100.0, 1)
+
+    if carico_pct >= 90.0:
+        stato, colore = "Critico [!]", "#ff5252"
+    elif carico_pct >= 75.0:
+        stato, colore = "Alto", "#ffb74d"
+    elif carico_pct >= 60.0:
+        stato, colore = "Normale", "#81c784"
+    else:
+        stato, colore = "Ottimo", "#81c784"
+
+    return {
+        "totale_w": totale_w,
+        "cpu_w": round(cpu_w, 1) if cpu_watt is not None else None,
+        "gpu_w": round(gpu_w, 1) if gpu_watt is not None else None,
+        "sys_w": sys_w,
+        "psu_wattage": psu_nom,
+        "carico_pct": carico_pct,
+        "picco_w": picco_w,
+        "picco_pct": picco_pct,
+        "stato": stato,
+        "colore": colore,
+        "parziale": not (cpu_watt is not None and gpu_watt is not None),
+    }
 
 
 def leggi_sensori_lhm(includi_dischi: bool = True) -> dict:

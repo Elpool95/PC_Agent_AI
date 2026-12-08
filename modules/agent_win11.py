@@ -104,8 +104,8 @@ class PCAgentGUI:
     def __init__(self, root, start_minimized: bool | None = None, enable_tray: bool = True):
         self.root = root
         self.root.title("PC Agent AI — Windows Monitor & Optimizer")
-        self.root.geometry("850x670")
-        self.root.minsize(780, 580)
+        self.root.geometry("850x695")
+        self.root.minsize(780, 600)
         self.root.configure(bg="#1e1e1e")
         icon_path = os.path.join(config.BASE_DIR, "doc", "assets", "icon.ico")
         if os.path.isfile(icon_path):
@@ -163,6 +163,12 @@ class PCAgentGUI:
 
         self.lbl_net = _RichTelemetryRow(row4, text="Rete: rilevamento in corso...", bg="#141414", fg="#4db6ac", font=("Consolas", 10, "bold"))
         self.lbl_net.pack(side=tk.LEFT, padx=4)
+
+        row_psu = tk.Frame(tele_frame, bg="#141414")
+        row_psu.pack(fill=tk.X, padx=8, pady=(2, 2))
+
+        self.lbl_psu = _RichTelemetryRow(row_psu, text="PSU: rilevamento consumo...", bg="#141414", fg="#ffd54f", font=("Consolas", 10, "bold"))
+        self.lbl_psu.pack(side=tk.LEFT, padx=4)
 
         row5 = tk.Frame(tele_frame, bg="#141414")
         row5.pack(fill=tk.X, padx=8, pady=(2, 6))
@@ -298,6 +304,7 @@ class PCAgentGUI:
         self._telemetry_wake = threading.Event()
         self._window_minimized = False
         self._in_gaming_mode = False
+        self._psu_peak_w = 0.0
         self.tray: WindowsTrayIcon | None = None
 
         self.root.bind("<Unmap>", self._on_window_state_change)
@@ -430,10 +437,13 @@ class PCAgentGUI:
         def _task_lhm():
             msgs: list[str] = []
             woke = False
+            tasks_da_bonificare: list[str] = []
             if is_admin:
                 _ok_bon, msg_bon = installer.bonifica_task_lhm(config.BASE_DIR)
                 if msg_bon:
                     msgs.append(f"{msg_bon}\n")
+            else:
+                tasks_da_bonificare = installer.ha_task_lhm_da_bonificare()
             lhm_sec = tools.stato_sicurezza_lhm()
             if not lhm_sec["attivo"] and not installer._lhm_processo_attivo():
                 ok_lhm, _ = installer.avvia_libre_hardware_monitor(config.BASE_DIR, silenzioso=True)
@@ -449,7 +459,7 @@ class PCAgentGUI:
                     "Avviso sicurezza: LibreHardwareMonitor (porta 8085) è esposto sulla LAN. "
                     "Clicca il badge 'LHM Lock' nella barra superiore per proteggerlo via Windows Firewall.\n"
                 )
-            return msgs, woke
+            return msgs, woke, tasks_da_bonificare
 
         def _task_gaming_bar():
             return tools.stato_ottimizzazioni_gaming()
@@ -483,7 +493,7 @@ class PCAgentGUI:
                 self.root.after(0, self._imposta_stato_modalita, "bilanciato")
 
             ram_hw = fut_ram.result()
-            lhm_msgs, woke = fut_lhm.result()
+            lhm_msgs, woke, tasks_da_bonificare = fut_lhm.result()
             stato_g = fut_bar.result()
 
         self.ram_info_hw = ram_hw
@@ -494,6 +504,19 @@ class PCAgentGUI:
         if woke:
             self._telemetry_wake.set()
         self.root.after(0, self._aggiorna_stato_gaming_ui, stato_g["testo_barra"], stato_g["colore"], stato_g.get("badges"))
+
+        if tasks_da_bonificare:
+            elenco = ", ".join(tasks_da_bonificare)
+            if self._chiedi_conferma_utente(
+                "Rimozione avvio automatico LHM",
+                "Sono state rilevate attività pianificate che avviano LibreHardwareMonitor "
+                f"con Windows ({elenco}), causando 2 istanze aperte.\n\n"
+                "Vuoi rimuoverle ora (basta 1 sola conferma UAC)?",
+            ):
+                _ok_bon, msg_bon = installer.bonifica_task_lhm(config.BASE_DIR, consenti_uac=True)
+                if msg_bon:
+                    self.root.after(0, self.aggiungi_testo, "Sistema", f"{msg_bon}\n")
+                    self._telemetry_wake.set()
 
     def _aggiorna_barra_gaming_async(self):
         """Aggiorna la griglia di stato Gaming (FPS Cap, Timer, Standby, Servizi, HAGS, DLDSR, PhysX, VBS) in modo non bloccante."""
@@ -1025,13 +1048,40 @@ class PCAgentGUI:
                 if self.ram_info_hw.get("frequenza_mhz"):
                     ram_extra = f" | {self.ram_info_hw['tipo']} {self.ram_info_hw['frequenza_mhz']} MHz ({self.ram_info_hw['modalita_canale']})"
 
+                cpu_watt_num = _estrai_numero_float(cpu_watt)
+                gpu_watt_num = (
+                    _estrai_numero_float(gpu.get("consumo_watt"))
+                    if isinstance(gpu, dict) and "errore" not in gpu
+                    else None
+                )
+                psu_info = tools.stima_consumo_psu(
+                    cpu_watt=cpu_watt_num,
+                    gpu_watt=gpu_watt_num,
+                    ram_info=self.ram_info_hw,
+                    dischi_info=mappa_info,
+                    num_ventole=len(ventole),
+                    picco_precedente_w=self._psu_peak_w,
+                )
+                self._psu_peak_w = psu_info["picco_w"]
+                cpu_s = f"{round(psu_info['cpu_w'])}W" if psu_info["cpu_w"] is not None else "--"
+                gpu_s = f"{round(psu_info['gpu_w'])}W" if psu_info["gpu_w"] is not None else "--"
+                picco_pct = psu_info["picco_pct"]
+                picco_col = "#ff5252" if picco_pct >= 90.0 else ("#ffb74d" if picco_pct >= 75.0 else "#ffd54f")
+                psu_segs = [
+                    ("PSU: ", "#ffd54f"),
+                    (f"~{round(psu_info['totale_w'])} W / {psu_info['psu_wattage']} W ({round(psu_info['carico_pct'])}% {psu_info['stato']})", psu_info["colore"]),
+                    (f" | CPU {cpu_s} + GPU {gpu_s} + Sys {round(psu_info['sys_w'])}W | ", "#ffd54f"),
+                    (f"Picco: {round(psu_info['picco_w'])} W", picco_col),
+                ]
+
                 self.root.after(
                     0, self._aggiorna_barra,
                     cpu_segs, cpu_color,
                     f"RAM: {ram_used}/{ram_tot} GB ({ram.percent}%){ram_extra}", ram_color,
                     dischi_items,
                     gpu_segs, gpu_color,
-                    net_segs, net_color
+                    net_segs, net_color,
+                    psu_segs, psu_info["colore"],
                 )
                 if ciclo == 1 or ciclo % 5 == 0:
                     stato_g = tools.stato_ottimizzazioni_gaming(usa_cache=True)
@@ -1039,7 +1089,10 @@ class PCAgentGUI:
             except Exception:
                 pass
 
-    def _aggiorna_barra(self, cpu_txt, cpu_col, ram_txt, ram_col, dischi_items, gpu_txt, gpu_col, net_txt, net_col):
+    def _aggiorna_barra(
+        self, cpu_txt, cpu_col, ram_txt, ram_col, dischi_items,
+        gpu_txt, gpu_col, net_txt, net_col, psu_txt=None, psu_col=None,
+    ):
         if isinstance(cpu_txt, list):
             self.lbl_cpu.set_segments(cpu_txt, summary_fg=cpu_col)
         else:
@@ -1054,6 +1107,11 @@ class PCAgentGUI:
             self.lbl_net.set_segments(net_txt, summary_fg=net_col)
         else:
             self.lbl_net.config(text=net_txt, fg=net_col)
+        if psu_txt is not None:
+            if isinstance(psu_txt, list):
+                self.lbl_psu.set_segments(psu_txt, summary_fg=psu_col or "#ffd54f")
+            else:
+                self.lbl_psu.config(text=psu_txt, fg=psu_col or "#ffd54f")
 
     def _aggiorna_dischi_ui(self, dischi_items):
         if self.lbl_disk_placeholder is not None:
@@ -1627,6 +1685,7 @@ class SettingsDialog(tk.Toplevel):
         ("FPS_CAP_MARGIN_HZ", "FPS Cap Margin (Hz)"),
         ("FPS_CAP_MIN", "FPS Cap Min (FPS)"),
         ("RAM_CRIT", "RAM Crit (%)"),
+        ("PSU_WATTAGE", "PSU Nominale (W)"),
     ]
 
     def __init__(self, parent, on_saved=None):

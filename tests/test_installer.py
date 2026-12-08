@@ -1,6 +1,7 @@
 # Copyright (c) 2026 Elpool95
 # SPDX-License-Identifier: MIT
 
+import base64
 import io
 import json
 import os
@@ -708,4 +709,74 @@ def test_elenca_task_lhm_veloce_e_percorso_winget_configurabile(tmp_path):
     with patch.dict(os.environ, {"LOCALAPPDATA": str(local_app)}):
         assert installer._percorso_lhm_configurabile(str(winget_exe), str(tmp_path)) is True
         assert installer._percorso_lhm_configurabile(str(pf_exe), str(tmp_path)) is False
+
+
+def test_genera_xml_task_lhm_ondemand_contiene_userid(tmp_path):
+    exe_path = tmp_path / "LibreHardwareMonitor.exe"
+    with patch.dict(os.environ, {"USERDOMAIN": "MYPC", "USERNAME": "Paolo"}, clear=False):
+        xml_con_user = installer._genera_xml_task_lhm_ondemand(str(exe_path))
+    assert "<UserId>MYPC\\Paolo</UserId>" in xml_con_user
+    assert "<Triggers />" in xml_con_user
+    assert "<RunLevel>HighestAvailable</RunLevel>" in xml_con_user
+
+    with patch.dict(os.environ, {"USERDOMAIN": "", "USERNAME": ""}, clear=False):
+        xml_senza_user = installer._genera_xml_task_lhm_ondemand(str(exe_path))
+    assert "<UserId>" not in xml_senza_user
+    assert "<LogonType>InteractiveToken</LogonType>" in xml_senza_user
+
+
+def test_ha_task_lhm_da_bonificare_e_bonifica_uac(tmp_path):
+    exe_path = tmp_path / "LibreHardwareMonitor.exe"
+    exe_path.write_bytes(b"MZ")
+
+    with patch.object(installer, "_elenca_task_lhm", return_value=["LibreHardwareMonitor_Auto", installer.LHM_AUTOSTART_TASK_NAME]), \
+         patch.object(installer, "_task_ha_trigger_avvio", side_effect=[True, False]):
+        assert installer.ha_task_lhm_da_bonificare() == ["LibreHardwareMonitor_Auto", installer.LHM_AUTOSTART_TASK_NAME]
+
+    with patch.object(installer, "_elenca_task_lhm", return_value=[installer.LHM_AUTOSTART_TASK_NAME]), \
+         patch.object(installer, "_task_ha_trigger_avvio", return_value=False):
+        assert installer.ha_task_lhm_da_bonificare() == []
+
+    # 1. Utente non Admin con consenti_uac=True e UAC accettato -> PowerShell elevato elimina entrambi i task e ricrea on-demand
+    with patch.object(installer, "_e_amministratore", return_value=False), \
+         patch.object(installer, "ha_task_lhm_da_bonificare", return_value=["LibreHardwareMonitor_Auto", installer.LHM_AUTOSTART_TASK_NAME]), \
+         patch("ctypes.windll.shell32.ShellExecuteW", return_value=42) as mock_uac:
+        ok_uac, msg_uac = installer.bonifica_task_lhm(str(tmp_path), exe_path=str(exe_path), consenti_uac=True)
+
+    assert ok_uac is True
+    assert "uac" in msg_uac.lower()
+    mock_uac.assert_called_once()
+    args_call = mock_uac.call_args[0]
+    assert args_call[1] == "runas"
+    assert args_call[2] == "powershell.exe"
+    encoded_cmd = args_call[3].split("-EncodedCommand ")[1]
+    decoded_script = base64.b64decode(encoded_cmd).decode("utf-16-le")
+    assert "schtasks.exe /Delete /TN 'LibreHardwareMonitor_Auto' /F" in decoded_script
+    assert f"schtasks.exe /Delete /TN '{installer.LHM_AUTOSTART_TASK_NAME}' /F" in decoded_script
+    assert "taskkill.exe /IM LibreHardwareMonitor.exe /T /F" in decoded_script
+    assert f"Register-ScheduledTask -TaskName '{installer.LHM_AUTOSTART_TASK_NAME}'" in decoded_script
+    assert f"Start-ScheduledTask -TaskName '{installer.LHM_AUTOSTART_TASK_NAME}'" in decoded_script
+
+    # 2. UAC annullato dall'utente -> False con messaggio esplicativo
+    with patch.object(installer, "_e_amministratore", return_value=False), \
+         patch.object(installer, "ha_task_lhm_da_bonificare", return_value=["LibreHardwareMonitor_Auto"]), \
+         patch("ctypes.windll.shell32.ShellExecuteW", return_value=5):
+        ok_cancel, msg_cancel = installer.bonifica_task_lhm(str(tmp_path), exe_path=str(exe_path), consenti_uac=True)
+
+    assert ok_cancel is False
+    assert "annullata" in msg_cancel.lower()
+
+    # 3. Admin con schtasks /Create fallito -> esegue fallback PowerShell Register-ScheduledTask via subprocess.run
+    with patch.object(installer, "_e_amministratore", return_value=True), \
+         patch.object(installer, "ha_task_lhm_da_bonificare", return_value=["LibreHardwareMonitor_Auto"]), \
+         patch("subprocess.run", return_value=MagicMock(returncode=0)) as mock_run_fb, \
+         patch.object(installer, "_conta_processi_lhm", return_value=1), \
+         patch.object(installer, "registra_avvio_automatico_lhm", return_value=(False, "errore xml")):
+        ok_fb, _ = installer.bonifica_task_lhm(str(tmp_path), exe_path=str(exe_path))
+
+    assert ok_fb is True
+    assert any(
+        c.args[0][0] == "powershell" and "-EncodedCommand" in c.args[0]
+        for c in mock_run_fb.call_args_list
+    )
 

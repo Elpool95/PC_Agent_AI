@@ -100,6 +100,7 @@ def test_gui_carica_info_hw_and_chiama_gemini(gui_app):
              "frequenza_mhz": 2133, "tipo": "DDR4", "modalita_canale": "Dual Channel", "totale_gb": 8
          }), \
          patch("modules.agent_win11.GeminiAgent", return_value=mock_agent), \
+         patch("modules.installer.ha_task_lhm_da_bonificare", return_value=[]), \
          patch("modules.tools.stato_sicurezza_lhm", return_value={"attivo": True, "sicuro": False}):
         app._carica_info_hw()
         root.update()
@@ -115,6 +116,7 @@ def test_gui_carica_info_hw_and_chiama_gemini(gui_app):
          patch("modules.tools.info_banchi_ram", return_value={"banchi": [], "frequenza_mhz": 0, "tipo": "RAM", "modalita_canale": "", "totale_gb": 0}), \
          patch("modules.agent_win11.GeminiAgent", return_value=mock_agent), \
          patch("modules.tools.stato_sicurezza_lhm", return_value={"attivo": False, "sicuro": False}), \
+         patch("modules.installer.ha_task_lhm_da_bonificare", return_value=[]), \
          patch("modules.installer._lhm_processo_attivo", return_value=False), \
          patch("modules.installer.avvia_libre_hardware_monitor", return_value=(True, "ok")) as mock_lhm_start:
         app._carica_info_hw()
@@ -179,6 +181,8 @@ def test_gui_loop_telemetria_single_tick(gui_app):
     assert "CPU: 22.0%" in app.lbl_cpu.cget("text")
     assert "RTX 3070" in app.lbl_gpu.cget("text")
     assert "Ping: 12 ms" in app.lbl_net.cget("text")
+    assert "PSU:" in app.lbl_psu.cget("text")
+    assert "Picco:" in app.lbl_psu.cget("text")
     assert "41°C" in app.disk_labels["C"].cget("text")
     assert "Good 89%" in app.disk_labels["C"].cget("text")
     assert app.disk_labels["C"].cget("fg") == "#ff5252"
@@ -904,6 +908,7 @@ def test_gui_profilo_gaming_settings_e_batch_admin(gui_app):
         "GAMING_AUTO_GAME_BOOST",
     }
     assert expected_keys.issubset(set(dlg.bool_vars.keys()))
+    assert "PSU_WATTAGE" in dlg.entries
     dlg.bool_vars["GAMING_INCLUDE_SERVICES"].set(False)
     dlg.bool_vars["GAMING_INCLUDE_DEFENDER_CAP"].set(True)
     with patch.object(cfg, "salva_user_settings", return_value=(True, "ok")) as mock_save:
@@ -938,6 +943,34 @@ def test_gui_profilo_gaming_settings_e_batch_admin(gui_app):
     mock_b.assert_called_once_with(
         servizi=[], abilita_hags_flag=False, pulisci_standby=False, ottimizza_rete=True, attiva_win_tuning=True
     )
+
+
+def test_gui_non_admin_chiede_bonifica_lhm_uac(gui_app):
+    from config import settings as cfg
+
+    app, root, _ = gui_app
+    with (
+        patch("modules.tools.e_amministratore", return_value=False),
+        patch("modules.tools.info_banchi_ram", return_value={"banchi": []}),
+        patch("modules.tools.info_versioni_sistema", return_value={"windows": "Windows 11", "driver_gpu": "560.00"}),
+        patch("modules.tools.monitora_gpu", return_value={"gpu": "RTX 3070"}),
+        patch("modules.tools.info_cpu_nome", return_value="Ryzen"),
+        patch("modules.tools.piano_energetico_attivo", return_value={"modalita": "gaming"}),
+        patch("modules.tools.stato_ottimizzazioni_gaming", return_value={"testo_barra": "OK", "colore": "#81c784", "badges": {}}),
+        patch("modules.tools.stato_sicurezza_lhm", return_value={"attivo": True, "sicuro": True}),
+        patch("modules.installer.ha_task_lhm_da_bonificare", return_value=["LibreHardwareMonitor_Auto", "PC_Agent_AI_LHM_AutoStart"]),
+        patch("modules.installer.bonifica_task_lhm", return_value=(True, "Bonifica LHM avviata con UAC")) as mock_bon,
+        patch("modules.agent_win11.GeminiAgent", return_value=MagicMock(errore_init=None)),
+        patch.object(app, "_chiedi_conferma_utente", return_value=True) as mock_confirm,
+    ):
+        app._carica_info_hw()
+        root.update()
+
+    mock_confirm.assert_called_once()
+    assert "LibreHardwareMonitor_Auto" in mock_confirm.call_args[0][1]
+    mock_bon.assert_called_once_with(cfg.BASE_DIR, consenti_uac=True)
+    log_txt = app.chat_area.get("1.0", tk.END)
+    assert "Bonifica LHM avviata con UAC" in log_txt
 
 
 

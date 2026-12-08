@@ -68,6 +68,7 @@ TELEMETRY_INTERVAL_GAMING = 2.5
 # Limite FPS NVIDIA automatico in Gaming Mode (refresh_hz - margine, minimo 30 FPS)
 FPS_CAP_MARGIN_HZ = 3
 FPS_CAP_MIN = 30
+PSU_WATTAGE = 650
 START_MINIMIZED = False
 CHAT_MAX_LINES = 500
 
@@ -184,6 +185,7 @@ USER_SETTINGS_SCHEMA = {
     "TELEMETRY_INTERVAL_GAMING": {"type": float, "min": 1.0, "max": 15.0, "default": float(TELEMETRY_INTERVAL_GAMING)},
     "FPS_CAP_MARGIN_HZ": {"type": int, "min": 0, "max": 30, "default": FPS_CAP_MARGIN_HZ},
     "FPS_CAP_MIN": {"type": int, "min": 15, "max": 240, "default": FPS_CAP_MIN},
+    "PSU_WATTAGE": {"type": int, "min": 200, "max": 2000, "default": PSU_WATTAGE},
     "START_MINIMIZED": {"type": bool, "default": START_MINIMIZED},
     "GAMING_INCLUDE_SERVICES": {"type": bool, "default": GAMING_INCLUDE_SERVICES},
     "GAMING_INCLUDE_NET_TUNING": {"type": bool, "default": GAMING_INCLUDE_NET_TUNING},

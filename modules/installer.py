@@ -3,6 +3,7 @@
 
 """Installer grafico e CLI per PC Agent AI con verifica/download automatico di LibreHardwareMonitor."""
 
+import base64
 import csv
 import ctypes
 import html
@@ -526,18 +527,66 @@ def _conta_processi_lhm() -> int:
         return 0
 
 
-def bonifica_task_lhm(base_dir: str = BASE_DIR, exe_path: str | None = None) -> tuple[bool, str]:
-    """Bonifica automaticamente i task LHM duplicati o con trigger ONLOGON quando l'app gira come Amministratore."""
-    if not _e_amministratore():
-        return False, ""
+def _ps_quote(value: str) -> str:
+    """Escape singolo apice per stringhe letterali PowerShell racchiuse tra '...'."""
+    return str(value).replace("'", "''")
 
+
+def _crea_script_bonifica_lhm_ps(
+    tasks: list[str],
+    exe_target: str | None,
+    avvia_dopo: bool = False,
+) -> str:
+    """Costruisce lo script PowerShell per rimuovere task LHM duplicati/ONLOGON e registrare il task on-demand."""
+    lines = ["$ErrorActionPreference = 'SilentlyContinue'"]
+    safe_tasks = [t for t in tasks if re.fullmatch(r"[A-Za-z0-9_.\- ]+", t or "")]
+    for t in safe_tasks:
+        t_ps = _ps_quote(t)
+        lines.append(f"schtasks.exe /End /TN '{t_ps}' *> $null")
+        lines.append(f"schtasks.exe /Delete /TN '{t_ps}' /F *> $null")
+        lines.append(f"Unregister-ScheduledTask -TaskName '{t_ps}' -Confirm:$false -ErrorAction SilentlyContinue")
+    if safe_tasks:
+        lines.append("taskkill.exe /IM LibreHardwareMonitor.exe /T /F *> $null")
+
+    if exe_target and isinstance(exe_target, str) and os.path.isfile(exe_target):
+        exe_abs = os.path.abspath(exe_target)
+        exe_ps = _ps_quote(exe_abs)
+        work_ps = _ps_quote(os.path.dirname(exe_abs))
+        task_ps = _ps_quote(LHM_AUTOSTART_TASK_NAME)
+        lines.extend([
+            f"$action = New-ScheduledTaskAction -Execute '{exe_ps}' -WorkingDirectory '{work_ps}'",
+            "$principal = New-ScheduledTaskPrincipal -UserId ([System.Security.Principal.WindowsIdentity]::GetCurrent().Name) -LogonType Interactive -RunLevel Highest",
+            "$settings = New-ScheduledTaskSettingsSet -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -ExecutionTimeLimit ([TimeSpan]::Zero) -MultipleInstances IgnoreNew",
+            f"Register-ScheduledTask -TaskName '{task_ps}' -Action $action -Principal $principal -Settings $settings -Force | Out-Null",
+        ])
+        if avvia_dopo:
+            lines.append(f"Start-ScheduledTask -TaskName '{task_ps}' -ErrorAction SilentlyContinue")
+    return "\n".join(lines)
+
+
+def ha_task_lhm_da_bonificare() -> list[str]:
+    """Restituisce i nomi dei task LHM presenti se ci sono duplicati, nomi legacy o trigger all'avvio di Windows."""
     tasks = _elenca_task_lhm(solo_noti=True)
     serve_bonifica = (
         len(tasks) > 1
         or any(t != LHM_AUTOSTART_TASK_NAME for t in tasks)
         or any(_task_ha_trigger_avvio(t) for t in tasks)
     )
-    if not serve_bonifica:
+    return tasks if serve_bonifica else []
+
+
+def bonifica_task_lhm(
+    base_dir: str = BASE_DIR,
+    exe_path: str | None = None,
+    consenti_uac: bool = False,
+) -> tuple[bool, str]:
+    """Bonifica i task LHM duplicati o con trigger ONLOGON (silenziosa se Admin, o con 1 click UAC se consenti_uac=True)."""
+    is_admin = _e_amministratore()
+    if not is_admin and not consenti_uac:
+        return False, ""
+
+    tasks = ha_task_lhm_da_bonificare()
+    if not tasks:
         return True, ""
 
     exe_target = exe_path if (exe_path and isinstance(exe_path, str) and os.path.isfile(exe_path)) else None
@@ -548,6 +597,27 @@ def bonifica_task_lhm(base_dir: str = BASE_DIR, exe_path: str | None = None) -> 
             exe_target = _estrai_exe_da_task_xml(t)
             if exe_target:
                 break
+
+    if not is_admin:
+        script = _crea_script_bonifica_lhm_ps(tasks, exe_target, avvia_dopo=True)
+        encoded = base64.b64encode(script.encode("utf-16-le")).decode("ascii")
+        try:
+            ret = ctypes.windll.shell32.ShellExecuteW(
+                None,
+                "runas",
+                "powershell.exe",
+                f"-NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -EncodedCommand {encoded}",
+                None,
+                0,
+            )
+            if ret > 32:
+                return True, (
+                    f"Bonifica LHM avviata con UAC: rimozione task ({', '.join(tasks)}) "
+                    f"e configurazione '{LHM_AUTOSTART_TASK_NAME}' solo on-demand (nessun avvio con Windows)."
+                )
+            return False, "Bonifica task LHM annullata nella finestra UAC di Windows."
+        except Exception as exc:
+            return False, f"Errore durante la bonifica UAC dei task LHM: {exc}"
 
     for t in tasks:
         for action in ("/End", "/Delete"):
@@ -578,7 +648,20 @@ def bonifica_task_lhm(base_dir: str = BASE_DIR, exe_path: str | None = None) -> 
             pass
 
     if exe_target and os.path.isfile(exe_target):
-        registra_avvio_automatico_lhm(exe_target, avvia_subito=False)
+        ok_reg, _ = registra_avvio_automatico_lhm(exe_target, avvia_subito=False)
+        if not ok_reg:
+            script_fb = _crea_script_bonifica_lhm_ps([], exe_target, avvia_dopo=False)
+            encoded_fb = base64.b64encode(script_fb.encode("utf-16-le")).decode("ascii")
+            try:
+                subprocess.run(
+                    ["powershell", "-NoProfile", "-ExecutionPolicy", "Bypass", "-EncodedCommand", encoded_fb],
+                    stdout=subprocess.DEVNULL,
+                    stderr=subprocess.DEVNULL,
+                    timeout=15,
+                    creationflags=NO_WINDOW,
+                )
+            except Exception:
+                pass
 
     return True, (
         f"Bonifica LHM completata: rimossi task duplicati/ONLOGON ({', '.join(tasks)}) "
@@ -620,12 +703,20 @@ def _trova_task_avvio_lhm_esistente() -> str | None:
 def _genera_xml_task_lhm_ondemand(exe_abs: str) -> str:
     """Genera l'XML Task Scheduler 1.2 per avviare LHM on-demand (senza trigger ONLOGON) con privilegi elevati."""
     exe_xml = html.escape(exe_abs, quote=False)
+    user_dom = os.environ.get("USERDOMAIN", "").strip()
+    user_name = os.environ.get("USERNAME", "").strip()
+    if user_name:
+        user_id = f"{user_dom}\\{user_name}" if user_dom else user_name
+        user_line = f"      <UserId>{html.escape(user_id, quote=False)}</UserId>\n"
+    else:
+        user_line = ""
     return (
         '<?xml version="1.0" encoding="UTF-16"?>\n'
         '<Task version="1.2" xmlns="http://schemas.microsoft.com/windows/2004/02/mit/task">\n'
         "  <Triggers />\n"
         "  <Principals>\n"
         '    <Principal id="Author">\n'
+        f"{user_line}"
         "      <LogonType>InteractiveToken</LogonType>\n"
         "      <RunLevel>HighestAvailable</RunLevel>\n"
         "    </Principal>\n"
