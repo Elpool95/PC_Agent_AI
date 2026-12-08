@@ -22,6 +22,11 @@ import urllib.parse
 import urllib.request
 import zipfile
 
+try:
+    import psutil
+except ImportError:
+    psutil = None
+
 from config.settings import APP_VERSION, BASE_DIR, NO_WINDOW
 
 LHM_GITHUB_API_LATEST = (
@@ -35,6 +40,7 @@ LHM_TRUSTED_HOSTS = frozenset({
 })
 LHM_LOCAL_REL_DIR = os.path.join("tools", "LibreHardwareMonitor")
 LHM_AUTOSTART_TASK_NAME = "PC_Agent_AI_LHM_AutoStart"
+LHM_KNOWN_TASK_NAMES = (LHM_AUTOSTART_TASK_NAME, "LibreHardwareMonitor_Auto")
 LHM_DEFAULT_SETTINGS = (
     ("startMinMenuItem", "true"),
     ("minTrayMenuItem", "true"),
@@ -42,6 +48,17 @@ LHM_DEFAULT_SETTINGS = (
     ("runWebServerMenuItem", "true"),
     ("listenerIp", "127.0.0.1"),
     ("listenerPort", "8085"),
+    ("cpuMenuItem", "true"),
+    ("mainboardMenuItem", "true"),
+    ("hddMenuItem", "true"),
+    ("throttleAtaUpdateMenuItem", "true"),
+    ("ramMenuItem", "false"),
+    ("gpuMenuItem", "false"),
+    ("nicMenuItem", "false"),
+    ("fanControllerMenuItem", "false"),
+    ("psuMenuItem", "false"),
+    ("batteryMenuItem", "false"),
+    ("powerMonitorMenuItem", "false"),
 )
 HTTP_TIMEOUT_SEC = 15
 LHM_DOWNLOAD_TIMEOUT_SEC = 60
@@ -79,7 +96,15 @@ def _lhm_web_server_attivo() -> bool:
 
 
 def _lhm_processo_attivo() -> bool:
-    """Verifica tramite tasklist se LibreHardwareMonitor.exe è già in esecuzione."""
+    """Verifica se LibreHardwareMonitor.exe è già in esecuzione (via psutil veloce o fallback tasklist)."""
+    if psutil is not None and getattr(subprocess.run, "__module__", "") == "subprocess":
+        try:
+            for p in psutil.process_iter(["name"]):
+                if (p.info.get("name") or "").lower() == "librehardwaremonitor.exe":
+                    return True
+            return False
+        except Exception:
+            pass
     try:
         res = subprocess.run(
             ["tasklist", "/FI", "IMAGENAME eq LibreHardwareMonitor.exe", "/NH"],
@@ -401,8 +426,25 @@ def _e_amministratore() -> bool:
         return False
 
 
-def _elenca_task_lhm() -> list[str]:
-    """Restituisce tutti i nomi dei task pianificati Windows che eseguono LibreHardwareMonitor.exe."""
+def _elenca_task_lhm(solo_noti: bool = True) -> list[str]:
+    """Restituisce i nomi dei task pianificati LHM (di default solo query mirata sui task noti ~50 ms)."""
+    if solo_noti:
+        trovati: list[str] = []
+        for nome in LHM_KNOWN_TASK_NAMES:
+            try:
+                res = subprocess.run(
+                    ["schtasks", "/Query", "/TN", nome],
+                    stdout=subprocess.DEVNULL,
+                    stderr=subprocess.DEVNULL,
+                    timeout=5,
+                    creationflags=NO_WINDOW,
+                )
+                if res.returncode == 0:
+                    trovati.append(nome)
+            except Exception:
+                pass
+        return trovati
+
     tasks: list[str] = []
     seen: set[str] = set()
     try:
@@ -489,7 +531,7 @@ def bonifica_task_lhm(base_dir: str = BASE_DIR, exe_path: str | None = None) -> 
     if not _e_amministratore():
         return False, ""
 
-    tasks = _elenca_task_lhm()
+    tasks = _elenca_task_lhm(solo_noti=True)
     serve_bonifica = (
         len(tasks) > 1
         or any(t != LHM_AUTOSTART_TASK_NAME for t in tasks)
@@ -696,6 +738,18 @@ def registra_avvio_automatico_lhm(exe_path: str, avvia_subito: bool = False) -> 
         return False, f"Errore durante la registrazione UAC del task LHM: {exc}"
 
 
+def _percorso_lhm_configurabile(exe_path: str, base_dir: str = BASE_DIR) -> bool:
+    """True se LibreHardwareMonitor.exe è nella cartella locale o in una cartella utente scrivibile (es. WinGet)."""
+    if not exe_path or not isinstance(exe_path, str):
+        return False
+    exe_real = os.path.realpath(exe_path)
+    radici = [os.path.realpath(os.path.join(base_dir, LHM_LOCAL_REL_DIR))]
+    local_app = os.environ.get("LOCALAPPDATA", "").strip()
+    if local_app:
+        radici.append(os.path.realpath(local_app))
+    return any(exe_real.startswith(r + os.sep) for r in radici if r)
+
+
 def avvia_libre_hardware_monitor(base_dir: str = BASE_DIR, silenzioso: bool = False) -> tuple[bool, str]:
     """Avvia LibreHardwareMonitor.exe minimizzato in background (prima via task senza UAC, poi via UAC se consentito)."""
     if _lhm_web_server_attivo():
@@ -707,8 +761,7 @@ def avvia_libre_hardware_monitor(base_dir: str = BASE_DIR, silenzioso: bool = Fa
     if not exe_path or not os.path.isfile(exe_path):
         return False, "LibreHardwareMonitor.exe non trovato. Esegui l'installer per scaricarlo automaticamente."
 
-    local_dir = os.path.realpath(os.path.join(base_dir, LHM_LOCAL_REL_DIR))
-    if os.path.realpath(exe_path).startswith(local_dir + os.sep):
+    if _percorso_lhm_configurabile(exe_path, base_dir):
         configura_lhm_config(exe_path)
 
     # Avvio zero-click senza UAC tramite attività pianificata (nostra o preesistente)
@@ -817,9 +870,8 @@ def step_verifica_lhm(base_dir: str = BASE_DIR, log_cb=None, progress_cb=None) -
         log_cb("Ricerca di LibreHardwareMonitor sul sistema...")
     trovato = trova_libre_hardware_monitor(base_dir=base_dir)
     if trovato:
-        local_dir = os.path.realpath(os.path.join(base_dir, LHM_LOCAL_REL_DIR))
         if os.path.isfile(trovato):
-            if os.path.realpath(trovato).startswith(local_dir + os.sep):
+            if _percorso_lhm_configurabile(trovato, base_dir) and not _lhm_processo_attivo():
                 ok_cfg, cfg_msg = configura_lhm_config(trovato)
                 if ok_cfg and log_cb:
                     log_cb(cfg_msg)

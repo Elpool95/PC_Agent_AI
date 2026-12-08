@@ -1566,7 +1566,16 @@ def test_lhm_backoff_e_reset():
     with patch("http.client.HTTPConnection", return_value=fake_conn_ok):
         data = lhm_sensors._scarica_json_lhm()
     assert data == {"Children": []}
-    lhm_sensors._chiudi_pdh_standby() if hasattr(lhm_sensors, "_chiudi_pdh_standby") else None
+
+    # Finestra startup: usa _LHM_STARTUP_BACKOFF_SEC (0.35 s) invece di 3.0 s
+    lhm_sensors._chiudi_lhm_http()
+    with patch("http.client.HTTPConnection", return_value=fake_conn), \
+         patch("modules.lhm_sensors.time.monotonic", return_value=100.0):
+        lhm_sensors.segnala_lhm_avviato(8.0)
+        with pytest.raises(OSError):
+            lhm_sensors._scarica_json_lhm()
+    assert lhm_sensors._LHM_FAIL_UNTIL == pytest.approx(100.35)
+    lhm_sensors.reset_lhm_backoff()
     lhm_sensors._chiudi_lhm_http()
 
 

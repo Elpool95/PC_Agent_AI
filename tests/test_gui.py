@@ -234,7 +234,11 @@ def test_gui_local_actions_and_chat_flow(gui_app):
         assert "Good 89%" in txt_disk
         assert "41°C" in txt_disk
 
-    with patch("modules.tools.stato_ottimizzazioni_gaming", return_value={"testo_barra": "Gaming: FPS Cap 72 ●", "colore": "#81c784"}), \
+    with patch("config.settings.GAMING_INCLUDE_SERVICES", True), \
+         patch("config.settings.GAMING_INCLUDE_NET_TUNING", True), \
+         patch("config.settings.GAMING_INCLUDE_WIN_TUNING", True), \
+         patch("config.settings.GAMING_INCLUDE_DEFENDER_CAP", False), \
+         patch("modules.tools.stato_ottimizzazioni_gaming", return_value={"testo_barra": "Gaming: FPS Cap 72 ●", "colore": "#81c784"}), \
          patch("modules.tools.attiva_modalita_prestazioni", return_value="Perf OK"), \
          patch("modules.tools.pulisci_file_temporanei", return_value="Temp OK"), \
          patch("modules.tools.diagnostica_pre_partita", return_value={
@@ -809,7 +813,11 @@ def test_gui_admin_zero_uac_e_bonifica_lhm(gui_app):
     app, root, _ = gui_app
 
     # 1. Gaming Mode da Admin -> applica Servizi BG e Net Tuning senza popup di conferma
-    with patch("modules.tools.e_amministratore", return_value=True), \
+    with patch("config.settings.GAMING_INCLUDE_SERVICES", True), \
+         patch("config.settings.GAMING_INCLUDE_NET_TUNING", True), \
+         patch("config.settings.GAMING_INCLUDE_WIN_TUNING", True), \
+         patch("config.settings.GAMING_INCLUDE_DEFENDER_CAP", False), \
+         patch("modules.tools.e_amministratore", return_value=True), \
          patch("modules.tools.stato_ottimizzazioni_gaming", return_value={"testo_barra": "Gaming OK", "colore": "#81c784"}), \
          patch("modules.tools.attiva_modalita_prestazioni", return_value="Perf OK"), \
          patch("modules.tools.pulisci_file_temporanei", return_value="Temp OK"), \

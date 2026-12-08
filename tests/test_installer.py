@@ -345,6 +345,13 @@ def test_configura_lhm_config_crea_e_aggiorna(tmp_path):
     assert 'key="listenerIp" value="127.0.0.1"' in content
     assert 'key="listenerPort" value="8085"' in content
     assert 'key="startMinMenuItem" value="true"' in content
+    assert 'key="cpuMenuItem" value="true"' in content
+    assert 'key="mainboardMenuItem" value="true"' in content
+    assert 'key="hddMenuItem" value="true"' in content
+    assert 'key="throttleAtaUpdateMenuItem" value="true"' in content
+    assert 'key="gpuMenuItem" value="false"' in content
+    assert 'key="ramMenuItem" value="false"' in content
+    assert 'key="nicMenuItem" value="false"' in content
 
     # 2. Aggiornamento preservando impostazioni custom esistenti
     cfg_path.write_text(
@@ -676,4 +683,29 @@ def test_avvia_libre_hardware_monitor_admin_senza_task(tmp_path):
     mock_popen.assert_called_once()
     assert mock_popen.call_args[0][0] == [str(exe_path)]
     mock_uac.assert_not_called()
+
+
+def test_elenca_task_lhm_veloce_e_percorso_winget_configurabile(tmp_path):
+    # solo_noti=True interroga solo i nomi noti (niente CSV /V)
+    def _fake_query(cmd, **_kwargs):
+        if "/TN" in cmd and "LibreHardwareMonitor_Auto" in cmd:
+            return MagicMock(returncode=0)
+        return MagicMock(returncode=1)
+
+    with patch("subprocess.run", side_effect=_fake_query) as mock_q:
+        trovati = installer._elenca_task_lhm(solo_noti=True)
+    assert trovati == ["LibreHardwareMonitor_Auto"]
+    assert all("/TN" in c.args[0] for c in mock_q.call_args_list)
+
+    # _percorso_lhm_configurabile accetta sia tools/LibreHardwareMonitor sia LOCALAPPDATA (WinGet)
+    local_app = tmp_path / "LocalAppData"
+    winget_exe = local_app / "Microsoft" / "WinGet" / "Packages" / "LHM" / "LibreHardwareMonitor.exe"
+    winget_exe.parent.mkdir(parents=True)
+    winget_exe.write_bytes(b"MZ")
+    pf_exe = tmp_path / "ProgramFiles" / "LibreHardwareMonitor.exe"
+    pf_exe.parent.mkdir(parents=True)
+    pf_exe.write_bytes(b"MZ")
+    with patch.dict(os.environ, {"LOCALAPPDATA": str(local_app)}):
+        assert installer._percorso_lhm_configurabile(str(winget_exe), str(tmp_path)) is True
+        assert installer._percorso_lhm_configurabile(str(pf_exe), str(tmp_path)) is False
 

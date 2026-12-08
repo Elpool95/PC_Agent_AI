@@ -16,13 +16,23 @@ _LHM_HTTP_LOCK = threading.Lock()
 _LHM_HTTP_CONN: http.client.HTTPConnection | None = None
 _LHM_DISCHI_CACHE: dict = {}
 _LHM_OFFLINE_BACKOFF_SEC = 3.0
+_LHM_STARTUP_BACKOFF_SEC = 0.35
 _LHM_FAIL_UNTIL = 0.0
+_LHM_STARTUP_UNTIL = 0.0
 
 
 def reset_lhm_backoff() -> None:
     """Azzera il backoff LHM offline (chiamata quando LHM viene avviato)."""
-    global _LHM_FAIL_UNTIL
+    global _LHM_FAIL_UNTIL, _LHM_STARTUP_UNTIL
     _LHM_FAIL_UNTIL = 0.0
+    _LHM_STARTUP_UNTIL = 0.0
+
+
+def segnala_lhm_avviato(finestra_sec: float = 8.0) -> None:
+    """Abilita il retry rapido (0.35 s) per alcuni secondi mentre LHM sta aprendo la porta 8085."""
+    global _LHM_FAIL_UNTIL, _LHM_STARTUP_UNTIL
+    _LHM_FAIL_UNTIL = 0.0
+    _LHM_STARTUP_UNTIL = time.monotonic() + max(0.0, float(finestra_sec))
 
 
 def _parse_numero_lhm(valore: str) -> float | None:
@@ -193,7 +203,7 @@ def _scarica_json_lhm() -> dict:
         with urllib.request.urlopen("http://localhost:8085/data.json", timeout=0.4) as resp:  # nosec B310
             return json.loads(resp.read().decode("utf-8"))
 
-    global _LHM_HTTP_CONN, _LHM_FAIL_UNTIL
+    global _LHM_HTTP_CONN, _LHM_FAIL_UNTIL, _LHM_STARTUP_UNTIL
     with _LHM_HTTP_LOCK:
         if time.monotonic() < _LHM_FAIL_UNTIL:
             raise OSError("LibreHardwareMonitor offline (backoff attivo)")
@@ -207,12 +217,14 @@ def _scarica_json_lhm() -> dict:
                 body = resp.read()
                 if resp.status == 200:
                     _LHM_FAIL_UNTIL = 0.0
+                    _LHM_STARTUP_UNTIL = 0.0
                     return json.loads(body.decode("utf-8"))
                 _chiudi_lhm_http()
                 raise OSError(f"HTTP {resp.status}")
             except Exception:
                 _chiudi_lhm_http()
-        _LHM_FAIL_UNTIL = time.monotonic() + _LHM_OFFLINE_BACKOFF_SEC
+        backoff = _LHM_STARTUP_BACKOFF_SEC if time.monotonic() < _LHM_STARTUP_UNTIL else _LHM_OFFLINE_BACKOFF_SEC
+        _LHM_FAIL_UNTIL = time.monotonic() + backoff
         raise OSError("LibreHardwareMonitor non raggiungibile su 127.0.0.1:8085")
 
 

@@ -404,30 +404,7 @@ class PCAgentGUI:
                 self._telemetry_wake.set()
 
     def _carica_info_hw(self):
-        info = tools.info_versioni_sistema()
         is_admin = tools.e_amministratore()
-        priv = "Admin (Zero UAC)" if is_admin else "Utente Standard"
-        testo_footer = f"OS: {info['windows']}   |   Driver Grafico NVIDIA: {info['driver_gpu']}   |   {priv}"
-        self.root.after(0, lambda: self.lbl_footer.config(text=testo_footer))
-
-        # Inizializza GeminiAgent subito (prima della query PowerShell sui banchi RAM) passando hw_info completo
-        gpu_info = tools.monitora_gpu()
-        self.agent = GeminiAgent(
-            confirm_callback=self._chiedi_conferma_utente,
-            hw_info={
-                "windows": info.get("windows"),
-                "cpu": tools.info_cpu_nome(),
-                "gpu": gpu_info.get("gpu") if isinstance(gpu_info, dict) else None,
-            },
-            lazy=True,
-        )
-        if self.agent.errore_init:
-            err = self.agent.errore_init
-            self.root.after(0, self.aggiungi_testo, "Sistema", f"Avviso Agent AI offline ({err}). La telemetria locale resta attiva.\n")
-
-        piano = tools.piano_energetico_attivo()
-        if piano["modalita"] == "bilanciato":
-            self.root.after(0, self._imposta_stato_modalita, "bilanciato")
 
         def _formatta_banchi(ram_dict: dict) -> str:
             banchi = ram_dict.get("banchi", []) if isinstance(ram_dict, dict) else []
@@ -465,7 +442,7 @@ class PCAgentGUI:
                     if exe_lhm and os.path.isfile(exe_lhm):
                         ok_lhm, _ = installer.registra_avvio_automatico_lhm(exe_lhm, avvia_subito=True)
                 if ok_lhm:
-                    lhm_sensors.reset_lhm_backoff()
+                    lhm_sensors.segnala_lhm_avviato(8.0)
                     woke = True
             elif not lhm_sec["sicuro"]:
                 msgs.append(
@@ -478,9 +455,32 @@ class PCAgentGUI:
             return tools.stato_ottimizzazioni_gaming()
 
         with concurrent.futures.ThreadPoolExecutor(max_workers=3) as pool:
-            fut_ram = pool.submit(_task_ram)
             fut_lhm = pool.submit(_task_lhm)
+            fut_ram = pool.submit(_task_ram)
             fut_bar = pool.submit(_task_gaming_bar)
+
+            info = tools.info_versioni_sistema()
+            priv = "Admin (Zero UAC)" if is_admin else "Utente Standard"
+            testo_footer = f"OS: {info['windows']}   |   Driver Grafico NVIDIA: {info['driver_gpu']}   |   {priv}"
+            self.root.after(0, lambda: self.lbl_footer.config(text=testo_footer))
+
+            gpu_info = tools.monitora_gpu()
+            self.agent = GeminiAgent(
+                confirm_callback=self._chiedi_conferma_utente,
+                hw_info={
+                    "windows": info.get("windows"),
+                    "cpu": tools.info_cpu_nome(),
+                    "gpu": gpu_info.get("gpu") if isinstance(gpu_info, dict) else None,
+                },
+                lazy=True,
+            )
+            if self.agent.errore_init:
+                err = self.agent.errore_init
+                self.root.after(0, self.aggiungi_testo, "Sistema", f"Avviso Agent AI offline ({err}). La telemetria locale resta attiva.\n")
+
+            piano = tools.piano_energetico_attivo()
+            if piano["modalita"] == "bilanciato":
+                self.root.after(0, self._imposta_stato_modalita, "bilanciato")
 
             ram_hw = fut_ram.result()
             lhm_msgs, woke = fut_lhm.result()
