@@ -393,6 +393,157 @@ def _task_avvio_lhm_esiste() -> bool:
         return False
 
 
+def _e_amministratore() -> bool:
+    """Verifica se il processo corrente dispone di privilegi di Amministratore su Windows."""
+    try:
+        return bool(ctypes.windll.shell32.IsUserAnAdmin())
+    except Exception:
+        return False
+
+
+def _elenca_task_lhm() -> list[str]:
+    """Restituisce tutti i nomi dei task pianificati Windows che eseguono LibreHardwareMonitor.exe."""
+    tasks: list[str] = []
+    seen: set[str] = set()
+    try:
+        res = subprocess.run(
+            ["schtasks", "/Query", "/FO", "CSV", "/V"],
+            capture_output=True,
+            text=True,
+            encoding="cp850",
+            errors="ignore",
+            timeout=10,
+            creationflags=NO_WINDOW,
+        )
+        if res.returncode != 0 or not res.stdout:
+            return []
+        for row in csv.reader(io.StringIO(res.stdout)):
+            if len(row) < 2:
+                continue
+            if any("librehardwaremonitor.exe" in col.lower() for col in row[1:]):
+                nome_task = row[1].strip().lstrip("\\")
+                if nome_task and nome_task not in seen:
+                    seen.add(nome_task)
+                    tasks.append(nome_task)
+    except Exception:
+        pass
+    return tasks
+
+
+def _query_task_xml(nome_task: str) -> str:
+    """Legge la definizione XML di un task pianificato Windows (stringa vuota se non disponibile)."""
+    try:
+        res = subprocess.run(
+            ["schtasks", "/Query", "/TN", nome_task, "/XML"],
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="ignore",
+            timeout=10,
+            creationflags=NO_WINDOW,
+        )
+        if res.returncode == 0 and res.stdout:
+            return res.stdout
+    except Exception:
+        pass
+    return ""
+
+
+def _task_ha_trigger_avvio(nome_task: str) -> bool:
+    """Verifica se l'XML del task contiene trigger di avvio automatico (LogonTrigger o BootTrigger)."""
+    xml_txt = _query_task_xml(nome_task).lower()
+    return "<logontrigger" in xml_txt or "<boottrigger" in xml_txt
+
+
+def _estrai_exe_da_task_xml(nome_task: str) -> str | None:
+    """Estrae il percorso eseguibile dal tag <Command> dell'XML di un task pianificato."""
+    xml_txt = _query_task_xml(nome_task)
+    if not xml_txt:
+        return None
+    m = re.search(r"<Command>\s*([^<]+?)\s*</Command>", xml_txt, flags=re.IGNORECASE)
+    if not m:
+        return None
+    raw = html.unescape(m.group(1)).strip().strip('"')
+    return raw if raw and os.path.isfile(raw) else None
+
+
+def _conta_processi_lhm() -> int:
+    """Conta quante istanze di LibreHardwareMonitor.exe risultano attualmente attive."""
+    try:
+        res = subprocess.run(
+            ["tasklist", "/FI", "IMAGENAME eq LibreHardwareMonitor.exe", "/NH"],
+            capture_output=True,
+            text=True,
+            encoding="cp850",
+            errors="ignore",
+            timeout=5,
+            creationflags=NO_WINDOW,
+        )
+        return sum(1 for line in (res.stdout or "").splitlines() if "librehardwaremonitor.exe" in line.lower())
+    except Exception:
+        return 0
+
+
+def bonifica_task_lhm(base_dir: str = BASE_DIR, exe_path: str | None = None) -> tuple[bool, str]:
+    """Bonifica automaticamente i task LHM duplicati o con trigger ONLOGON quando l'app gira come Amministratore."""
+    if not _e_amministratore():
+        return False, ""
+
+    tasks = _elenca_task_lhm()
+    serve_bonifica = (
+        len(tasks) > 1
+        or any(t != LHM_AUTOSTART_TASK_NAME for t in tasks)
+        or any(_task_ha_trigger_avvio(t) for t in tasks)
+    )
+    if not serve_bonifica:
+        return True, ""
+
+    exe_target = exe_path if (exe_path and isinstance(exe_path, str) and os.path.isfile(exe_path)) else None
+    if not exe_target:
+        exe_target = trova_libre_hardware_monitor(base_dir=base_dir)
+    if not exe_target or not os.path.isfile(exe_target):
+        for t in tasks:
+            exe_target = _estrai_exe_da_task_xml(t)
+            if exe_target:
+                break
+
+    for t in tasks:
+        for action in ("/End", "/Delete"):
+            cmd = ["schtasks", action, "/TN", t]
+            if action == "/Delete":
+                cmd.append("/F")
+            try:
+                subprocess.run(
+                    cmd,
+                    stdout=subprocess.DEVNULL,
+                    stderr=subprocess.DEVNULL,
+                    timeout=10,
+                    creationflags=NO_WINDOW,
+                )
+            except Exception:
+                pass
+
+    if _conta_processi_lhm() > 1:
+        try:
+            subprocess.run(
+                ["taskkill", "/IM", "LibreHardwareMonitor.exe", "/T", "/F"],
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+                timeout=10,
+                creationflags=NO_WINDOW,
+            )
+        except Exception:
+            pass
+
+    if exe_target and os.path.isfile(exe_target):
+        registra_avvio_automatico_lhm(exe_target, avvia_subito=False)
+
+    return True, (
+        f"Bonifica LHM completata: rimossi task duplicati/ONLOGON ({', '.join(tasks)}) "
+        f"e configurato '{LHM_AUTOSTART_TASK_NAME}' solo on-demand (nessun avvio con Windows)."
+    )
+
+
 def _trova_task_avvio_lhm_esistente() -> str | None:
     """Restituisce il nome dell'attività pianificata LHM già presente (nostra o preesistente es. LibreHardwareMonitor_Auto)."""
     if _task_avvio_lhm_esiste():
@@ -578,6 +729,20 @@ def avvia_libre_hardware_monitor(base_dir: str = BASE_DIR, silenzioso: bool = Fa
 
     if silenzioso:
         return False, "Avvio automatico silenzioso LHM non ancora configurato (esegui install.bat per registrarlo)."
+
+    if _e_amministratore():
+        try:
+            si = subprocess.STARTUPINFO()
+            si.dwFlags |= subprocess.STARTF_USESHOWWINDOW
+            si.wShowWindow = 7
+            subprocess.Popen(
+                [exe_path],
+                cwd=os.path.dirname(exe_path),
+                startupinfo=si,
+            )
+            return True, f"LibreHardwareMonitor avviato in background (Admin, minimizzato): {exe_path}"
+        except Exception as exc:
+            return False, f"Errore durante l'avvio di LibreHardwareMonitor: {exc}"
 
     try:
         # SW_SHOWMINNOACTIVE = 7: avvia minimizzato senza rubare il focus

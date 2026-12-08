@@ -1,6 +1,7 @@
 # Copyright (c) 2026 Elpool95
 # SPDX-License-Identifier: MIT
 
+import ctypes
 import os
 import re
 import sys
@@ -240,6 +241,16 @@ class PCAgentGUI:
         )
         self.btn_settings.pack(side=tk.RIGHT, padx=4)
 
+        self.btn_admin = None
+        if not tools.e_amministratore():
+            self.btn_admin = tk.Button(
+                btn_frame, text="🛡 Admin", bg="#2d3b2d", fg="#81c784",
+                activebackground="#3b4f3b", activeforeground="#ffffff",
+                relief=tk.FLAT, padx=10, pady=5,
+                command=self.riavvia_come_admin
+            )
+            self.btn_admin.pack(side=tk.RIGHT, padx=4)
+
         # --- BARRA INFERIORE VERSIONI SISTEMA (ancorata in basso) ---
         footer_frame = tk.Frame(root, bg="#141414", bd=1, relief=tk.SOLID)
         footer_frame.pack(side=tk.BOTTOM, fill=tk.X, padx=10, pady=(2, 8))
@@ -344,6 +355,26 @@ class PCAgentGUI:
             if self.tray:
                 self.tray.stop()
 
+    def riavvia_come_admin(self) -> bool:
+        """Riavvia PC Agent AI con privilegi di Amministratore (1 solo prompt UAC per tutta la sessione)."""
+        try:
+            ret = ctypes.windll.shell32.ShellExecuteW(
+                None, "runas", sys.executable, "-m modules.agent_win11", config.BASE_DIR, 1
+            )
+        except Exception as exc:
+            self.aggiungi_testo("Sistema", f"Impossibile avviare come Amministratore: {exc}\n")
+            return False
+        if ret > 32:
+            if self.tray:
+                self.tray.stop()
+            try:
+                self.root.destroy()
+            except Exception:
+                pass
+            return True
+        self.aggiungi_testo("Sistema", "Riavvio come Amministratore annullato nella finestra UAC.\n")
+        return False
+
     def esci_applicazione(self):
         """Chiude definitivamente PC Agent AI, l'icona nella System Tray e LibreHardwareMonitor."""
         if self.tray:
@@ -372,7 +403,9 @@ class PCAgentGUI:
 
     def _carica_info_hw(self):
         info = tools.info_versioni_sistema()
-        testo_footer = f"OS: {info['windows']}   |   Driver Grafico NVIDIA: {info['driver_gpu']}"
+        is_admin = tools.e_amministratore()
+        priv = "Admin (Zero UAC)" if is_admin else "Utente Standard"
+        testo_footer = f"OS: {info['windows']}   |   Driver Grafico NVIDIA: {info['driver_gpu']}   |   {priv}"
         self.root.after(0, lambda: self.lbl_footer.config(text=testo_footer))
 
         # Inizializza GeminiAgent subito (prima della query PowerShell sui banchi RAM) passando hw_info completo
@@ -407,6 +440,11 @@ class PCAgentGUI:
         else:
             testo_banchi = "Banchi RAM: N/D"
         self.root.after(0, lambda: self.lbl_ram_banchi.config(text=testo_banchi))
+
+        if is_admin:
+            _ok_bon, msg_bon = installer.bonifica_task_lhm(config.BASE_DIR)
+            if msg_bon:
+                self.root.after(0, self.aggiungi_testo, "Sistema", f"{msg_bon}\n")
 
         lhm_sec = tools.stato_sicurezza_lhm()
         if not lhm_sec["attivo"] and not installer._lhm_processo_attivo():
@@ -524,6 +562,7 @@ class PCAgentGUI:
 
     def _toggle_gaming_badge(self, bid: str):
         """Attiva o disattiva la singola ottimizzazione cliccata sulla barra Gaming."""
+        is_admin = tools.e_amministratore()
         uac_refresh = False
         msg = ""
 
@@ -572,21 +611,21 @@ class PCAgentGUI:
             in_pausa = stato_g.get("servizi_in_pausa", [])
             attivi = stato_g.get("servizi_attivi", [])
             if attivi:
-                if self._chiedi_conferma_utente(
+                if is_admin or self._chiedi_conferma_utente(
                     f"Vuoi mettere in pausa i servizi background Windows ({', '.join(attivi)}) "
                     "per ridurre picchi disco e CPU?\n\nRichiederà conferma UAC (User Account Control / permessi Admin)."
                 ):
                     msg = tools.pausa_servizi_gaming(attivi)
-                    uac_refresh = True
+                    uac_refresh = not is_admin
                 else:
                     msg = "Pausa servizi background annullata dall'utente."
             elif in_pausa:
-                if self._chiedi_conferma_utente(
+                if is_admin or self._chiedi_conferma_utente(
                     f"Vuoi riavviare i servizi background Windows in pausa ({', '.join(in_pausa)})?\n\n"
                     "Richiederà conferma UAC (User Account Control / permessi Admin)."
                 ):
                     msg = tools.riavvia_servizi_gaming(in_pausa)
-                    uac_refresh = True
+                    uac_refresh = not is_admin
                 else:
                     msg = "Riavvio servizi background annullato dall'utente."
             else:
@@ -595,21 +634,29 @@ class PCAgentGUI:
         elif bid == "hags":
             hags_on = tools._leggi_hags_attivo()
             if hags_on is True:
-                if self._chiedi_conferma_utente(
+                prompt_hags_off = (
                     "HAGS (Hardware-Accelerated GPU Scheduling) è attualmente ON.\n\n"
+                    "Vuoi disattivarlo? Richiederà un riavvio del PC."
+                    if is_admin
+                    else "HAGS (Hardware-Accelerated GPU Scheduling) è attualmente ON.\n\n"
                     "Vuoi disattivarlo? Richiederà conferma UAC (User Account Control) e un riavvio del PC."
-                ):
+                )
+                if self._chiedi_conferma_utente(prompt_hags_off):
                     msg = tools.disabilita_hags()
-                    uac_refresh = True
+                    uac_refresh = not is_admin
                 else:
                     msg = "Disattivazione HAGS annullata dall'utente."
             else:
-                if self._chiedi_conferma_utente(
+                prompt_hags_on = (
                     "HAGS (Hardware-Accelerated GPU Scheduling) è attualmente OFF.\n\n"
+                    "Vuoi attivarlo? Richiederà un riavvio del PC."
+                    if is_admin
+                    else "HAGS (Hardware-Accelerated GPU Scheduling) è attualmente OFF.\n\n"
                     "Vuoi attivarlo? Richiederà conferma UAC (User Account Control) e un riavvio del PC."
-                ):
+                )
+                if self._chiedi_conferma_utente(prompt_hags_on):
                     msg = tools.abilita_hags()
-                    uac_refresh = True
+                    uac_refresh = not is_admin
                 else:
                     msg = "Attivazione HAGS annullata dall'utente."
 
@@ -643,38 +690,38 @@ class PCAgentGUI:
         elif bid == "lhm":
             lhm_sec = tools.stato_sicurezza_lhm()
             if lhm_sec.get("protetto_firewall"):
-                if self._chiedi_conferma_utente(
+                if is_admin or self._chiedi_conferma_utente(
                     "La porta 8085 di LibreHardwareMonitor è attualmente bloccata dalla LAN via Windows Firewall.\n\n"
                     "Vuoi rimuovere la regola Firewall? Richiederà conferma UAC (User Account Control / permessi Admin)."
                 ):
                     msg = tools.sblocca_lhm_da_lan()
-                    uac_refresh = True
+                    uac_refresh = not is_admin
                 else:
                     msg = "Rimozione regola Firewall LHM annullata dall'utente."
             else:
-                if self._chiedi_conferma_utente(
+                if is_admin or self._chiedi_conferma_utente(
                     "Creare una regola Windows Firewall (richiederà UAC — User Account Control) per bloccare l'accesso esterno (LAN) "
                     "alla porta 8085 di LibreHardwareMonitor?\n\nPC Agent AI continuerà a funzionare normalmente su localhost."
                 ):
                     msg = tools.blocca_lhm_da_lan()
-                    uac_refresh = True
+                    uac_refresh = not is_admin
                 else:
                     msg = "Creazione regola Firewall LHM annullata dall'utente."
 
         elif bid == "net":
             st_net = tools.stato_ottimizzazione_rete()
             if st_net.get("attivo"):
-                if self._chiedi_conferma_utente(
+                if is_admin or self._chiedi_conferma_utente(
                     "Net Tuning (No Network Throttling + Nagle OFF + NIC Power Saving OFF) è attivo.\n\n"
                     "Vuoi ripristinare le impostazioni di rete Windows predefinite? "
                     "Richiederà conferma UAC (User Account Control / permessi Admin)."
                 ):
                     msg = tools.ripristina_ottimizzazione_rete()
-                    uac_refresh = True
+                    uac_refresh = not is_admin
                 else:
                     msg = "Ripristino Net Tuning annullato dall'utente."
             else:
-                if self._chiedi_conferma_utente(
+                if is_admin or self._chiedi_conferma_utente(
                     "Vuoi attivare Net Tuning per stabilizzare il ping ed eliminare il Network Throttling?\n\n"
                     "- NetworkThrottlingIndex = OFF (0xFFFFFFFF)\n"
                     "- SystemResponsiveness = 0\n"
@@ -683,7 +730,7 @@ class PCAgentGUI:
                     "Richiederà 1 conferma UAC (User Account Control) ed è completamente reversibile."
                 ):
                     msg = tools.attiva_ottimizzazione_rete()
-                    uac_refresh = True
+                    uac_refresh = not is_admin
                 else:
                     msg = "Attivazione Net Tuning annullata dall'utente."
 
@@ -692,17 +739,17 @@ class PCAgentGUI:
             msi_txt = st_wg.get("msi_riepilogo") or "N/D"
             mpo_txt = "OFF (disabilitato)" if st_wg.get("mpo_disabilitato") else "ON (default Windows)"
             if st_wg.get("attivo"):
-                if self._chiedi_conferma_utente(
+                if is_admin or self._chiedi_conferma_utente(
                     f"Win Gaming Tuning è attivo (MMCSS Tasks\\Games + CPU Core Parking OFF + GameDVR OFF).\n"
                     f"Stato MPO: {mpo_txt} | {msi_txt}\n\n"
                     "Vuoi ripristinare i valori Windows predefiniti? Richiederà 1 conferma UAC."
                 ):
                     msg = tools.ripristina_win_gaming_tuning()
-                    uac_refresh = True
+                    uac_refresh = not is_admin
                 else:
                     msg = "Ripristino Win Gaming Tuning annullato dall'utente."
             else:
-                if self._chiedi_conferma_utente(
+                if is_admin or self._chiedi_conferma_utente(
                     "Vuoi attivare Win Gaming Tuning per ridurre micro-stutter e migliorare gli 1% low?\n\n"
                     "- MMCSS Tasks\\Games: GPU Priority=8, Priority=6, Scheduling/SFIO=High\n"
                     "- CPU Core Parking OFF (CPMINCORES = 100%)\n"
@@ -711,7 +758,7 @@ class PCAgentGUI:
                     "Richiederà 1 conferma UAC ed è completamente reversibile."
                 ):
                     msg = tools.attiva_win_gaming_tuning()
-                    uac_refresh = True
+                    uac_refresh = not is_admin
                 else:
                     msg = "Attivazione Win Gaming Tuning annullata dall'utente."
 
@@ -1085,6 +1132,7 @@ class PCAgentGUI:
         ws_msg = f"\n{res_ws['messaggio']}" if isinstance(res_ws, dict) and res_ws.get("messaggio") else ""
         self.root.after(0, self.aggiungi_testo, "Sistema", f"{res_perf}\n{res_temp}{ws_msg}\n{checkup['testo']}\n")
 
+        is_admin = tools.e_amministratore()
         servizi_da_pausare: list[str] = []
         vuole_hags = False
         vuole_standby_uac = False
@@ -1102,6 +1150,8 @@ class PCAgentGUI:
                 0, self.aggiungi_testo, "Sistema",
                 f"Servizi background ({', '.join(config.GAMING_PAUSABLE_SERVICES)}): già tutti in pausa ●.\n"
             )
+        elif is_admin:
+            servizi_da_pausare = list(attivi)
         elif self._chiedi_conferma_utente(
             f"{hdd_note}Vuoi mettere in pausa temporaneamente i servizi background di Windows ({', '.join(attivi)}) "
             "per ridurre picchi disco e micro-stutter?\n\nRichiederà conferma UAC (User Account Control / permessi Admin) e verranno riavviati su 'Balance'."
@@ -1115,10 +1165,14 @@ class PCAgentGUI:
 
         hags_stato = tools._leggi_hags_attivo()
         if hags_stato is False:
-            if self._chiedi_conferma_utente(
+            prompt_hags = (
                 "HAGS (Pianificazione GPU con accelerazione hardware) è attualmente spento.\n\n"
+                "Vuoi abilitarlo automaticamente ora (richiederà un riavvio del PC)?"
+                if is_admin
+                else "HAGS (Pianificazione GPU con accelerazione hardware) è attualmente spento.\n\n"
                 "Vuoi abilitarlo automaticamente ora (richiederà conferma UAC — User Account Control — e un riavvio del PC)?"
-            ):
+            )
+            if self._chiedi_conferma_utente(prompt_hags):
                 vuole_hags = True
             else:
                 self.root.after(
@@ -1237,7 +1291,9 @@ class PCAgentGUI:
 
         st_net = tools.stato_ottimizzazione_rete()
         if not st_net.get("attivo"):
-            if self._chiedi_conferma_utente(
+            if is_admin:
+                vuole_net_tuning = True
+            elif self._chiedi_conferma_utente(
                 "Vuoi attivare anche Net Tuning (No Network Throttling, Nagle OFF, NIC EEE/Power Saving OFF) "
                 "per rendere il ping più stabile?\n\nVerrà eseguito nello stesso prompt UAC ed è reversibile con 'Balance'."
             ):
@@ -1275,10 +1331,24 @@ class PCAgentGUI:
 
     def azione_bilanciato_locale(self):
         res = tools.ripristina_modalita_bilanciata()
-        res_svc = tools.riavvia_servizi_gaming() if tools.ha_servizi_gaming_in_pausa() else ""
-        res_net = tools.ripristina_ottimizzazione_rete() if tools.ha_ottimizzazione_rete_attiva() else ""
+        has_svc = tools.ha_servizi_gaming_in_pausa()
+        has_net = tools.ha_ottimizzazione_rete_attiva()
+        res_extra: list[str] = []
+        if has_svc and has_net:
+            res_batch = tools.esegui_batch_ripristino_gaming(riavvia_servizi=True, ripristina_rete=True)
+            if res_batch.get("messaggio"):
+                res_extra.append(res_batch["messaggio"])
+        else:
+            if has_svc:
+                r_svc = tools.riavvia_servizi_gaming()
+                if r_svc:
+                    res_extra.append(r_svc)
+            if has_net:
+                r_net = tools.ripristina_ottimizzazione_rete()
+                if r_net:
+                    res_extra.append(r_net)
         self.root.after(0, self._imposta_stato_modalita, "bilanciato")
-        parti = [p for p in (res, res_svc, res_net) if p]
+        parti = [p for p in (res, *res_extra) if p]
         testo = "\n".join(parti) + "\n"
         self.root.after(0, self.aggiungi_testo, "Sistema", testo)
         self._aggiorna_barra_gaming_async()

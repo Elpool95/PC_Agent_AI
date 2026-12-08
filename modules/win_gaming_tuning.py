@@ -422,23 +422,59 @@ def _prepara_comandi_win_gaming(attiva: bool, disabilita_mpo: bool = False) -> t
     return comandi, snapshot
 
 
-def attiva_win_gaming_tuning(disabilita_mpo: bool = False) -> str:
-    """Attiva MMCSS Tasks\\Games (GPU=8, Priority=6, High), CPU Core Parking OFF, GameDVR OFF (e opz. MPO OFF) con 1 UAC."""
-    comandi, snapshot = _prepara_comandi_win_gaming(attiva=True, disabilita_mpo=disabilita_mpo)
-    parametri = f'-NoProfile -WindowStyle Hidden -Command "{"; ".join(comandi)}"'
+def _e_amministratore() -> bool:
+    """Verifica se il processo corrente dispone di privilegi di Amministratore su Windows."""
     try:
-        ret = ctypes.windll.shell32.ShellExecuteW(None, "runas", "powershell.exe", parametri, None, 0)
-        if ret > 32:
+        return bool(ctypes.windll.shell32.IsUserAnAdmin())
+    except Exception:
+        return False
+
+
+def _esegui_ps_elevato(
+    comandi: list[str],
+    cwd: str | None = None,
+    timeout: int = 30,
+) -> tuple[bool, bool, str]:
+    """Esegue comandi PowerShell elevati: diretto via subprocess (zero UAC) se Admin, altrimenti via UAC runas."""
+    ps_cmd = "; ".join(comandi)
+    parametri_uac = f'-NoProfile -WindowStyle Hidden -Command "{ps_cmd}"'
+    if _e_amministratore():
+        res = subprocess.run(
+            ["powershell.exe", "-NoProfile", "-WindowStyle", "Hidden", "-Command", ps_cmd],
+            capture_output=True,
+            text=True,
+            encoding="cp850",
+            errors="ignore",
+            timeout=timeout,
+            cwd=cwd,
+            creationflags=NO_WINDOW,
+        )
+        dettaglio = (res.stderr or res.stdout or "").strip()
+        return res.returncode == 0, False, dettaglio
+
+    ret = ctypes.windll.shell32.ShellExecuteW(None, "runas", "powershell.exe", parametri_uac, cwd, 0)
+    return ret > 32, True, "" if ret > 32 else "annullato"
+
+
+def attiva_win_gaming_tuning(disabilita_mpo: bool = False) -> str:
+    """Attiva MMCSS Tasks\\Games (GPU=8, Priority=6, High), CPU Core Parking OFF, GameDVR OFF (e opz. MPO OFF)."""
+    comandi, snapshot = _prepara_comandi_win_gaming(attiva=True, disabilita_mpo=disabilita_mpo)
+    try:
+        ok, usato_uac, dettaglio = _esegui_ps_elevato(comandi)
+        if ok:
             _imposta_gamedvr_hkcu(abilita=False)
             stato = _carica_stato_file()
             stato["win_gaming_snapshot"] = snapshot
             _salva_stato_file(stato)
             mpo_txt = " + MPO OFF (riavvio PC richiesto)" if disabilita_mpo else ""
+            tag = "UAC confermato" if usato_uac else "Admin, zero UAC"
             return (
-                "Win Gaming Tuning attivato (UAC confermato): MMCSS Tasks\\Games (GPU=8, Priority=6, High), "
+                f"Win Gaming Tuning attivato ({tag}): MMCSS Tasks\\Games (GPU=8, Priority=6, High), "
                 f"CPU Core Parking OFF (100%) e GameDVR OFF{mpo_txt} ●."
             )
-        return "Attivazione Win Gaming Tuning annullata dall'utente nella finestra UAC ○."
+        if usato_uac:
+            return "Attivazione Win Gaming Tuning annullata dall'utente nella finestra UAC ○."
+        return f"Errore durante l'attivazione del Win Gaming Tuning: {dettaglio or 'comando fallito'}"
     except Exception as exc:
         return f"Errore durante l'attivazione del Win Gaming Tuning: {exc}"
 
@@ -446,36 +482,40 @@ def attiva_win_gaming_tuning(disabilita_mpo: bool = False) -> str:
 def ripristina_win_gaming_tuning() -> str:
     """Ripristina MMCSS Tasks\\Games, CPU Core Parking, GameDVR e MPO ai valori Windows originali."""
     comandi, snapshot = _prepara_comandi_win_gaming(attiva=False)
-    parametri = f'-NoProfile -WindowStyle Hidden -Command "{"; ".join(comandi)}"'
     try:
-        ret = ctypes.windll.shell32.ShellExecuteW(None, "runas", "powershell.exe", parametri, None, 0)
-        if ret > 32:
+        ok, usato_uac, dettaglio = _esegui_ps_elevato(comandi)
+        if ok:
             orig_dvr = snapshot.get("GameDVR_Enabled")
             _imposta_gamedvr_hkcu(abilita=(orig_dvr != 0))
             stato = _carica_stato_file()
             if "win_gaming_snapshot" in stato:
                 stato.pop("win_gaming_snapshot", None)
                 _salva_stato_file(stato)
-            return "Win Gaming Tuning ripristinato ai valori Windows predefiniti (UAC confermato) ○."
-        return "Ripristino Win Gaming Tuning annullato dall'utente nella finestra UAC."
+            tag = "UAC confermato" if usato_uac else "Admin, zero UAC"
+            return f"Win Gaming Tuning ripristinato ai valori Windows predefiniti ({tag}) ○."
+        if usato_uac:
+            return "Ripristino Win Gaming Tuning annullato dall'utente nella finestra UAC."
+        return f"Errore durante il ripristino del Win Gaming Tuning: {dettaglio or 'comando fallito'}"
     except Exception as exc:
         return f"Errore durante il ripristino del Win Gaming Tuning: {exc}"
 
 
 def toggle_mpo_windows(disabilita: bool = True) -> str:
-    """Disabilita (OverlayTestMode=5) o riabilita MPO (Multi-Plane Overlay) in HKLM\\Dwm con 1 UAC (richiede riavvio)."""
+    """Disabilita (OverlayTestMode=5) o riabilita MPO (Multi-Plane Overlay) in HKLM\\Dwm (richiede riavvio)."""
     if disabilita:
         cmd = f"reg.exe add 'HKLM\\{_DWM_SUBKEY}' /v OverlayTestMode /t REG_DWORD /d 5 /f | Out-Null"
     else:
         cmd = f"reg.exe delete 'HKLM\\{_DWM_SUBKEY}' /v OverlayTestMode /f 2>$null | Out-Null"
-    parametri = f'-NoProfile -WindowStyle Hidden -Command "{cmd}"'
     try:
-        ret = ctypes.windll.shell32.ShellExecuteW(None, "runas", "powershell.exe", parametri, None, 0)
-        if ret > 32:
+        ok, usato_uac, dettaglio = _esegui_ps_elevato([cmd])
+        if ok:
+            tag = "" if usato_uac else " (Admin, zero UAC)"
             if disabilita:
-                return "MPO (Multi-Plane Overlay) disabilitato (OverlayTestMode=5). Riavvia Windows per applicare la modifica ●."
-            return "MPO (Multi-Plane Overlay) riabilitato ai valori predefiniti Windows. Riavvia Windows per applicare la modifica ○."
-        return "Modifica MPO annullata dall'utente nella finestra UAC."
+                return f"MPO (Multi-Plane Overlay) disabilitato (OverlayTestMode=5){tag}. Riavvia Windows per applicare la modifica ●."
+            return f"MPO (Multi-Plane Overlay) riabilitato ai valori predefiniti Windows{tag}. Riavvia Windows per applicare la modifica ○."
+        if usato_uac:
+            return "Modifica MPO annullata dall'utente nella finestra UAC."
+        return f"Errore durante la modifica di MPO: {dettaglio or 'comando fallito'}"
     except Exception as exc:
         return f"Errore durante la modifica di MPO: {exc}"
 
@@ -600,18 +640,20 @@ def attiva_ram_windows_lite(includi_policy_sistema: bool = True) -> str:
         f"reg.exe add 'HKLM\\{_EDGE_POL_SUBKEY}' /v StartupBoostEnabled /t REG_DWORD /d 0 /f | Out-Null",
         f"reg.exe add 'HKLM\\{_EDGE_POL_SUBKEY}' /v BackgroundModeEnabled /t REG_DWORD /d 0 /f | Out-Null",
     ]
-    parametri = f'-NoProfile -WindowStyle Hidden -Command "{"; ".join(comandi)}"'
     try:
-        ret = ctypes.windll.shell32.ShellExecuteW(None, "runas", "powershell.exe", parametri, None, 0)
-        if ret > 32:
+        ok, usato_uac, dettaglio = _esegui_ps_elevato(comandi)
+        if ok:
+            tag = "1 UAC" if usato_uac else "Admin, zero UAC"
             return (
-                "RAM & Windows Lite attivato (HKCU + Policy HKLM con 1 UAC): Widget e pre-caricamento WebView2 OFF, "
+                f"RAM & Windows Lite attivato (HKCU + Policy HKLM con {tag}): Widget e pre-caricamento WebView2 OFF, "
                 f"App UWP background OFF, Search Highlights OFF, Edge Startup Boost OFF (chiusi {chiusi} processi bloat) ●."
             )
-        return (
-            "Livello 1 HKCU applicato (Widget taskbar OFF, App UWP BG OFF, Search Lite), "
-            "ma Policy di sistema HKLM annullate nella finestra UAC ○."
-        )
+        if usato_uac:
+            return (
+                "Livello 1 HKCU applicato (Widget taskbar OFF, App UWP BG OFF, Search Lite), "
+                "ma Policy di sistema HKLM annullate nella finestra UAC ○."
+            )
+        return f"Livello 1 HKCU applicato, errore sulle Policy HKLM: {dettaglio or 'comando fallito'}"
     except Exception as exc:
         return f"Livello 1 HKCU applicato, errore sulle Policy HKLM: {exc}"
 
@@ -649,15 +691,17 @@ def ripristina_ram_windows_lite() -> str:
         else:
             comandi.append(f"reg.exe delete 'HKLM\\{subkey}' /v {key} /f 2>$null | Out-Null")
 
-    parametri = f'-NoProfile -WindowStyle Hidden -Command "{"; ".join(comandi)}"'
     try:
-        ret = ctypes.windll.shell32.ShellExecuteW(None, "runas", "powershell.exe", parametri, None, 0)
-        if ret > 32:
+        ok, usato_uac, dettaglio = _esegui_ps_elevato(comandi)
+        if ok:
             if "ram_windows_lite_snapshot" in stato_file:
                 stato_file.pop("ram_windows_lite_snapshot", None)
                 _salva_stato_file(stato_file)
-            return "RAM & Windows Lite ripristinato ai valori Windows predefiniti (HKCU + Policy HKLM) ○."
-        return "Impostazioni HKCU ripristinate; rimozione Policy HKLM annullata nella finestra UAC."
+            tag = "" if usato_uac else " (Admin, zero UAC)"
+            return f"RAM & Windows Lite ripristinato ai valori Windows predefiniti (HKCU + Policy HKLM){tag} ○."
+        if usato_uac:
+            return "Impostazioni HKCU ripristinate; rimozione Policy HKLM annullata nella finestra UAC."
+        return f"Impostazioni HKCU ripristinate; errore sulle Policy HKLM: {dettaglio or 'comando fallito'}"
     except Exception as exc:
         return f"Impostazioni HKCU ripristinate; errore sulle Policy HKLM: {exc}"
 
@@ -1000,22 +1044,24 @@ def attiva_defender_scan_tuning(max_cpu_pct: int = 20) -> str:
         }
 
     cmd = f"Set-MpPreference -ScanAvgCPULoadFactor {pct} -ScanOnlyIfIdleEnabled $true"
-    parametri = f'-NoProfile -WindowStyle Hidden -Command "{cmd}"'
     try:
-        ret = ctypes.windll.shell32.ShellExecuteW(None, "runas", "powershell.exe", parametri, None, 0)
-        if ret > 32:
+        ok, usato_uac, dettaglio = _esegui_ps_elevato([cmd])
+        if ok:
             _salva_stato_file(stato_file)
+            tag = "1 UAC" if usato_uac else "Admin, zero UAC"
             return (
-                f"Tuning sicuro Windows Defender attivato (1 UAC): limite CPU scansioni {pct}% "
+                f"Tuning sicuro Windows Defender attivato ({tag}): limite CPU scansioni {pct}% "
                 "e scansioni pianificate solo a PC inattivo (protezione in tempo reale sempre attiva) ●."
             )
-        return "Ottimizzazione scansioni Windows Defender annullata nella finestra UAC ○."
+        if usato_uac:
+            return "Ottimizzazione scansioni Windows Defender annullata nella finestra UAC ○."
+        return f"Errore durante l'ottimizzazione di Windows Defender: {dettaglio or 'comando fallito'}"
     except Exception as exc:
         return f"Errore durante l'ottimizzazione di Windows Defender: {exc}"
 
 
 def ripristina_defender_scan_tuning() -> str:
-    """Ripristina i parametri di scansione Windows Defender ai valori precedenti salvati (o default Windows 50%) con 1 UAC."""
+    """Ripristina i parametri di scansione Windows Defender ai valori precedenti salvati (o default Windows 50%)."""
     stato_file = _carica_stato_file()
     snap = stato_file.get("defender_scan_snapshot")
     snapshot = snap if isinstance(snap, dict) else {}
@@ -1025,13 +1071,15 @@ def ripristina_defender_scan_tuning() -> str:
     orig_idle = "$true" if snapshot.get("scan_only_if_idle", True) else "$false"
 
     cmd = f"Set-MpPreference -ScanAvgCPULoadFactor {orig_cpu_int} -ScanOnlyIfIdleEnabled {orig_idle}"
-    parametri = f'-NoProfile -WindowStyle Hidden -Command "{cmd}"'
     try:
-        ret = ctypes.windll.shell32.ShellExecuteW(None, "runas", "powershell.exe", parametri, None, 0)
-        if ret > 32:
+        ok, usato_uac, dettaglio = _esegui_ps_elevato([cmd])
+        if ok:
             stato_file.pop("defender_scan_snapshot", None)
             _salva_stato_file(stato_file)
-            return f"Parametri scansioni Windows Defender ripristinati (CPU max {orig_cpu_int}%, 1 UAC) ○."
-        return "Ripristino Windows Defender annullato nella finestra UAC."
+            tag = "1 UAC" if usato_uac else "Admin, zero UAC"
+            return f"Parametri scansioni Windows Defender ripristinati (CPU max {orig_cpu_int}%, {tag}) ○."
+        if usato_uac:
+            return "Ripristino Windows Defender annullato nella finestra UAC."
+        return f"Errore durante il ripristino di Windows Defender: {dettaglio or 'comando fallito'}"
     except Exception as exc:
         return f"Errore durante il ripristino di Windows Defender: {exc}"

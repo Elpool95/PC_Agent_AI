@@ -1798,6 +1798,35 @@ def e_amministratore() -> bool:
         return False
 
 
+def esegui_comando_elevato(
+    eseguibile: str,
+    argomenti: list[str],
+    parametri_uac: str,
+    cwd: str | None = None,
+    timeout: int = 30,
+) -> tuple[bool, bool, str]:
+    """Esegue un comando con privilegi elevati: diretto via subprocess (zero UAC) se Admin, altrimenti via UAC runas.
+
+    Restituisce (successo, usato_uac, dettaglio).
+    """
+    if e_amministratore():
+        res = subprocess.run(
+            [eseguibile, *argomenti],
+            capture_output=True,
+            text=True,
+            encoding="cp850",
+            errors="ignore",
+            timeout=timeout,
+            cwd=cwd,
+            creationflags=NO_WINDOW,
+        )
+        dettaglio = (res.stderr or res.stdout or "").strip()
+        return res.returncode == 0, False, dettaglio
+
+    ret = ctypes.windll.shell32.ShellExecuteW(None, "runas", eseguibile, parametri_uac, cwd, 0)
+    return ret > 32, True, "" if ret > 32 else "annullato"
+
+
 def leggi_timer_resolution_ms() -> float | None:
     """Legge la risoluzione corrente del timer di sistema di Windows in millisecondi (sola lettura, zero UAC)."""
     try:
@@ -2491,21 +2520,29 @@ def _prepara_comandi_ottimizzazione_rete(attiva: bool) -> tuple[list[str], dict]
 
 
 def attiva_ottimizzazione_rete() -> str:
-    """Attiva Net Tuning (No Network Throttling, Nagle OFF, NIC Power Saving/EEE OFF) con 1 solo UAC."""
+    """Attiva Net Tuning (No Network Throttling, Nagle OFF, NIC Power Saving/EEE OFF) con 1 solo UAC o 0 se Admin."""
     comandi, snapshot = _prepara_comandi_ottimizzazione_rete(attiva=True)
-    parametri = f'-NoProfile -WindowStyle Hidden -Command "{"; ".join(comandi)}"'
+    ps_cmd = "; ".join(comandi)
+    parametri = f'-NoProfile -WindowStyle Hidden -Command "{ps_cmd}"'
     try:
-        ret = ctypes.windll.shell32.ShellExecuteW(None, "runas", "powershell.exe", parametri, None, 0)
-        if ret > 32:
+        ok, usato_uac, dettaglio = esegui_comando_elevato(
+            "powershell.exe",
+            ["-NoProfile", "-WindowStyle", "Hidden", "-Command", ps_cmd],
+            parametri,
+        )
+        if ok:
             stato = _carica_gaming_state()
             stato["net_tuning_snapshot"] = snapshot
             _salva_gaming_state(stato)
             n_if = len(snapshot.get("interfaces") or {})
+            tag = "UAC confermato" if usato_uac else "eseguito come Admin, zero UAC"
             return (
-                f"Net Tuning attivato (UAC confermato): NetworkThrottlingIndex OFF, SystemResponsiveness=0, "
+                f"Net Tuning attivato ({tag}): NetworkThrottlingIndex OFF, SystemResponsiveness=0, "
                 f"Nagle OFF su {n_if} interfacce e risparmio energetico/EEE NIC disabilitato ●."
             )
-        return "Attivazione Net Tuning annullata dall'utente nella finestra UAC ○."
+        if usato_uac:
+            return "Attivazione Net Tuning annullata dall'utente nella finestra UAC ○."
+        return f"Errore durante l'attivazione del Net Tuning: {dettaglio or 'comando fallito'}"
     except Exception as exc:
         return f"Errore durante l'attivazione del Net Tuning: {exc}"
 
@@ -2513,16 +2550,24 @@ def attiva_ottimizzazione_rete() -> str:
 def ripristina_ottimizzazione_rete() -> str:
     """Ripristina le impostazioni di rete Windows originali (NetworkThrottling, Nagle, NIC Power Management)."""
     comandi, _ = _prepara_comandi_ottimizzazione_rete(attiva=False)
-    parametri = f'-NoProfile -WindowStyle Hidden -Command "{"; ".join(comandi)}"'
+    ps_cmd = "; ".join(comandi)
+    parametri = f'-NoProfile -WindowStyle Hidden -Command "{ps_cmd}"'
     try:
-        ret = ctypes.windll.shell32.ShellExecuteW(None, "runas", "powershell.exe", parametri, None, 0)
-        if ret > 32:
+        ok, usato_uac, dettaglio = esegui_comando_elevato(
+            "powershell.exe",
+            ["-NoProfile", "-WindowStyle", "Hidden", "-Command", ps_cmd],
+            parametri,
+        )
+        if ok:
             stato = _carica_gaming_state()
             if "net_tuning_snapshot" in stato:
                 stato.pop("net_tuning_snapshot", None)
                 _salva_gaming_state(stato)
-            return "Net Tuning ripristinato ai valori Windows predefiniti (UAC confermato) ○."
-        return "Ripristino Net Tuning annullato dall'utente nella finestra UAC."
+            tag = "UAC confermato" if usato_uac else "eseguito come Admin, zero UAC"
+            return f"Net Tuning ripristinato ai valori Windows predefiniti ({tag}) ○."
+        if usato_uac:
+            return "Ripristino Net Tuning annullato dall'utente nella finestra UAC."
+        return f"Errore durante il ripristino del Net Tuning: {dettaglio or 'comando fallito'}"
     except Exception as exc:
         return f"Errore durante il ripristino del Net Tuning: {exc}"
 
@@ -2751,21 +2796,29 @@ def pausa_servizi_gaming(servizi: list[str] | None = None) -> str:
     nomi_ps = ",".join(candidati)
     comandi = [f"sc.exe config {s} start= disabled | Out-Null" for s in candidati]
     comandi.append(f"Stop-Service -Name {nomi_ps} -Force -ErrorAction SilentlyContinue")
-    parametri = f'-NoProfile -WindowStyle Hidden -Command "{"; ".join(comandi)}"'
+    ps_cmd = "; ".join(comandi)
+    parametri = f'-NoProfile -WindowStyle Hidden -Command "{ps_cmd}"'
     try:
-        ret = ctypes.windll.shell32.ShellExecuteW(None, "runas", "powershell.exe", parametri, None, 0)
-        if ret > 32:
+        ok, usato_uac, dettaglio = esegui_comando_elevato(
+            "powershell.exe",
+            ["-NoProfile", "-WindowStyle", "Hidden", "-Command", ps_cmd],
+            parametri,
+        )
+        if ok:
             for s in candidati:
                 if s not in _SERVIZI_IN_PAUSA:
                     _SERVIZI_IN_PAUSA.append(s)
             stato["servizi_in_pausa"] = _servizi_salvati_da_riavviare()
             stato["servizi_start_type"] = start_types
             _salva_gaming_state(stato)
+            tag = "UAC confermato" if usato_uac else "eseguito come Admin, zero UAC"
             return (
-                f"Servizi messi in pausa e bloccati contro il riavvio automatico (UAC confermato): "
+                f"Servizi messi in pausa e bloccati contro il riavvio automatico ({tag}): "
                 f"{', '.join(candidati)} ●. Verranno ripristinati e riavviati con Balance."
             )
-        return "Pausa servizi annullata dall'utente nella finestra UAC (servizi lasciati attivi ○)."
+        if usato_uac:
+            return "Pausa servizi annullata dall'utente nella finestra UAC (servizi lasciati attivi ○)."
+        return f"Errore durante la pausa dei servizi: {dettaglio or 'comando fallito'}"
     except Exception as e:
         return f"Errore durante la pausa dei servizi: {e}"
 
@@ -2792,10 +2845,15 @@ def riavvia_servizi_gaming(servizi: list[str] | None = None) -> str:
         comandi.append(f"sc.exe config {s} start= {orig_type} | Out-Null")
     nomi_ps = ",".join(da_riavviare)
     comandi.append(f"Start-Service -Name {nomi_ps} -ErrorAction SilentlyContinue")
-    parametri = f'-NoProfile -WindowStyle Hidden -Command "{"; ".join(comandi)}"'
+    ps_cmd = "; ".join(comandi)
+    parametri = f'-NoProfile -WindowStyle Hidden -Command "{ps_cmd}"'
     try:
-        ret = ctypes.windll.shell32.ShellExecuteW(None, "runas", "powershell.exe", parametri, None, 0)
-        if ret > 32:
+        ok, usato_uac, dettaglio = esegui_comando_elevato(
+            "powershell.exe",
+            ["-NoProfile", "-WindowStyle", "Hidden", "-Command", ps_cmd],
+            parametri,
+        )
+        if ok:
             for s in da_riavviare:
                 if s in _SERVIZI_IN_PAUSA:
                     _SERVIZI_IN_PAUSA.remove(s)
@@ -2810,10 +2868,83 @@ def riavvia_servizi_gaming(servizi: list[str] | None = None) -> str:
             else:
                 stato.pop("servizi_start_type", None)
             _salva_gaming_state(stato)
-            return f"Servizi Windows ripristinati e riavviati (UAC confermato): {', '.join(da_riavviare)} ○."
-        return "Riavvio servizi annullato nella finestra UAC (servizi ancora in pausa)."
+            tag = "UAC confermato" if usato_uac else "eseguito come Admin, zero UAC"
+            return f"Servizi Windows ripristinati e riavviati ({tag}): {', '.join(da_riavviare)} ○."
+        if usato_uac:
+            return "Riavvio servizi annullato nella finestra UAC (servizi ancora in pausa)."
+        return f"Errore durante il riavvio dei servizi: {dettaglio or 'comando fallito'}"
     except Exception as e:
         return f"Errore durante il riavvio dei servizi: {e}"
+
+
+def esegui_batch_ripristino_gaming(
+    riavvia_servizi: bool = True,
+    ripristina_rete: bool = True,
+) -> dict:
+    """Ripristina in un unico comando (0 UAC se Admin, 1 UAC se Standard) servizi in pausa e Net Tuning."""
+    da_riavviare = _servizi_salvati_da_riavviare() if riavvia_servizi else []
+    fa_rete = bool(ripristina_rete and ha_ottimizzazione_rete_attiva())
+    if not da_riavviare and not fa_rete:
+        return {"eseguito": False, "messaggio": ""}
+
+    stato = _carica_gaming_state()
+    saved_types = stato.get("servizi_start_type")
+    start_types: dict[str, str] = dict(saved_types) if isinstance(saved_types, dict) else {}
+    comandi: list[str] = []
+    descrizioni: list[str] = []
+
+    if da_riavviare:
+        for s in da_riavviare:
+            orig_type = start_types.get(s)
+            if orig_type not in _VALID_SC_START_TYPES:
+                orig_type = _DEFAULT_SERVICE_START_TYPES.get(s, "auto")
+            comandi.append(f"sc.exe config {s} start= {orig_type} | Out-Null")
+        comandi.append(f"Start-Service -Name {','.join(da_riavviare)} -ErrorAction SilentlyContinue")
+        descrizioni.append(f"Servizi ripristinati ({len(da_riavviare)}): {', '.join(da_riavviare)}")
+
+    if fa_rete:
+        net_cmds, _ = _prepara_comandi_ottimizzazione_rete(attiva=False)
+        comandi.extend(net_cmds)
+        descrizioni.append("Net Tuning ripristinato")
+
+    ps_cmd = "; ".join(comandi)
+    parametri = f'-NoProfile -WindowStyle Hidden -Command "{ps_cmd}"'
+    try:
+        ok, usato_uac, dettaglio = esegui_comando_elevato(
+            "powershell.exe",
+            ["-NoProfile", "-WindowStyle", "Hidden", "-Command", ps_cmd],
+            parametri,
+            cwd=BASE_DIR,
+        )
+        if ok:
+            if da_riavviare:
+                for s in da_riavviare:
+                    if s in _SERVIZI_IN_PAUSA:
+                        _SERVIZI_IN_PAUSA.remove(s)
+                    start_types.pop(s, None)
+                residui = [s for s in _servizi_salvati_da_riavviare() if s not in da_riavviare]
+                if residui:
+                    stato["servizi_in_pausa"] = residui
+                else:
+                    stato.pop("servizi_in_pausa", None)
+                if start_types:
+                    stato["servizi_start_type"] = start_types
+                else:
+                    stato.pop("servizi_start_type", None)
+            if fa_rete:
+                stato.pop("net_tuning_snapshot", None)
+            _salva_gaming_state(stato)
+            prefix = (
+                "Batch ripristino UAC confermato (1 solo prompt)"
+                if usato_uac
+                else "Batch ripristino applicato (Admin, zero UAC)"
+            )
+            return {"eseguito": True, "messaggio": f"{prefix}: {' | '.join(descrizioni)} ○."}
+        if usato_uac:
+            return {"eseguito": False, "messaggio": "Ripristino impostazioni annullato nella finestra UAC ○."}
+        return {"eseguito": False, "messaggio": f"Errore durante il ripristino: {dettaglio or 'comando fallito'}"}
+    except Exception as e:
+        return {"eseguito": False, "messaggio": f"Errore durante il batch di ripristino: {e}"}
 
 
 def esegui_batch_uac_gaming(
@@ -2874,10 +3005,16 @@ def esegui_batch_uac_gaming(
             "messaggio": f"Ottimizzazioni applicate: {'; '.join(descrizioni)} ●." if descrizioni else "",
         }
 
-    parametri = f'-NoProfile -WindowStyle Hidden -Command "{"; ".join(comandi)}"'
+    ps_cmd = "; ".join(comandi)
+    parametri = f'-NoProfile -WindowStyle Hidden -Command "{ps_cmd}"'
     try:
-        ret = ctypes.windll.shell32.ShellExecuteW(None, "runas", "powershell.exe", parametri, BASE_DIR, 0)
-        if ret > 32:
+        ok, usato_uac, dettaglio = esegui_comando_elevato(
+            "powershell.exe",
+            ["-NoProfile", "-WindowStyle", "Hidden", "-Command", ps_cmd],
+            parametri,
+            cwd=BASE_DIR,
+        )
+        if ok:
             salva_stato = False
             if candidati:
                 for s in candidati:
@@ -2891,14 +3028,21 @@ def esegui_batch_uac_gaming(
                 salva_stato = True
             if salva_stato:
                 _salva_gaming_state(stato)
+            prefix = (
+                "Batch UAC (User Account Control) confermato (1 solo prompt)"
+                if usato_uac
+                else "Batch ottimizzazioni applicato (Admin, zero UAC)"
+            )
             return {
                 "eseguito": True,
-                "messaggio": f"Batch UAC (User Account Control) confermato (1 solo prompt): {' | '.join(descrizioni)} ●.",
+                "messaggio": f"{prefix}: {' | '.join(descrizioni)} ●.",
             }
-        return {
-            "eseguito": False,
-            "messaggio": "Batch ottimizzazioni annullato nella finestra UAC (User Account Control) ○.",
-        }
+        if usato_uac:
+            return {
+                "eseguito": False,
+                "messaggio": "Batch ottimizzazioni annullato nella finestra UAC (User Account Control) ○.",
+            }
+        return {"eseguito": False, "messaggio": f"Errore durante il batch ottimizzazioni: {dettaglio or 'comando fallito'}"}
     except Exception as e:
         return {"eseguito": False, "messaggio": f"Errore durante il batch UAC: {e}"}
 
@@ -2918,41 +3062,63 @@ def _leggi_hags_attivo() -> bool | None:
 
 
 def abilita_hags() -> str:
-    """Abilita HAGS (HwSchMode=2 in HKLM) tramite reg.exe con conferma UAC. Richiede riavvio di Windows."""
+    """Abilita HAGS (HwSchMode=2 in HKLM) tramite reg.exe (zero UAC se Admin, altrimenti conferma UAC). Richiede riavvio di Windows."""
     if _leggi_hags_attivo() is True:
         return "HAGS (Hardware-Accelerated GPU Scheduling) è già attivo."
+    args = [
+        "add",
+        r"HKLM\SYSTEM\CurrentControlSet\Control\GraphicsDrivers",
+        "/v", "HwSchMode",
+        "/t", "REG_DWORD",
+        "/d", "2",
+        "/f",
+    ]
     parametri = (
         r'add "HKLM\SYSTEM\CurrentControlSet\Control\GraphicsDrivers" '
         r'/v HwSchMode /t REG_DWORD /d 2 /f'
     )
     try:
-        ret = ctypes.windll.shell32.ShellExecuteW(None, "runas", "reg.exe", parametri, None, 0)
-        if ret > 32:
+        ok, usato_uac, dettaglio = esegui_comando_elevato("reg.exe", args, parametri)
+        if ok:
+            tag = "UAC confermato" if usato_uac else "eseguito come Admin, zero UAC"
             return (
-                "HAGS abilitato nel registro di Windows (UAC confermato). "
+                f"HAGS abilitato nel registro di Windows ({tag}). "
                 "Riavvia il PC per rendere effettiva la modifica."
             )
-        return "Abilitazione HAGS annullata dall'utente nella finestra UAC."
+        if usato_uac:
+            return "Abilitazione HAGS annullata dall'utente nella finestra UAC."
+        return f"Errore durante l'abilitazione di HAGS: {dettaglio or 'comando fallito'}"
     except Exception as e:
         return f"Errore durante l'abilitazione di HAGS: {e}"
 
 
 def disabilita_hags() -> str:
-    """Disabilita HAGS (HwSchMode=1 in HKLM) tramite reg.exe con conferma UAC. Richiede riavvio di Windows."""
+    """Disabilita HAGS (HwSchMode=1 in HKLM) tramite reg.exe (zero UAC se Admin, altrimenti conferma UAC). Richiede riavvio di Windows."""
     if _leggi_hags_attivo() is False:
         return "HAGS (Hardware-Accelerated GPU Scheduling) è già disattivo."
+    args = [
+        "add",
+        r"HKLM\SYSTEM\CurrentControlSet\Control\GraphicsDrivers",
+        "/v", "HwSchMode",
+        "/t", "REG_DWORD",
+        "/d", "1",
+        "/f",
+    ]
     parametri = (
         r'add "HKLM\SYSTEM\CurrentControlSet\Control\GraphicsDrivers" '
         r'/v HwSchMode /t REG_DWORD /d 1 /f'
     )
     try:
-        ret = ctypes.windll.shell32.ShellExecuteW(None, "runas", "reg.exe", parametri, None, 0)
-        if ret > 32:
+        ok, usato_uac, dettaglio = esegui_comando_elevato("reg.exe", args, parametri)
+        if ok:
+            tag = "UAC confermato" if usato_uac else "eseguito come Admin, zero UAC"
             return (
-                "HAGS disabilitato nel registro di Windows (UAC confermato). "
+                f"HAGS disabilitato nel registro di Windows ({tag}). "
                 "Riavvia il PC per rendere effettiva la modifica."
             )
-        return "Disabilitazione HAGS annullata dall'utente nella finestra UAC."
+        if usato_uac:
+            return "Disabilitazione HAGS annullata dall'utente nella finestra UAC."
+        return f"Errore durante la disabilitazione di HAGS: {dettaglio or 'comando fallito'}"
     except Exception as e:
         return f"Errore durante la disabilitazione di HAGS: {e}"
 
@@ -3372,41 +3538,53 @@ def stato_sicurezza_lhm() -> dict:
     }
 
 def blocca_lhm_da_lan() -> str:
-    """Crea una regola Windows Firewall (richiede UAC) per bloccare l'accesso LAN alla porta 8085 di LHM mantenendo attivo localhost."""
+    """Crea una regola Windows Firewall (zero UAC se Admin, altrimenti UAC) per bloccare l'accesso LAN alla porta 8085 di LHM."""
     stato = stato_sicurezza_lhm()
     if stato["protetto_firewall"]:
         return f"La porta 8085 è già protetta dalla regola Windows Firewall '{_REGOLA_FIREWALL_LHM}'."
+    args = [
+        "advfirewall", "firewall", "add", "rule",
+        f"name={_REGOLA_FIREWALL_LHM}",
+        "dir=in", "action=block", "protocol=TCP", "localport=8085",
+    ]
     parametri = (
         f'advfirewall firewall add rule name="{_REGOLA_FIREWALL_LHM}" '
         "dir=in action=block protocol=TCP localport=8085"
     )
     try:
-        ret = ctypes.windll.shell32.ShellExecuteW(None, "runas", "netsh.exe", parametri, None, 0)
-        if ret > 32:
+        ok, usato_uac, dettaglio = esegui_comando_elevato("netsh.exe", args, parametri)
+        if ok:
             invalida_cache_stato_gaming()
+            prefix = "Richiesta UAC confermata" if usato_uac else "Eseguito come Admin, zero UAC"
             return (
-                f"Richiesta UAC confermata: regola Windows Firewall '{_REGOLA_FIREWALL_LHM}' aggiunta. "
+                f"{prefix}: regola Windows Firewall '{_REGOLA_FIREWALL_LHM}' aggiunta. "
                 "La porta 8085 è ora bloccata dalla LAN e resta accessibile solo su localhost."
             )
-        return "Operazione annullata dall'utente nella finestra UAC di Windows."
+        if usato_uac:
+            return "Operazione annullata dall'utente nella finestra UAC di Windows."
+        return f"Errore durante la creazione della regola Firewall: {dettaglio or 'comando fallito'}"
     except Exception as e:
         return f"Errore durante la creazione della regola Firewall: {e}"
 
 
 def sblocca_lhm_da_lan() -> str:
-    """Rimuove la regola Windows Firewall di blocco LAN sulla porta 8085 di LHM (richiede UAC)."""
+    """Rimuove la regola Windows Firewall di blocco LAN sulla porta 8085 di LHM (zero UAC se Admin, altrimenti UAC)."""
     stato = stato_sicurezza_lhm()
     if not stato["protetto_firewall"]:
         return f"La regola Windows Firewall '{_REGOLA_FIREWALL_LHM}' non è attiva."
+    args = ["advfirewall", "firewall", "delete", "rule", f"name={_REGOLA_FIREWALL_LHM}"]
     parametri = f'advfirewall firewall delete rule name="{_REGOLA_FIREWALL_LHM}"'
     try:
-        ret = ctypes.windll.shell32.ShellExecuteW(None, "runas", "netsh.exe", parametri, None, 0)
-        if ret > 32:
+        ok, usato_uac, dettaglio = esegui_comando_elevato("netsh.exe", args, parametri)
+        if ok:
             invalida_cache_stato_gaming()
+            prefix = "Richiesta UAC confermata" if usato_uac else "Eseguito come Admin, zero UAC"
             return (
-                f"Richiesta UAC confermata: regola Windows Firewall '{_REGOLA_FIREWALL_LHM}' rimossa ○."
+                f"{prefix}: regola Windows Firewall '{_REGOLA_FIREWALL_LHM}' rimossa ○."
             )
-        return "Operazione annullata dall'utente nella finestra UAC di Windows."
+        if usato_uac:
+            return "Operazione annullata dall'utente nella finestra UAC di Windows."
+        return f"Errore durante la rimozione della regola Firewall: {dettaglio or 'comando fallito'}"
     except Exception as e:
         return f"Errore durante la rimozione della regola Firewall: {e}"
 

@@ -616,3 +616,64 @@ def test_trova_task_lhm_preesistente_evita_duplicati(tmp_path):
     assert "LibreHardwareMonitor_Auto" in msg
     mock_uac.assert_not_called()
 
+
+def test_bonifica_task_lhm_non_admin_e_admin(tmp_path):
+    exe_path = tmp_path / "LibreHardwareMonitor.exe"
+    exe_path.write_bytes(b"MZ")
+
+    # 1. Utente non Admin -> ritorna (False, "") senza toccare schtasks
+    with patch.object(installer, "_e_amministratore", return_value=False), \
+         patch("subprocess.run") as mock_run:
+        ok_na, msg_na = installer.bonifica_task_lhm(str(tmp_path), exe_path=str(exe_path))
+    assert (ok_na, msg_na) == (False, "")
+    mock_run.assert_not_called()
+
+    # 2. Admin con task duplicati e LogonTrigger -> rimuove tutti, chiude doppi processi e registra on-demand
+    with patch.object(installer, "_e_amministratore", return_value=True), \
+         patch.object(installer, "_elenca_task_lhm", return_value=["LibreHardwareMonitor_Auto", installer.LHM_AUTOSTART_TASK_NAME]), \
+         patch.object(installer, "_task_ha_trigger_avvio", return_value=True), \
+         patch.object(installer, "_conta_processi_lhm", return_value=2), \
+         patch("subprocess.run", return_value=MagicMock(returncode=0)) as mock_run, \
+         patch.object(installer, "registra_avvio_automatico_lhm", return_value=(True, "ok")) as mock_reg:
+        ok_adm, msg_adm = installer.bonifica_task_lhm(str(tmp_path), exe_path=str(exe_path))
+    assert ok_adm is True
+    assert "bonifica lhm completata" in msg_adm.lower()
+    assert "LibreHardwareMonitor_Auto" in msg_adm
+    cmds = [call.args[0] for call in mock_run.call_args_list]
+    assert ["schtasks", "/Delete", "/TN", "LibreHardwareMonitor_Auto", "/F"] in cmds
+    assert ["schtasks", "/Delete", "/TN", installer.LHM_AUTOSTART_TASK_NAME, "/F"] in cmds
+    assert ["taskkill", "/IM", "LibreHardwareMonitor.exe", "/T", "/F"] in cmds
+    mock_reg.assert_called_once_with(str(exe_path), avvia_subito=False)
+
+    # 3. Admin con 1 solo task nostro già senza LogonTrigger -> idempotente, nessuna modifica
+    with patch.object(installer, "_e_amministratore", return_value=True), \
+         patch.object(installer, "_elenca_task_lhm", return_value=[installer.LHM_AUTOSTART_TASK_NAME]), \
+         patch.object(installer, "_task_ha_trigger_avvio", return_value=False), \
+         patch("subprocess.run") as mock_idle, \
+         patch.object(installer, "registra_avvio_automatico_lhm") as mock_reg_idle:
+        ok_idle, msg_idle = installer.bonifica_task_lhm(str(tmp_path), exe_path=str(exe_path))
+    assert (ok_idle, msg_idle) == (True, "")
+    mock_idle.assert_not_called()
+    mock_reg_idle.assert_not_called()
+
+
+def test_avvia_libre_hardware_monitor_admin_senza_task(tmp_path):
+    exe_path = tmp_path / "LibreHardwareMonitor.exe"
+    exe_path.write_bytes(b"MZ")
+
+    with (
+        patch.object(installer, "_lhm_web_server_attivo", return_value=False),
+        patch.object(installer, "_lhm_processo_attivo", return_value=False),
+        patch.object(installer, "trova_libre_hardware_monitor", return_value=str(exe_path)),
+        patch.object(installer, "_trova_task_avvio_lhm_esistente", return_value=None),
+        patch.object(installer, "_e_amministratore", return_value=True),
+        patch("subprocess.Popen") as mock_popen,
+        patch("ctypes.windll.shell32.ShellExecuteW") as mock_uac,
+    ):
+        ok, msg = installer.avvia_libre_hardware_monitor(str(tmp_path), silenzioso=False)
+    assert ok is True
+    assert "admin" in msg.lower()
+    mock_popen.assert_called_once()
+    assert mock_popen.call_args[0][0] == [str(exe_path)]
+    mock_uac.assert_not_called()
+

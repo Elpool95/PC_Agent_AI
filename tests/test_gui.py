@@ -289,6 +289,7 @@ def test_gui_local_actions_and_chat_flow(gui_app):
     with patch("modules.tools.stato_ottimizzazioni_gaming", return_value={"testo_barra": "Gaming: FPS Cap OFF ○", "colore": "#9e9e9e"}), \
          patch("modules.tools.ripristina_modalita_bilanciata", return_value="Bil OK"), \
          patch("modules.tools.ha_servizi_gaming_in_pausa", return_value=True), \
+         patch("modules.tools.ha_ottimizzazione_rete_attiva", return_value=False), \
          patch("modules.tools.riavvia_servizi_gaming", return_value="Servizi riavviati OK"):
         app.azione_bilanciato_locale()
         root.update()
@@ -796,6 +797,75 @@ def test_badge_win_gaming_toggle_e_streaming_chat(gui_app):
     app._termina_risposta_stream()
     assert "Agent: Ciao streaming!" in app.chat_area.get("1.0", tk.END)
     assert str(app.send_btn.cget("state")) == "normal"
+
+
+def test_gui_admin_zero_uac_e_bonifica_lhm(gui_app):
+    app, root, _ = gui_app
+
+    # 1. Gaming Mode da Admin -> applica Servizi BG e Net Tuning senza popup di conferma
+    with patch("modules.tools.e_amministratore", return_value=True), \
+         patch("modules.tools.stato_ottimizzazioni_gaming", return_value={"testo_barra": "Gaming OK", "colore": "#81c784"}), \
+         patch("modules.tools.attiva_modalita_prestazioni", return_value="Perf OK"), \
+         patch("modules.tools.pulisci_file_temporanei", return_value="Temp OK"), \
+         patch("modules.tools.riduci_working_set_background", return_value={"messaggio": ""}), \
+         patch("modules.tools.diagnostica_pre_partita", return_value={
+             "ok": True, "avvisi": [], "testo": "Check-up OK", "consiglia_dldsr": None,
+             "dldsr_attivo": True, "risoluzioni_dldsr": ["3413x1440"],
+             "vbs_hvci_attivo": False, "hdd_rilevati": [], "launcher_opzionali_attivi": [],
+             "standby_alta": False,
+         }), \
+         patch("modules.tools.servizi_gaming_attivi", return_value=["WSearch"]), \
+         patch("modules.tools._leggi_hags_attivo", return_value=True), \
+         patch("modules.tools._leggi_physx_auto", return_value=False), \
+         patch("modules.tools.stato_ottimizzazione_rete", return_value={"attivo": False}), \
+         patch.object(app, "_chiedi_conferma_utente") as mock_ask, \
+         patch("modules.tools.esegui_batch_uac_gaming", return_value={"eseguito": True, "messaggio": "Batch Admin OK"}) as mock_batch:
+        app.azione_gaming_locale()
+        root.update()
+    mock_ask.assert_not_called()
+    mock_batch.assert_called_once_with(
+        servizi=["WSearch"], abilita_hags_flag=False, pulisci_standby=False, ottimizza_rete=True
+    )
+
+    # 2. Balance Mode con sia servizi che Net Tuning -> usa batch unico di ripristino
+    with patch("modules.tools.stato_ottimizzazioni_gaming", return_value={"testo_barra": "Balance", "colore": "#9e9e9e"}), \
+         patch("modules.tools.ripristina_modalita_bilanciata", return_value="Bil OK"), \
+         patch("modules.tools.ha_servizi_gaming_in_pausa", return_value=True), \
+         patch("modules.tools.ha_ottimizzazione_rete_attiva", return_value=True), \
+         patch("modules.tools.esegui_batch_ripristino_gaming", return_value={"eseguito": True, "messaggio": "Ripristino Batch OK"}) as mock_rest:
+        app.azione_bilanciato_locale()
+        root.update()
+    mock_rest.assert_called_once_with(riavvia_servizi=True, ripristina_rete=True)
+    assert "Ripristino Batch OK" in app.chat_area.get("1.0", tk.END)
+
+    # 3. _carica_info_hw da Admin -> chiama bonifica_task_lhm e mostra stato Admin nel footer
+    mock_agent = MagicMock()
+    mock_agent.errore_init = None
+    with patch("modules.tools.e_amministratore", return_value=True), \
+         patch("modules.tools.info_versioni_sistema", return_value={"windows": "Win11", "driver_gpu": "621.40"}), \
+         patch("modules.tools.monitora_gpu", return_value={"gpu": "RTX"}), \
+         patch("modules.tools.info_cpu_nome", return_value="Ryzen"), \
+         patch("modules.agent_win11.GeminiAgent", return_value=mock_agent), \
+         patch("modules.tools.piano_energetico_attivo", return_value={"modalita": "bilanciato"}), \
+         patch("modules.tools.info_banchi_ram", return_value={"banchi": []}), \
+         patch("modules.installer.bonifica_task_lhm", return_value=(True, "Bonifica LHM test OK")) as mock_bon, \
+         patch("modules.tools.stato_sicurezza_lhm", return_value={"attivo": True, "sicuro": True}):
+        app._carica_info_hw()
+        root.update()
+    mock_bon.assert_called_once()
+    assert "Admin (Zero UAC)" in app.lbl_footer.cget("text")
+    assert "Bonifica LHM test OK" in app.chat_area.get("1.0", tk.END)
+
+    # 4. riavvia_come_admin: annullato e confermato
+    with patch("ctypes.windll.shell32.ShellExecuteW", return_value=5):
+        assert app.riavvia_come_admin() is False
+    assert "annullato" in app.chat_area.get("1.0", tk.END).lower()
+
+    with patch("ctypes.windll.shell32.ShellExecuteW", return_value=42) as mock_uac, \
+         patch.object(app.root, "destroy") as mock_destroy:
+        assert app.riavvia_come_admin() is True
+    mock_uac.assert_called_once()
+    mock_destroy.assert_called_once()
 
 
 

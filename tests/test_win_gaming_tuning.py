@@ -359,6 +359,35 @@ def test_defender_scan_tuning_attiva_e_ripristina(tmp_path):
         assert "annullato" in wgt.ripristina_defender_scan_tuning().lower()
 
 
+def test_win_gaming_tuning_zero_uac_quando_admin(tmp_path):
+    from types import SimpleNamespace
+    state_file = str(tmp_path / "gaming_state.json")
+
+    with patch.object(wgt, "GAMING_STATE_FILE", state_file), \
+         patch.object(wgt, "_e_amministratore", return_value=True), \
+         patch.object(wgt, "_leggi_reg_valore", return_value=1), \
+         patch.object(wgt, "stato_gamedvr_e_mpo", return_value={
+             "gamedvr_off": False, "gamedvr_enabled": 1, "app_capture_enabled": 1,
+             "mpo_disabilitato": False, "overlay_test_mode": None,
+         }), \
+         patch.object(wgt, "_imposta_gamedvr_hkcu"), \
+         patch.object(wgt, "_scrivi_hkcu_dword"), \
+         patch.object(wgt, "_chiudi_bloat_ram_safe", return_value=0), \
+         patch("subprocess.run", return_value=SimpleNamespace(returncode=0, stdout="", stderr="")) as mock_run, \
+         patch("ctypes.windll.shell32.ShellExecuteW") as mock_uac:
+        msg_wg = wgt.attiva_win_gaming_tuning()
+        msg_mpo = wgt.toggle_mpo_windows(True)
+        msg_ram = wgt.attiva_ram_windows_lite(includi_policy_sistema=True)
+        msg_def = wgt.attiva_defender_scan_tuning(20)
+
+    assert "zero uac" in msg_wg.lower()
+    assert "zero uac" in msg_mpo.lower()
+    assert "zero uac" in msg_ram.lower()
+    assert "zero uac" in msg_def.lower()
+    mock_uac.assert_not_called()
+    assert mock_run.call_count == 4
+
+
 
 
 

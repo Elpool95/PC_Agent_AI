@@ -1450,5 +1450,97 @@ def test_settings_ping_warn_crit_validation():
     assert puliti["PING_CRIT_MS"] == 150
 
 
+def test_esegui_comando_elevato_admin_e_uac():
+    # Admin -> subprocess.run senza ShellExecuteW
+    with patch("modules.tools.e_amministratore", return_value=True), \
+         patch("subprocess.run", return_value=SimpleNamespace(returncode=0, stdout="OK", stderr="")) as mock_run, \
+         patch("ctypes.windll.shell32.ShellExecuteW") as mock_uac:
+        ok, usato_uac, dettaglio = tools.esegui_comando_elevato("reg.exe", ["query", "HKLM\\SOFTWARE"], "query HKLM\\SOFTWARE")
+    assert ok is True and usato_uac is False and dettaglio == "OK"
+    mock_run.assert_called_once()
+    assert mock_run.call_args[0][0] == ["reg.exe", "query", "HKLM\\SOFTWARE"]
+    mock_uac.assert_not_called()
+
+    # Utente standard -> ShellExecuteW senza subprocess.run
+    with patch("modules.tools.e_amministratore", return_value=False), \
+         patch("subprocess.run") as mock_run2, \
+         patch("ctypes.windll.shell32.ShellExecuteW", return_value=42) as mock_uac2:
+        ok2, usato_uac2, dettaglio2 = tools.esegui_comando_elevato("reg.exe", ["add", "x"], "add x")
+    assert ok2 is True and usato_uac2 is True and dettaglio2 == ""
+    mock_uac2.assert_called_once()
+    mock_run2.assert_not_called()
+
+
+def test_funzioni_privilegiate_tools_zero_uac_quando_admin(tmp_path):
+    state_file = str(tmp_path / "gaming_state.json")
+    valid_guid = "{12345678-1234-5678-9ABC-1234567890AB}"
+    tools._SERVIZI_IN_PAUSA.clear()
+
+    with patch("modules.tools.GAMING_STATE_FILE", state_file), \
+         patch("modules.tools.e_amministratore", return_value=True), \
+         patch("modules.tools._leggi_start_type_servizio", return_value="auto"), \
+         patch("modules.tools._svuota_standby_list_in_process", return_value=True), \
+         patch("modules.tools._leggi_mmcss_dword", side_effect=[10, 20, 10, 20]), \
+         patch("modules.tools._trova_guid_interfacce_rete_attive", return_value=[valid_guid]), \
+         patch("modules.tools._leggi_nagle_interfaccia", return_value=(None, None)), \
+         patch("modules.tools._leggi_hags_attivo", return_value=False), \
+         patch("modules.tools.stato_sicurezza_lhm", return_value={"attivo": True, "esposto_lan": False, "protetto_firewall": False, "sicuro": True}), \
+         patch("subprocess.run", return_value=SimpleNamespace(returncode=0, stdout="", stderr="")) as mock_run, \
+         patch("ctypes.windll.shell32.ShellExecuteW") as mock_uac:
+        rb = tools.esegui_batch_uac_gaming(servizi=["WSearch"], abilita_hags_flag=True, pulisci_standby=True, ottimizza_rete=True)
+        assert rb["eseguito"] is True
+        assert "zero uac" in rb["messaggio"].lower()
+        assert tools.ha_ottimizzazione_rete_attiva() is True
+
+        msg_hags = tools.abilita_hags()
+        assert "zero uac" in msg_hags.lower()
+
+        msg_fw = tools.blocca_lhm_da_lan()
+        assert "zero uac" in msg_fw.lower()
+
+        msg_net = tools.attiva_ottimizzazione_rete()
+        assert "zero uac" in msg_net.lower()
+
+    mock_uac.assert_not_called()
+    assert mock_run.call_count == 4
+
+
+def test_esegui_batch_ripristino_gaming_admin_e_uac(tmp_path):
+    state_file = str(tmp_path / "gaming_state.json")
+    valid_guid = "{12345678-1234-5678-9ABC-1234567890AB}"
+
+    def _seed_state():
+        tools._SERVIZI_IN_PAUSA[:] = ["WSearch"]
+        tools._salva_gaming_state({
+            "servizi_in_pausa": ["WSearch"],
+            "servizi_start_type": {"WSearch": "auto"},
+            "net_tuning_snapshot": {"NetworkThrottlingIndex": 10, "SystemResponsiveness": 20, "interfaces": {valid_guid: {}}},
+        })
+
+    # Admin -> 0 UAC
+    with patch("modules.tools.GAMING_STATE_FILE", state_file), \
+         patch("modules.tools.e_amministratore", return_value=True), \
+         patch("subprocess.run", return_value=SimpleNamespace(returncode=0, stdout="", stderr="")) as mock_run, \
+         patch("ctypes.windll.shell32.ShellExecuteW") as mock_uac:
+        _seed_state()
+        res_adm = tools.esegui_batch_ripristino_gaming(riavvia_servizi=True, ripristina_rete=True)
+        assert res_adm["eseguito"] is True
+        assert "zero uac" in res_adm["messaggio"].lower()
+        assert tools.ha_servizi_gaming_in_pausa() is False
+        assert tools.ha_ottimizzazione_rete_attiva() is False
+    mock_run.assert_called_once()
+    mock_uac.assert_not_called()
+
+    # Standard -> 1 solo UAC
+    with patch("modules.tools.GAMING_STATE_FILE", state_file), \
+         patch("modules.tools.e_amministratore", return_value=False), \
+         patch("ctypes.windll.shell32.ShellExecuteW", return_value=42) as mock_uac2:
+        _seed_state()
+        res_uac = tools.esegui_batch_ripristino_gaming(riavvia_servizi=True, ripristina_rete=True)
+    assert res_uac["eseguito"] is True
+    assert "1 solo prompt" in res_uac["messaggio"].lower()
+    mock_uac2.assert_called_once()
+
+
 
 
