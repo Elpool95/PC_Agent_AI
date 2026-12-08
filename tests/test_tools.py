@@ -1642,5 +1642,64 @@ def test_batch_gaming_e_ripristino_con_win_tuning_e_defender(tmp_path):
     assert mock_run.called
 
 
+def test_stima_consumo_psu_calcolo_soglie_e_dedup_dischi():
+    import config.settings as cfg
+
+    ram_4 = {"banchi": [{"gb": 8}, {"gb": 4}, {"gb": 8}, {"gb": 4}]}
+    # C: e D: sulla stessa PhysicalDrive0 (SSD), E: HDD su PhysicalDrive1 -> deduplicati = 1 SSD (3W) + 1 HDD (6.5W) = 9.5W
+    dischi = {
+        "C": {"drive": "PhysicalDrive0", "tipo": "SSD", "bus": "SATA"},
+        "D": {"drive": "PhysicalDrive0", "tipo": "SSD", "bus": "SATA"},
+        "E": {"drive": "PhysicalDrive1", "tipo": "HDD", "bus": "SATA"},
+    }
+    # CPU 25W -> VRM 2.0W; base 25W; RAM 12W; Dischi 9.5W; 3 ventole 6W -> Sys = 54.5W; GPU 60W -> Totale = 139.5W
+    res_ok = tools.stima_consumo_psu(
+        cpu_watt=25.0,
+        gpu_watt=60.0,
+        ram_info=ram_4,
+        dischi_info=dischi,
+        num_ventole=3,
+        psu_wattage=650,
+        picco_precedente_w=100.0,
+    )
+    assert res_ok["sys_w"] == pytest.approx(54.5)
+    assert res_ok["totale_w"] == pytest.approx(139.5)
+    assert res_ok["picco_w"] == pytest.approx(139.5)
+    assert res_ok["stato"] == "Ottimo"
+    assert res_ok["colore"] == "#81c784"
+    assert res_ok["parziale"] is False
+
+    # Soglia Alto (>= 75%) e preservazione picco precedente
+    res_alto = tools.stima_consumo_psu(
+        cpu_watt=100.0, gpu_watt=320.0, ram_info=ram_4, dischi_info=dischi,
+        num_ventole=3, psu_wattage=600, picco_precedente_w=520.0,
+    )
+    assert res_alto["carico_pct"] >= 75.0
+    assert res_alto["stato"] == "Alto"
+    assert res_alto["colore"] == "#ffb74d"
+    assert res_alto["picco_w"] == pytest.approx(520.0)
+
+    # Soglia Critico [!] (>= 90%)
+    res_crit = tools.stima_consumo_psu(
+        cpu_watt=150.0, gpu_watt=350.0, ram_info=ram_4, dischi_info=dischi,
+        num_ventole=3, psu_wattage=600,
+    )
+    assert res_crit["carico_pct"] >= 90.0
+    assert res_crit["stato"] == "Critico [!]"
+    assert res_crit["colore"] == "#ff5252"
+
+    # Sensori parziali (CPU/GPU None) -> nessun crash, parziale=True
+    res_part = tools.stima_consumo_psu(cpu_watt=None, gpu_watt=None)
+    assert res_part["parziale"] is True
+    assert res_part["cpu_w"] is None and res_part["gpu_w"] is None
+    assert res_part["totale_w"] == res_part["sys_w"]
+
+    # Validazione PSU_WATTAGE in settings (range 200-2000 W)
+    assert cfg.valida_e_normalizza_settings({"PSU_WATTAGE": 150})[0] is False
+    assert cfg.valida_e_normalizza_settings({"PSU_WATTAGE": 2500})[0] is False
+    ok_psu, puliti_psu, _ = cfg.valida_e_normalizza_settings({"PSU_WATTAGE": 750})
+    assert ok_psu is True and puliti_psu["PSU_WATTAGE"] == 750
+
+
 
 

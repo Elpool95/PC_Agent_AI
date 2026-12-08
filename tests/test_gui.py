@@ -179,6 +179,8 @@ def test_gui_loop_telemetria_single_tick(gui_app):
     assert "CPU: 22.0%" in app.lbl_cpu.cget("text")
     assert "RTX 3070" in app.lbl_gpu.cget("text")
     assert "Ping: 12 ms" in app.lbl_net.cget("text")
+    assert "PSU:" in app.lbl_psu.cget("text")
+    assert "Picco:" in app.lbl_psu.cget("text")
     assert "41°C" in app.disk_labels["C"].cget("text")
     assert "Good 89%" in app.disk_labels["C"].cget("text")
     assert app.disk_labels["C"].cget("fg") == "#ff5252"
@@ -904,6 +906,7 @@ def test_gui_profilo_gaming_settings_e_batch_admin(gui_app):
         "GAMING_AUTO_GAME_BOOST",
     }
     assert expected_keys.issubset(set(dlg.bool_vars.keys()))
+    assert "PSU_WATTAGE" in dlg.entries
     dlg.bool_vars["GAMING_INCLUDE_SERVICES"].set(False)
     dlg.bool_vars["GAMING_INCLUDE_DEFENDER_CAP"].set(True)
     with patch.object(cfg, "salva_user_settings", return_value=(True, "ok")) as mock_save:
