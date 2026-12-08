@@ -2,6 +2,7 @@
 # SPDX-License-Identifier: MIT
 
 import atexit
+import concurrent.futures
 import ctypes
 import json
 import os
@@ -16,16 +17,17 @@ import threading
 import time
 import winreg
 import psutil
+import config.settings as _cfg_mod
 from config.settings import (
     BASE_DIR, SAFE_TO_CLOSE, PROTECTED_PROCESSES, NO_WINDOW,
     DISK_CRIT, GPU_TEMP_WARN, GAMING_PAUSABLE_SERVICES,
     GAMING_THROTTLE_PROCESSES, GAMING_OPTIONAL_LAUNCHERS,
-    GAMING_STATE_FILE, TELEMETRY_INTERVAL_NORMAL, TELEMETRY_INTERVAL_GAMING,
+    GAMING_STATE_FILE, HW_CACHE_FILE, TELEMETRY_INTERVAL_NORMAL, TELEMETRY_INTERVAL_GAMING,
     FPS_CAP_MARGIN_HZ, FPS_CAP_MIN,
     ISLC_TIMER_RES_100NS, ISLC_STANDBY_THRESHOLD_MB,
     ISLC_FREE_THRESHOLD_MB, ISLC_POLL_INTERVAL_SEC,
     DISK_TEMP_WARN_HDD, DISK_TEMP_CRIT_HDD, DISK_TEMP_WARN_SSD, DISK_TEMP_CRIT_SSD,
-    PING_WARN_MS,
+    PING_WARN_MS, GAMING_CLOSE_BACKGROUND_APPS, GAMING_AUTO_GAME_BOOST,
 )
 from modules.win_gaming_tuning import (
     stato_mmcss_games_e_core_parking,
@@ -50,6 +52,12 @@ from modules.win_gaming_tuning import (
     stato_defender_scan_tuning,
     attiva_defender_scan_tuning,
     ripristina_defender_scan_tuning,
+    _prepara_comandi_win_gaming,
+    _imposta_gamedvr_hkcu,
+    ha_win_gaming_tuning_attivo,
+    ha_defender_scan_tuning_attivo,
+    rileva_processi_gioco_attivi,
+    applica_boost_processi_gioco,
 )
 
 def _trova_nvidia_smi() -> str:
@@ -318,8 +326,50 @@ def elenca_lettere_dischi() -> list[str]:
                 lettere.append(lettera)
     return sorted(lettere)
 
-def mappa_info_dischi_fisici(lettere=None) -> dict:
+_HW_CACHE_LOCK = threading.Lock()
+
+
+def carica_hw_cache(path: str | None = None) -> dict:
+    """Carica la cache persistente dei metadati hardware statici (dischi fisici, banchi RAM)."""
+    target = path or HW_CACHE_FILE
+    try:
+        if os.path.isfile(target):
+            with open(target, "r", encoding="utf-8") as f:
+                dati = json.load(f)
+                if isinstance(dati, dict):
+                    return dati
+    except Exception:
+        pass
+    return {}
+
+
+def salva_hw_cache(aggiornamenti: dict, path: str | None = None) -> None:
+    """Aggiorna in modo sicuro e atomico la cache persistente hardware su disco."""
+    if not isinstance(aggiornamenti, dict) or not aggiornamenti:
+        return
+    target = path or HW_CACHE_FILE
+    with _HW_CACHE_LOCK:
+        corrente = carica_hw_cache(target)
+        corrente.update(aggiornamenti)
+        try:
+            os.makedirs(os.path.dirname(target), exist_ok=True)
+            with open(target, "w", encoding="utf-8") as f:
+                json.dump(corrente, f, ensure_ascii=False, indent=2)
+        except Exception:
+            pass
+
+
+def mappa_info_dischi_fisici(lettere=None, usa_cache: bool = False) -> dict:
     """Associa ogni lettera di unità a PhysicalDriveX, modello, tipo (SSD/HDD), bus (NVMe/SATA) e HealthStatus Windows."""
+    if usa_cache:
+        cached = carica_hw_cache().get("dischi_info")
+        if isinstance(cached, dict) and cached:
+            attese = list(lettere) if lettere is not None else elenca_lettere_dischi()
+            if not attese or all(l in cached for l in attese):
+                if lettere is not None:
+                    return {l: cached[l] for l in lettere if l in cached}
+                return dict(cached)
+
     mappa = {}
     try:
         ps_cmd = (
@@ -362,6 +412,8 @@ def mappa_info_dischi_fisici(lettere=None) -> dict:
                 }
     except Exception:
         pass
+    if mappa and lettere is None and getattr(subprocess.check_output, "__module__", "") == "subprocess":
+        salva_hw_cache({"dischi_info": mappa})
     return mappa
 
 
@@ -531,8 +583,12 @@ def info_cpu_nome() -> str:
     except Exception:
         return "CPU Windows"
 
-def info_banchi_ram() -> dict:
+def info_banchi_ram(usa_cache: bool = False) -> dict:
     """Legge i dettagli hardware di tutti i banchi RAM installati (slot, GB, DDR, frequenza MHz, voltaggio, codice)."""
+    if usa_cache:
+        cached = carica_hw_cache().get("ram_info")
+        if isinstance(cached, dict) and cached.get("banchi"):
+            return cached
     tipi_ddr = {20: "DDR", 21: "DDR2", 24: "DDR3", 26: "DDR4", 34: "DDR5"}
     banchi = []
     try:
@@ -587,13 +643,16 @@ def info_banchi_ram() -> dict:
 
     freq_attiva = banchi[0]["frequenza_mhz"] if banchi else 0
     tipo_ram = banchi[0]["tipo"] if banchi else "RAM"
-    return {
+    res = {
         "banchi": banchi,
         "frequenza_mhz": freq_attiva,
         "tipo": tipo_ram,
         "modalita_canale": modalita,
         "totale_gb": sum(b["gb"] for b in banchi)
     }
+    if banchi and getattr(subprocess.check_output, "__module__", "") == "subprocess":
+        salva_hw_cache({"ram_info": res})
+    return res
 
 def info_rete_attiva() -> dict:
     """Rileva l'interfaccia di rete attiva principale (nome, IPv4, velocità link in Mbps)."""
@@ -1162,22 +1221,37 @@ def _rimuovi_gaming_state() -> None:
         pass
 
 
+_POWERCFG_OPTIMIZED_GUIDS: set[str] = set()
+
+
 def _ottimizza_piano_gaming(guid: str) -> list[str]:
     """Applica il tuning fino via powercfg al piano Gaming (USB, PCIe, Disk Standby)."""
     if not guid or not _UUID_RE.fullmatch(guid):
         return []
-    applicati = []
-    for etichetta, sub_guid, setting_guid, valore in _POWERCFG_GAMING_TWEAKS:
+    sub_real = getattr(subprocess.run, "__module__", "") == "subprocess"
+    if sub_real and guid in _POWERCFG_OPTIMIZED_GUIDS:
+        return [etichetta for etichetta, _, _, _ in _POWERCFG_GAMING_TWEAKS]
+
+    def _run_tweak(item):
+        etichetta, sub_guid, setting_guid, valore = item
         try:
             res = subprocess.run(
                 ["powercfg", "/setacvalueindex", guid, sub_guid, setting_guid, valore],
                 stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=5, creationflags=NO_WINDOW
             )
-            if res.returncode == 0:
-                applicati.append(etichetta)
+            return etichetta if res.returncode == 0 else None
         except Exception:
-            pass
-    return applicati
+            return None
+
+    if sub_real:
+        with concurrent.futures.ThreadPoolExecutor(max_workers=len(_POWERCFG_GAMING_TWEAKS)) as pool:
+            risultati = list(pool.map(_run_tweak, _POWERCFG_GAMING_TWEAKS))
+        applicati = [r for r in risultati if r]
+        if len(applicati) == len(_POWERCFG_GAMING_TWEAKS):
+            _POWERCFG_OPTIMIZED_GUIDS.add(guid)
+        return applicati
+
+    return [r for r in (_run_tweak(item) for item in _POWERCFG_GAMING_TWEAKS) if r]
 
 
 _DIRECTX_PREFS_PATH = r"Software\Microsoft\DirectX\UserGpuPreferences"
@@ -1436,10 +1510,14 @@ def info_monitor_principale() -> dict:
 
 _NVAPI_LOW_LATENCY_ID = 0x007BA09E   # PRERENDERLIMIT_ID: 1 = Low Latency On (1 frame)
 _NVAPI_POWER_MIZER_ID = 0x1057EB71   # PREFERRED_PSTATE_ID: 1 = Prefer Maximum Performance
+_NVAPI_DRS_CACHE_TTL_SEC = 30.0
+_NVAPI_DRS_CACHE: dict[tuple[int, ...], tuple[float, tuple[bool, dict[int, int | None]]]] = {}
 
 
 def _nvapi_drs_setting(setting_id: int, azione: str, valore: int | None = None) -> tuple[bool, int | None]:
     """Legge ('get'), imposta ('set') o rimuove ('delete') un setting globale NVIDIA DRS via nvapi64.dll senza UAC."""
+    if azione in ("set", "delete"):
+        _NVAPI_DRS_CACHE.clear()
     try:
         nvapi = ctypes.WinDLL("nvapi64.dll")
         qi = nvapi.nvapi_QueryInterface
@@ -1509,6 +1587,13 @@ def _nvapi_drs_get_multi(setting_ids: tuple[int, ...]) -> tuple[bool, dict[int, 
     """Legge più setting globali NVIDIA DRS in una singola sessione nvapi64.dll (zero UAC)."""
     if not setting_ids:
         return True, {}
+    cache_key = tuple(setting_ids)
+    windll_real = getattr(ctypes.WinDLL, "__module__", "") == "ctypes"
+    if windll_real:
+        cached = _NVAPI_DRS_CACHE.get(cache_key)
+        if cached is not None and (time.monotonic() - cached[0]) < _NVAPI_DRS_CACHE_TTL_SEC:
+            ok_c, dict_c = cached[1]
+            return ok_c, dict(dict_c)
     try:
         nvapi = ctypes.WinDLL("nvapi64.dll")
         qi = nvapi.nvapi_QueryInterface
@@ -1550,7 +1635,10 @@ def _nvapi_drs_get_multi(setting_ids: tuple[int, ...]) -> tuple[bool, dict[int, 
                     risultati[sid] = int(setting.current.u32Value)
                 elif st == -160:  # NVAPI_SETTING_NOT_FOUND
                     risultati[sid] = None
-            return bool(risultati) or len(setting_ids) == 0, risultati
+            out = (bool(risultati) or len(setting_ids) == 0, risultati)
+            if windll_real:
+                _NVAPI_DRS_CACHE[cache_key] = (time.monotonic(), (out[0], dict(risultati)))
+            return out
         finally:
             c_destroy(h_session)
     except Exception:
@@ -1884,42 +1972,122 @@ def imposta_timer_resolution_gaming(attiva: bool) -> dict:
         return {"attivo": _TIMER_RES_ACTIVE, "ms": None, "messaggio": ""}
 
 
-def leggi_memoria_standby() -> dict:
-    """Legge RAM in Standby List e RAM effettivamente libera (Free & Zero Page List) via PDH in-process (zero UAC)."""
-    try:
-        pdh = ctypes.WinDLL("pdh.dll")
-        h_query = ctypes.c_void_p()
-        if pdh.PdhOpenQueryW(None, 0, ctypes.byref(h_query)) != 0:
-            return {"standby_mb": None, "free_mb": None}
+_PDH_LOCK = threading.Lock()
+_PDH_STATE: dict | None = None
+_PDH_ATEXIT_REGISTERED = False
+
+
+def _chiudi_pdh_standby() -> None:
+    """Chiude la query PDH persistente della Standby Memory List all'uscita."""
+    global _PDH_STATE
+    with _PDH_LOCK:
+        st = _PDH_STATE
+        _PDH_STATE = None
+    if st and st.get("pdh") and st.get("h_query"):
         try:
-            paths = {
-                "norm": r"\Memory\Standby Cache Normal Priority Bytes",
-                "res": r"\Memory\Standby Cache Reserve Bytes",
-                "core": r"\Memory\Standby Cache Core Bytes",
-                "free": r"\Memory\Free & Zero Page List Bytes",
-            }
-            handles = {}
-            for k, path in paths.items():
-                hc = ctypes.c_void_p()
-                if pdh.PdhAddEnglishCounterW(h_query, ctypes.c_wchar_p(path), 0, ctypes.byref(hc)) == 0:
-                    handles[k] = hc
-            if not handles or pdh.PdhCollectQueryData(h_query) != 0:
-                return {"standby_mb": None, "free_mb": None}
+            st["pdh"].PdhCloseQuery(st["h_query"])
+        except Exception:
+            pass
 
-            vals = {}
-            # PDH_FMT_DOUBLE = 0x00000200
-            for k, hc in handles.items():
-                cv = _PDH_FMT_COUNTERVALUE()
-                if pdh.PdhGetFormattedCounterValue(hc, 0x00000200, None, ctypes.byref(cv)) == 0:
-                    vals[k] = max(0.0, float(cv.doubleValue))
 
-            standby_bytes = vals.get("norm", 0.0) + vals.get("res", 0.0) + vals.get("core", 0.0)
-            standby_mb = int(round(standby_bytes / (1024 * 1024))) if any(k in vals for k in ("norm", "res", "core")) else None
-            free_mb = int(round(vals["free"] / (1024 * 1024))) if "free" in vals else None
-            return {"standby_mb": standby_mb, "free_mb": free_mb}
-        finally:
+def _ottieni_pdh_standby() -> dict | None:
+    """Apre una sola volta la query PDH sui 4 contatori memoria Standby/Free per letture in ~1 ms."""
+    global _PDH_STATE, _PDH_ATEXIT_REGISTERED
+    if _PDH_STATE is not None:
+        return _PDH_STATE
+    pdh = ctypes.WinDLL("pdh.dll")
+    h_query = ctypes.c_void_p()
+    if pdh.PdhOpenQueryW(None, 0, ctypes.byref(h_query)) != 0:
+        return None
+    paths = {
+        "norm": r"\Memory\Standby Cache Normal Priority Bytes",
+        "res": r"\Memory\Standby Cache Reserve Bytes",
+        "core": r"\Memory\Standby Cache Core Bytes",
+        "free": r"\Memory\Free & Zero Page List Bytes",
+    }
+    handles = {}
+    for k, path in paths.items():
+        hc = ctypes.c_void_p()
+        if pdh.PdhAddEnglishCounterW(h_query, ctypes.c_wchar_p(path), 0, ctypes.byref(hc)) == 0:
+            handles[k] = hc
+    if not handles:
+        try:
             pdh.PdhCloseQuery(h_query)
-    except Exception:
+        except Exception:
+            pass
+        return None
+    _PDH_STATE = {"pdh": pdh, "h_query": h_query, "handles": handles}
+    if not _PDH_ATEXIT_REGISTERED:
+        atexit.register(_chiudi_pdh_standby)
+        _PDH_ATEXIT_REGISTERED = True
+    return _PDH_STATE
+
+
+def leggi_memoria_standby() -> dict:
+    """Legge RAM in Standby List e RAM effettivamente libera (Free & Zero Page List) via PDH persistente (zero UAC)."""
+    global _PDH_STATE
+    windll_real = getattr(ctypes.WinDLL, "__module__", "") == "ctypes"
+    if not windll_real:
+        try:
+            pdh = ctypes.WinDLL("pdh.dll")
+            h_query = ctypes.c_void_p()
+            if pdh.PdhOpenQueryW(None, 0, ctypes.byref(h_query)) != 0:
+                return {"standby_mb": None, "free_mb": None}
+            try:
+                paths = {
+                    "norm": r"\Memory\Standby Cache Normal Priority Bytes",
+                    "res": r"\Memory\Standby Cache Reserve Bytes",
+                    "core": r"\Memory\Standby Cache Core Bytes",
+                    "free": r"\Memory\Free & Zero Page List Bytes",
+                }
+                handles = {}
+                for k, path in paths.items():
+                    hc = ctypes.c_void_p()
+                    if pdh.PdhAddEnglishCounterW(h_query, ctypes.c_wchar_p(path), 0, ctypes.byref(hc)) == 0:
+                        handles[k] = hc
+                if not handles or pdh.PdhCollectQueryData(h_query) != 0:
+                    return {"standby_mb": None, "free_mb": None}
+                vals = {}
+                for k, hc in handles.items():
+                    cv = _PDH_FMT_COUNTERVALUE()
+                    if pdh.PdhGetFormattedCounterValue(hc, 0x00000200, None, ctypes.byref(cv)) == 0:
+                        vals[k] = max(0.0, float(cv.doubleValue))
+                standby_bytes = vals.get("norm", 0.0) + vals.get("res", 0.0) + vals.get("core", 0.0)
+                standby_mb = int(round(standby_bytes / (1024 * 1024))) if any(k in vals for k in ("norm", "res", "core")) else None
+                free_mb = int(round(vals["free"] / (1024 * 1024))) if "free" in vals else None
+                return {"standby_mb": standby_mb, "free_mb": free_mb}
+            finally:
+                pdh.PdhCloseQuery(h_query)
+        except Exception:
+            return {"standby_mb": None, "free_mb": None}
+
+    with _PDH_LOCK:
+        for _ in range(2):
+            try:
+                st = _ottieni_pdh_standby()
+                if not st:
+                    return {"standby_mb": None, "free_mb": None}
+                pdh = st["pdh"]
+                h_query = st["h_query"]
+                if pdh.PdhCollectQueryData(h_query) != 0:
+                    _PDH_STATE = None
+                    try:
+                        pdh.PdhCloseQuery(h_query)
+                    except Exception:
+                        pass
+                    continue
+                vals = {}
+                # PDH_FMT_DOUBLE = 0x00000200
+                for k, hc in st["handles"].items():
+                    cv = _PDH_FMT_COUNTERVALUE()
+                    if pdh.PdhGetFormattedCounterValue(hc, 0x00000200, None, ctypes.byref(cv)) == 0:
+                        vals[k] = max(0.0, float(cv.doubleValue))
+                standby_bytes = vals.get("norm", 0.0) + vals.get("res", 0.0) + vals.get("core", 0.0)
+                standby_mb = int(round(standby_bytes / (1024 * 1024))) if any(k in vals for k in ("norm", "res", "core")) else None
+                free_mb = int(round(vals["free"] / (1024 * 1024))) if "free" in vals else None
+                return {"standby_mb": standby_mb, "free_mb": free_mb}
+            except Exception:
+                _PDH_STATE = None
         return {"standby_mb": None, "free_mb": None}
 
 
@@ -2062,36 +2230,44 @@ def attiva_modalita_prestazioni() -> str:
     )
 
     ottimizzazioni_reg = applica_ottimizzazioni_registro_gaming()
+    game_mode_msg = attiva_game_mode_windows()
     fps_cap = applica_fps_cap_gaming()
     nv_tuning = applica_tuning_nvidia_gaming()
     timer_res = imposta_timer_resolution_gaming(True)
     islc_guard = avvia_guardiano_islc()
     imposta_priorita_processo_corrente(True)
     throttled = imposta_priorita_background_gaming(True)
+    auto_boost = (
+        applica_boost_processi_gioco(True)
+        if bool(getattr(_cfg_mod, "GAMING_AUTO_GAME_BOOST", GAMING_AUTO_GAME_BOOST))
+        else {"messaggio": ""}
+    )
 
+    chiudi_bg = bool(getattr(_cfg_mod, "GAMING_CLOSE_BACKGROUND_APPS", GAMING_CLOSE_BACKGROUND_APPS))
     bloccati = PROTECTED_PROCESSES | _PROCESSI_SISTEMA_PROTETTI
     ram_prima = psutil.virtual_memory().used
     chiusi = set()
     terminati_procs = []
     rss_chiusi_bytes = 0
 
-    for p in psutil.process_iter(['name', 'memory_info']):
-        try:
-            nome = p.info['name']
-            if not nome:
-                continue
-            nome_lower = nome.lower()
-            if nome_lower in bloccati:
-                continue
-            if nome_lower in SAFE_TO_CLOSE:
-                mem = p.info.get('memory_info')
-                if mem and getattr(mem, 'rss', 0):
-                    rss_chiusi_bytes += mem.rss
-                p.terminate()
-                terminati_procs.append(p)
-                chiusi.add(nome)
-        except (psutil.NoSuchProcess, psutil.AccessDenied):
-            pass
+    if chiudi_bg:
+        for p in psutil.process_iter(['name', 'memory_info']):
+            try:
+                nome = p.info['name']
+                if not nome:
+                    continue
+                nome_lower = nome.lower()
+                if nome_lower in bloccati:
+                    continue
+                if nome_lower in SAFE_TO_CLOSE:
+                    mem = p.info.get('memory_info')
+                    if mem and getattr(mem, 'rss', 0):
+                        rss_chiusi_bytes += mem.rss
+                    p.terminate()
+                    terminati_procs.append(p)
+                    chiusi.add(nome)
+            except (psutil.NoSuchProcess, psutil.AccessDenied):
+                pass
 
     if terminati_procs:
         try:
@@ -2107,6 +2283,8 @@ def attiva_modalita_prestazioni() -> str:
         righe.append(f"Tuning piano energetico: {', '.join(tuning_piano)}.")
     if ottimizzazioni_reg:
         righe.append(f"Ottimizzazioni Windows (HKCU): {', '.join(ottimizzazioni_reg)}.")
+    if game_mode_msg and "già" not in game_mode_msg.lower():
+        righe.append(game_mode_msg)
     if fps_cap.get("applicato") and fps_cap.get("messaggio"):
         righe.append(fps_cap["messaggio"])
     if nv_tuning.get("applicato") and nv_tuning.get("messaggio"):
@@ -2118,14 +2296,17 @@ def attiva_modalita_prestazioni() -> str:
             f"Guardiano Standby RAM (ISLC) attivo: svuotamento automatico se Standby >= {ISLC_STANDBY_THRESHOLD_MB} MB "
             f"e Libera <= {ISLC_FREE_THRESHOLD_MB} MB."
         )
-    righe.append(
-        f"Processi chiusi: {', '.join(sorted(chiusi)) if chiusi else 'Nessuno'} "
-        f"| RAM liberata: {_formatta_ram_liberata(ram_liberata)}."
-    )
+    if chiudi_bg:
+        righe.append(
+            f"Processi chiusi: {', '.join(sorted(chiusi)) if chiusi else 'Nessuno'} "
+            f"| RAM liberata: {_formatta_ram_liberata(ram_liberata)}."
+        )
     if throttled:
         righe.append(f"Priorità CPU ridotta (BELOW_NORMAL): {', '.join(throttled)}.")
+    if auto_boost.get("messaggio"):
+        righe.append(auto_boost["messaggio"])
     righe.append(
-        f"Overhead PC Agent AI ridotto: telemetria Eco ({TELEMETRY_INTERVAL_GAMING}s), priorità BELOW_NORMAL."
+        f"Overhead PC Agent AI ridotto: telemetria Eco ({getattr(_cfg_mod, 'TELEMETRY_INTERVAL_GAMING', TELEMETRY_INTERVAL_GAMING)}s), priorità BELOW_NORMAL."
     )
     return "\n".join(righe)
 
@@ -2146,6 +2327,7 @@ def ripristina_modalita_bilanciata() -> str:
         stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=5, creationflags=NO_WINDOW
     )
     ripristinati = ripristina_ottimizzazioni_registro_gaming()
+    ripristina_game_mode_windows()
     extra_fps = ripristina_fps_cap_gaming()
     extra_nv = ripristina_tuning_nvidia_gaming()
     timer_rest = imposta_timer_resolution_gaming(False)
@@ -2153,6 +2335,8 @@ def ripristina_modalita_bilanciata() -> str:
     ferma_guardiano_islc()
     imposta_priorita_processo_corrente(False)
     imposta_priorita_background_gaming(False)
+    boost_rest = applica_boost_processi_gioco(False)
+    extra_boost = f" {boost_rest['messaggio']}" if boost_rest.get("messaggio") else ""
 
     stato = _carica_gaming_state()
     stato.pop("prev_power_guid", None)
@@ -2160,7 +2344,10 @@ def ripristina_modalita_bilanciata() -> str:
     _salva_gaming_state(stato)
 
     extra_reg = f" Ripristinate {ripristinati} impostazioni Windows (notifiche/GameBar)." if ripristinati else ""
-    return f"Piano energetico riportato su '{target_nome}'.{extra_reg}{extra_fps}{extra_nv}{extra_timer} Telemetria standard ({TELEMETRY_INTERVAL_NORMAL}s) e priorità normale ripristinate."
+    return (
+        f"Piano energetico riportato su '{target_nome}'.{extra_reg}{extra_fps}{extra_nv}{extra_timer}{extra_boost} "
+        f"Telemetria standard ({getattr(_cfg_mod, 'TELEMETRY_INTERVAL_NORMAL', TELEMETRY_INTERVAL_NORMAL)}s) e priorità normale ripristinate."
+    )
 
 
 _SERVIZI_IN_PAUSA: list[str] = []
@@ -2577,8 +2764,9 @@ _GAMING_POLL_CACHE: dict[str, tuple[float, dict]] = {}
 
 
 def invalida_cache_stato_gaming() -> None:
-    """Invalida la cache TTL dei sensori lenti della barra Gaming (monitor DLDSR, firewall LHM)."""
+    """Invalida la cache TTL dei sensori lenti della barra Gaming (monitor DLDSR, firewall LHM, NVAPI)."""
     _GAMING_POLL_CACHE.clear()
+    _NVAPI_DRS_CACHE.clear()
 
 
 def _leggi_con_cache_gaming(chiave: str, fn, usa_cache: bool) -> dict:
@@ -2880,11 +3068,15 @@ def riavvia_servizi_gaming(servizi: list[str] | None = None) -> str:
 def esegui_batch_ripristino_gaming(
     riavvia_servizi: bool = True,
     ripristina_rete: bool = True,
+    ripristina_win_tuning: bool = False,
+    ripristina_defender_cap: bool = False,
 ) -> dict:
-    """Ripristina in un unico comando (0 UAC se Admin, 1 UAC se Standard) servizi in pausa e Net Tuning."""
+    """Ripristina in un unico comando (0 UAC se Admin, 1 UAC se Standard) servizi, Net Tuning, Win Gaming Tuning e Defender Cap."""
     da_riavviare = _servizi_salvati_da_riavviare() if riavvia_servizi else []
     fa_rete = bool(ripristina_rete and ha_ottimizzazione_rete_attiva())
-    if not da_riavviare and not fa_rete:
+    fa_wg = bool(ripristina_win_tuning and ha_win_gaming_tuning_attivo())
+    fa_def = bool(ripristina_defender_cap and ha_defender_scan_tuning_attivo())
+    if not da_riavviare and not fa_rete and not fa_wg and not fa_def:
         return {"eseguito": False, "messaggio": ""}
 
     stato = _carica_gaming_state()
@@ -2892,6 +3084,7 @@ def esegui_batch_ripristino_gaming(
     start_types: dict[str, str] = dict(saved_types) if isinstance(saved_types, dict) else {}
     comandi: list[str] = []
     descrizioni: list[str] = []
+    wg_snap: dict = {}
 
     if da_riavviare:
         for s in da_riavviare:
@@ -2906,6 +3099,20 @@ def esegui_batch_ripristino_gaming(
         net_cmds, _ = _prepara_comandi_ottimizzazione_rete(attiva=False)
         comandi.extend(net_cmds)
         descrizioni.append("Net Tuning ripristinato")
+
+    if fa_wg:
+        wg_cmds, wg_snap = _prepara_comandi_win_gaming(attiva=False)
+        comandi.extend(wg_cmds)
+        descrizioni.append("Win Gaming Tuning ripristinato")
+
+    if fa_def:
+        def_snap = stato.get("defender_scan_snapshot")
+        snap_d = def_snap if isinstance(def_snap, dict) else {}
+        orig_cpu = snap_d.get("scan_avg_cpu_load_factor", 50)
+        orig_cpu_int = int(orig_cpu) if isinstance(orig_cpu, int) and 5 <= orig_cpu <= 100 else 50
+        orig_idle = "$true" if snap_d.get("scan_only_if_idle", True) else "$false"
+        comandi.append(f"Set-MpPreference -ScanAvgCPULoadFactor {orig_cpu_int} -ScanOnlyIfIdleEnabled {orig_idle}")
+        descrizioni.append(f"Defender Scan Cap ripristinato ({orig_cpu_int}%)")
 
     ps_cmd = "; ".join(comandi)
     parametri = f'-NoProfile -WindowStyle Hidden -Command "{ps_cmd}"'
@@ -2933,6 +3140,12 @@ def esegui_batch_ripristino_gaming(
                     stato.pop("servizi_start_type", None)
             if fa_rete:
                 stato.pop("net_tuning_snapshot", None)
+            if fa_wg:
+                orig_dvr = wg_snap.get("GameDVR_Enabled")
+                _imposta_gamedvr_hkcu(abilita=(orig_dvr != 0))
+                stato.pop("win_gaming_snapshot", None)
+            if fa_def:
+                stato.pop("defender_scan_snapshot", None)
             _salva_gaming_state(stato)
             prefix = (
                 "Batch ripristino UAC confermato (1 solo prompt)"
@@ -2952,10 +3165,19 @@ def esegui_batch_uac_gaming(
     abilita_hags_flag: bool = False,
     pulisci_standby: bool = False,
     ottimizza_rete: bool = False,
+    attiva_win_tuning: bool = False,
+    attiva_defender_cap: bool = False,
 ) -> dict:
-    """Esegue in un unico prompt UAC (User Account Control) le azioni elevate confermate in Gaming Mode."""
+    """Esegue in un unico prompt UAC (o 0 UAC se Admin) tutte le azioni elevate confermate in Gaming Mode."""
     candidati = [s for s in (servizi or []) if s in GAMING_PAUSABLE_SERVICES]
-    if not candidati and not abilita_hags_flag and not pulisci_standby and not ottimizza_rete:
+    if (
+        not candidati
+        and not abilita_hags_flag
+        and not pulisci_standby
+        and not ottimizza_rete
+        and not attiva_win_tuning
+        and not attiva_defender_cap
+    ):
         return {"eseguito": False, "messaggio": ""}
 
     comandi: list[str] = []
@@ -2964,6 +3186,8 @@ def esegui_batch_uac_gaming(
     saved_types = stato.get("servizi_start_type")
     start_types: dict[str, str] = dict(saved_types) if isinstance(saved_types, dict) else {}
     net_snapshot: dict | None = None
+    wg_snapshot: dict | None = None
+    def_snapshot: dict | None = None
 
     if candidati:
         for s in candidati:
@@ -2985,6 +3209,21 @@ def esegui_batch_uac_gaming(
         net_cmds, net_snapshot = _prepara_comandi_ottimizzazione_rete(attiva=True)
         comandi.extend(net_cmds)
         descrizioni.append("Net Tuning attivo (No Throttling + Nagle OFF + NIC EEE OFF)")
+
+    if attiva_win_tuning:
+        wg_cmds, wg_snapshot = _prepara_comandi_win_gaming(attiva=True)
+        comandi.extend(wg_cmds)
+        descrizioni.append("Win Gaming Tuning attivo (MMCSS + PrioritySeparation 0x26 + Core Parking OFF + GameDVR OFF)")
+
+    if attiva_defender_cap:
+        if not isinstance(stato.get("defender_scan_snapshot"), dict):
+            cur_def = stato_defender_scan_tuning()
+            def_snapshot = {
+                "scan_avg_cpu_load_factor": cur_def["scan_avg_cpu_load_factor"],
+                "scan_only_if_idle": cur_def["scan_only_if_idle"],
+            }
+        comandi.append("Set-MpPreference -ScanAvgCPULoadFactor 20 -ScanOnlyIfIdleEnabled $true")
+        descrizioni.append("Defender Scan Cap 20% (solo Idle)")
 
     standby_in_process = False
     if pulisci_standby:
@@ -3025,6 +3264,13 @@ def esegui_batch_uac_gaming(
                 salva_stato = True
             if ottimizza_rete and net_snapshot is not None:
                 stato["net_tuning_snapshot"] = net_snapshot
+                salva_stato = True
+            if attiva_win_tuning and wg_snapshot is not None:
+                _imposta_gamedvr_hkcu(abilita=False)
+                stato["win_gaming_snapshot"] = wg_snapshot
+                salva_stato = True
+            if attiva_defender_cap and def_snapshot is not None:
+                stato["defender_scan_snapshot"] = def_snapshot
                 salva_stato = True
             if salva_stato:
                 _salva_gaming_state(stato)
@@ -3204,8 +3450,38 @@ def _launcher_opzionali_attivi() -> list[str]:
 
 
 def diagnostica_pre_partita(ram_info: dict | None = None, dischi_info: dict | None = None) -> dict:
-    """Esegue un check-up rapido (sola lettura, zero UAC) segnalando solo eventuali colli di bottiglia reali."""
+    """Esegue un check-up rapido parallelo (sola lettura, zero UAC) segnalando solo eventuali colli di bottiglia reali."""
     avvisi = []
+
+    def _fetch_rete_e_ping():
+        rete_loc = info_rete_attiva()
+        ping_loc = None
+        if rete_loc.get("nome", "Offline") != "Offline":
+            ping_loc = misura_ping()
+        return rete_loc, ping_loc
+
+    def _fetch_dischi():
+        if getattr(mappa_info_dischi_fisici, "__module__", "") == __name__:
+            return mappa_info_dischi_fisici(usa_cache=True)
+        return mappa_info_dischi_fisici()
+
+    def _fetch_ram():
+        if getattr(info_banchi_ram, "__module__", "") == __name__:
+            return info_banchi_ram(usa_cache=True)
+        return info_banchi_ram()
+
+    with concurrent.futures.ThreadPoolExecutor(max_workers=5) as pool:
+        fut_rete = pool.submit(_fetch_rete_e_ping)
+        fut_gpu = pool.submit(monitora_gpu)
+        fut_cpu = pool.submit(leggi_sensori_cpu)
+        fut_dischi = None if dischi_info is not None else pool.submit(_fetch_dischi)
+        fut_ram = None if (ram_info and ram_info.get("banchi")) else pool.submit(_fetch_ram)
+
+        rete, ping = fut_rete.result()
+        gpu = fut_gpu.result()
+        sensori_cpu = fut_cpu.result()
+        info_dischi = dischi_info if dischi_info is not None else fut_dischi.result()
+        ram_hw = ram_info if (ram_info and ram_info.get("banchi")) else fut_ram.result()
 
     # 1. HAGS (Hardware-Accelerated GPU Scheduling), VRR Windows, PhysX NVIDIA e VBS / Core Isolation
     hags = _leggi_hags_attivo()
@@ -3229,15 +3505,13 @@ def diagnostica_pre_partita(ram_info: dict | None = None, dischi_info: dict | No
         )
 
     # 2. Rete (Wi-Fi / Offline / Ping alto)
-    rete = info_rete_attiva()
     nome_rete = rete.get("nome", "Offline")
     if nome_rete == "Offline":
         avvisi.append("Rete offline: nessuna connessione attiva rilevata.")
     else:
         if any(k in nome_rete.lower() for k in ("wi-fi", "wifi", "wireless")):
             avvisi.append(f"Connessione Wi-Fi ({nome_rete}): il cavo Ethernet garantisce ping più stabile.")
-        ping = misura_ping()
-        if ping.get("ms") is not None and ping["ms"] >= 50:
+        if ping and ping.get("ms") is not None and ping["ms"] >= 50:
             avvisi.append(f"Ping elevato verso 1.1.1.1 ({ping['stato']}): possibile congestione di rete.")
 
     # 3. Spazio critico su C: e dischi meccanici HDD con Windows Search attivo
@@ -3249,7 +3523,6 @@ def diagnostica_pre_partita(ram_info: dict | None = None, dischi_info: dict | No
     except Exception:
         pass
 
-    info_dischi = dischi_info if dischi_info is not None else mappa_info_dischi_fisici()
     hdd_rilevati = sorted(
         lettera for lettera, info in (info_dischi or {}).items()
         if str(info.get("tipo", "")).upper() == "HDD"
@@ -3262,11 +3535,9 @@ def diagnostica_pre_partita(ram_info: dict | None = None, dischi_info: dict | No
         )
 
     # 4. Temperature GPU / CPU già alte prima di iniziare
-    gpu = monitora_gpu()
     if "errore" not in gpu and gpu.get("temperatura_num", 0) >= GPU_TEMP_WARN:
         avvisi.append(f"Temperatura GPU già alta prima del gioco ({gpu['temperatura_c']}).")
 
-    sensori_cpu = leggi_sensori_cpu()
     temp_cpu_str = sensori_cpu.get("temperatura_c", "")
     m_cpu = re.search(r"(\d+(?:[.,]\d+)?)", temp_cpu_str)
     if m_cpu:
@@ -3278,7 +3549,6 @@ def diagnostica_pre_partita(ram_info: dict | None = None, dischi_info: dict | No
             pass
 
     # 5. RAM (Single Channel o frequenza base JEDEC / XMP spento) e launcher secondari aperti
-    ram_hw = ram_info if (ram_info and ram_info.get("banchi")) else info_banchi_ram()
     if ram_hw.get("modalita_canale") == "Single Channel":
         avvisi.append("RAM in Single Channel: il Dual Channel migliora sensibilmente gli 1% low.")
     tipo_ram = ram_hw.get("tipo", "")

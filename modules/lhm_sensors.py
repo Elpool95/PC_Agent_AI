@@ -8,12 +8,21 @@ import http.client
 import json
 import re
 import threading
+import time
 import urllib.request
 
 
 _LHM_HTTP_LOCK = threading.Lock()
 _LHM_HTTP_CONN: http.client.HTTPConnection | None = None
 _LHM_DISCHI_CACHE: dict = {}
+_LHM_OFFLINE_BACKOFF_SEC = 3.0
+_LHM_FAIL_UNTIL = 0.0
+
+
+def reset_lhm_backoff() -> None:
+    """Azzera il backoff LHM offline (chiamata quando LHM viene avviato)."""
+    global _LHM_FAIL_UNTIL
+    _LHM_FAIL_UNTIL = 0.0
 
 
 def _parse_numero_lhm(valore: str) -> float | None:
@@ -184,21 +193,26 @@ def _scarica_json_lhm() -> dict:
         with urllib.request.urlopen("http://localhost:8085/data.json", timeout=0.4) as resp:  # nosec B310
             return json.loads(resp.read().decode("utf-8"))
 
-    global _LHM_HTTP_CONN
+    global _LHM_HTTP_CONN, _LHM_FAIL_UNTIL
     with _LHM_HTTP_LOCK:
-        for _ in range(2):
+        if time.monotonic() < _LHM_FAIL_UNTIL:
+            raise OSError("LibreHardwareMonitor offline (backoff attivo)")
+        tentativi = 2 if _LHM_HTTP_CONN is not None else 1
+        for _ in range(tentativi):
             try:
                 if _LHM_HTTP_CONN is None:
-                    _LHM_HTTP_CONN = http.client.HTTPConnection("127.0.0.1", 8085, timeout=0.4)
+                    _LHM_HTTP_CONN = http.client.HTTPConnection("127.0.0.1", 8085, timeout=0.25)
                 _LHM_HTTP_CONN.request("GET", "/data.json", headers={"Connection": "keep-alive"})
                 resp = _LHM_HTTP_CONN.getresponse()
                 body = resp.read()
                 if resp.status == 200:
+                    _LHM_FAIL_UNTIL = 0.0
                     return json.loads(body.decode("utf-8"))
                 _chiudi_lhm_http()
                 raise OSError(f"HTTP {resp.status}")
             except Exception:
                 _chiudi_lhm_http()
+        _LHM_FAIL_UNTIL = time.monotonic() + _LHM_OFFLINE_BACKOFF_SEC
         raise OSError("LibreHardwareMonitor non raggiungibile su 127.0.0.1:8085")
 
 

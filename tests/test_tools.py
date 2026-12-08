@@ -1542,5 +1542,96 @@ def test_esegui_batch_ripristino_gaming_admin_e_uac(tmp_path):
     mock_uac2.assert_called_once()
 
 
+def test_lhm_backoff_e_reset():
+    from modules import lhm_sensors
+
+    lhm_sensors.reset_lhm_backoff()
+    lhm_sensors._chiudi_lhm_http()
+    fake_conn = MagicMock()
+    fake_conn.request.side_effect = OSError("conn refused")
+    with patch("http.client.HTTPConnection", return_value=fake_conn) as mock_http:
+        with pytest.raises(OSError):
+            lhm_sensors._scarica_json_lhm()
+        assert mock_http.call_count == 1
+        # Seconda chiamata entro il backoff: non apre nemmeno la socket
+        with pytest.raises(OSError, match="backoff"):
+            lhm_sensors._scarica_json_lhm()
+        assert mock_http.call_count == 1
+
+    lhm_sensors.reset_lhm_backoff()
+    fake_resp = MagicMock(status=200)
+    fake_resp.read.return_value = b'{"Children": []}'
+    fake_conn_ok = MagicMock()
+    fake_conn_ok.getresponse.return_value = fake_resp
+    with patch("http.client.HTTPConnection", return_value=fake_conn_ok):
+        data = lhm_sensors._scarica_json_lhm()
+    assert data == {"Children": []}
+    lhm_sensors._chiudi_pdh_standby() if hasattr(lhm_sensors, "_chiudi_pdh_standby") else None
+    lhm_sensors._chiudi_lhm_http()
+
+
+def test_pdh_standby_query_persistente_e_hw_cache(tmp_path):
+    # Verifica 2 letture consecutive reali PDH (1 sola apertura query nella sessione)
+    tools._chiudi_pdh_standby()
+    m1 = tools.leggi_memoria_standby()
+    assert tools._PDH_STATE is not None
+    st_ref = tools._PDH_STATE
+    m2 = tools.leggi_memoria_standby()
+    assert tools._PDH_STATE is st_ref
+    assert "standby_mb" in m1 and "free_mb" in m2
+    tools._chiudi_pdh_standby()
+
+    # Cache persistente HW (RAM e Dischi)
+    cache_file = str(tmp_path / "hw_cache.json")
+    with patch("modules.tools.HW_CACHE_FILE", cache_file), \
+         patch("modules.tools.elenca_lettere_dischi", return_value=["C"]):
+        tools.salva_hw_cache({
+            "ram_info": {"banchi": [{"slot_breve": "ChA-0", "gb": 8, "frequenza_mhz": 3200, "voltaggio": "1.20V", "part_number": "X"}], "totale_gb": 8, "tipo": "DDR4", "frequenza_mhz": 3200, "modalita_canale": "Single Channel"},
+            "dischi_info": {"C": {"drive": "PhysicalDrive0", "modello": "NVMe", "tipo": "SSD", "bus": "NVMe", "health_win": "Healthy"}},
+        })
+        with patch("subprocess.check_output") as mock_ps:
+            ram_c = tools.info_banchi_ram(usa_cache=True)
+            disk_c = tools.mappa_info_dischi_fisici(usa_cache=True)
+        mock_ps.assert_not_called()
+        assert ram_c["totale_gb"] == 8
+        assert disk_c["C"]["tipo"] == "SSD"
+
+
+def test_batch_gaming_e_ripristino_con_win_tuning_e_defender(tmp_path):
+    state_file = str(tmp_path / "gaming_state.json")
+    tools._SERVIZI_IN_PAUSA.clear()
+
+    with patch("modules.tools.GAMING_STATE_FILE", state_file), \
+         patch("modules.tools.e_amministratore", return_value=True), \
+         patch("modules.tools._prepara_comandi_win_gaming", return_value=(["reg.exe add x"], {"GameDVR_Enabled": 1, "Win32PrioritySeparation": 2})), \
+         patch("modules.tools._imposta_gamedvr_hkcu") as mock_dvr, \
+         patch("modules.tools.stato_defender_scan_tuning", return_value={"scan_avg_cpu_load_factor": 50, "scan_only_if_idle": True}), \
+         patch("subprocess.run", return_value=SimpleNamespace(returncode=0, stdout="", stderr="")) as mock_run:
+        res_on = tools.esegui_batch_uac_gaming(attiva_win_tuning=True, attiva_defender_cap=True)
+        assert res_on["eseguito"] is True
+        assert "Win Gaming Tuning" in res_on["messaggio"]
+        assert "Defender Scan Cap 20%" in res_on["messaggio"]
+        mock_dvr.assert_called_with(abilita=False)
+        st = tools._carica_gaming_state()
+        assert "win_gaming_snapshot" in st and "defender_scan_snapshot" in st
+
+    with patch("modules.tools.GAMING_STATE_FILE", state_file), \
+         patch("modules.win_gaming_tuning.GAMING_STATE_FILE", state_file), \
+         patch("modules.tools.e_amministratore", return_value=True), \
+         patch("modules.tools._prepara_comandi_win_gaming", return_value=(["reg.exe add y"], {"GameDVR_Enabled": 1})), \
+         patch("modules.tools._imposta_gamedvr_hkcu") as mock_dvr_off, \
+         patch("subprocess.run", return_value=SimpleNamespace(returncode=0, stdout="", stderr="")):
+        res_off = tools.esegui_batch_ripristino_gaming(
+            riavvia_servizi=False, ripristina_rete=False, ripristina_win_tuning=True, ripristina_defender_cap=True
+        )
+        assert res_off["eseguito"] is True
+        assert "Win Gaming Tuning ripristinato" in res_off["messaggio"]
+        assert "Defender Scan Cap ripristinato" in res_off["messaggio"]
+        mock_dvr_off.assert_called_with(abilita=True)
+        st_after = tools._carica_gaming_state()
+        assert "win_gaming_snapshot" not in st_after and "defender_scan_snapshot" not in st_after
+    assert mock_run.called
+
+
 
 

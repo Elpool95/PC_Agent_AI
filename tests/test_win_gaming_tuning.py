@@ -87,6 +87,7 @@ def test_attiva_ripristina_win_gaming_e_toggle_mpo(tmp_path):
         assert cmd_on.count('"') == 2
         assert "CPMINCORES 100" in cmd_on
         assert "GPU Priority" in cmd_on
+        assert "Win32PrioritySeparation" in cmd_on
         assert "OverlayTestMode" in cmd_on
 
         msg_off = wgt.ripristina_win_gaming_tuning()
@@ -94,6 +95,7 @@ def test_attiva_ripristina_win_gaming_e_toggle_mpo(tmp_path):
         cmd_off = mock_uac.call_args[0][3]
         assert cmd_off.count('"') == 2
         assert "CPMINCORES 5" in cmd_off
+        assert "Win32PrioritySeparation" in cmd_off
         assert "delete 'HKLM\\" in cmd_off
 
     # UAC annullato + eccezione + toggle_mpo_windows
@@ -386,6 +388,40 @@ def test_win_gaming_tuning_zero_uac_quando_admin(tmp_path):
     assert "zero uac" in msg_def.lower()
     mock_uac.assert_not_called()
     assert mock_run.call_count == 4
+
+
+def test_auto_game_boost_sicuro_esclude_anticheat():
+    from types import SimpleNamespace
+    from unittest.mock import MagicMock
+    import psutil
+
+    wgt._BOOSTED_GAME_PIDS.clear()
+    fake_procs = [
+        SimpleNamespace(info={"pid": 1111, "name": "cs2.exe", "exe": r"C:\SteamLibrary\steamapps\common\Counter-Strike Global Offensive\game\bin\win64\cs2.exe"}),
+        SimpleNamespace(info={"pid": 2222, "name": "vgc.exe", "exe": r"C:\Program Files\Riot Vanguard\vgc.exe"}),
+        SimpleNamespace(info={"pid": 3333, "name": "steamwebhelper.exe", "exe": r"C:\Program Files (x86)\Steam\bin\cef\steamwebhelper.exe"}),
+        SimpleNamespace(info={"pid": 4444, "name": "crashhandler.exe", "exe": r"C:\SteamLibrary\steamapps\common\Game\crashhandler.exe"}),
+    ]
+    mock_proc_obj = MagicMock()
+    with patch("psutil.process_iter", return_value=fake_procs):
+        trovati = wgt.rileva_processi_gioco_attivi()
+    assert [g["name"] for g in trovati] == ["cs2.exe"]
+
+    with patch("psutil.process_iter", return_value=fake_procs), \
+         patch("psutil.Process", return_value=mock_proc_obj) as mock_ps_proc, \
+         patch.object(wgt, "imposta_efficiency_mode_processo") as mock_eco:
+        res_on = wgt.applica_boost_processi_gioco(True)
+    assert res_on["nuovi"] == ["cs2.exe"]
+    assert "cs2.exe" in res_on["messaggio"]
+    mock_ps_proc.assert_called_once_with(1111)
+    mock_proc_obj.nice.assert_called_with(psutil.HIGH_PRIORITY_CLASS)
+    mock_eco.assert_called_once_with(1111, abilita=False)
+
+    with patch("psutil.Process", return_value=mock_proc_obj):
+        res_off = wgt.applica_boost_processi_gioco(False)
+    assert res_off["ripristinati"] == 1
+    mock_proc_obj.nice.assert_called_with(psutil.NORMAL_PRIORITY_CLASS)
+    assert wgt._BOOSTED_GAME_PIDS == {}
 
 
 

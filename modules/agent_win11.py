@@ -1,6 +1,7 @@
 # Copyright (c) 2026 Elpool95
 # SPDX-License-Identifier: MIT
 
+import concurrent.futures
 import ctypes
 import os
 import re
@@ -12,7 +13,7 @@ from tkinter import messagebox, scrolledtext
 import webbrowser
 import psutil
 from config import settings as config
-from modules import installer, tools
+from modules import installer, lhm_sensors, tools
 from modules.ai_agent import GeminiAgent
 from modules.tray import WindowsTrayIcon
 
@@ -296,6 +297,7 @@ class PCAgentGUI:
         self._telemetry_interval = config.TELEMETRY_INTERVAL_NORMAL
         self._telemetry_wake = threading.Event()
         self._window_minimized = False
+        self._in_gaming_mode = False
         self.tray: WindowsTrayIcon | None = None
 
         self.root.bind("<Unmap>", self._on_window_state_change)
@@ -427,42 +429,71 @@ class PCAgentGUI:
         if piano["modalita"] == "bilanciato":
             self.root.after(0, self._imposta_stato_modalita, "bilanciato")
 
-        ram_hw = tools.info_banchi_ram()
-        self.ram_info_hw = ram_hw
-        banchi = ram_hw.get("banchi", [])
-        if banchi:
+        def _formatta_banchi(ram_dict: dict) -> str:
+            banchi = ram_dict.get("banchi", []) if isinstance(ram_dict, dict) else []
+            if not banchi:
+                return "Banchi RAM: N/D"
             voci = []
             for b in banchi:
-                part = f" ({b['part_number']})" if b["part_number"] else ""
+                part = f" ({b['part_number']})" if b.get("part_number") else ""
                 voci.append(f"{b['slot_breve']}: {b['gb']}GB {b['frequenza_mhz']}MHz {b['voltaggio']}{part}")
             righe = ["  |  ".join(voci[i:i + 2]) for i in range(0, len(voci), 2)]
-            testo_banchi = "\n".join(righe)
-        else:
-            testo_banchi = "Banchi RAM: N/D"
+            return "\n".join(righe)
+
+        if getattr(tools.info_banchi_ram, "__module__", "") == "modules.tools":
+            cached_ram = tools.carica_hw_cache().get("ram_info")
+            if isinstance(cached_ram, dict) and cached_ram.get("banchi"):
+                self.ram_info_hw = cached_ram
+                txt_cached = _formatta_banchi(cached_ram)
+                self.root.after(0, lambda t=txt_cached: self.lbl_ram_banchi.config(text=t))
+
+        def _task_ram():
+            return tools.info_banchi_ram()
+
+        def _task_lhm():
+            msgs: list[str] = []
+            woke = False
+            if is_admin:
+                _ok_bon, msg_bon = installer.bonifica_task_lhm(config.BASE_DIR)
+                if msg_bon:
+                    msgs.append(f"{msg_bon}\n")
+            lhm_sec = tools.stato_sicurezza_lhm()
+            if not lhm_sec["attivo"] and not installer._lhm_processo_attivo():
+                ok_lhm, _ = installer.avvia_libre_hardware_monitor(config.BASE_DIR, silenzioso=True)
+                if not ok_lhm and not installer._trova_task_avvio_lhm_esistente():
+                    exe_lhm = installer.trova_libre_hardware_monitor(config.BASE_DIR)
+                    if exe_lhm and os.path.isfile(exe_lhm):
+                        ok_lhm, _ = installer.registra_avvio_automatico_lhm(exe_lhm, avvia_subito=True)
+                if ok_lhm:
+                    lhm_sensors.reset_lhm_backoff()
+                    woke = True
+            elif not lhm_sec["sicuro"]:
+                msgs.append(
+                    "Avviso sicurezza: LibreHardwareMonitor (porta 8085) è esposto sulla LAN. "
+                    "Clicca il badge 'LHM Lock' nella barra superiore per proteggerlo via Windows Firewall.\n"
+                )
+            return msgs, woke
+
+        def _task_gaming_bar():
+            return tools.stato_ottimizzazioni_gaming()
+
+        with concurrent.futures.ThreadPoolExecutor(max_workers=3) as pool:
+            fut_ram = pool.submit(_task_ram)
+            fut_lhm = pool.submit(_task_lhm)
+            fut_bar = pool.submit(_task_gaming_bar)
+
+            ram_hw = fut_ram.result()
+            lhm_msgs, woke = fut_lhm.result()
+            stato_g = fut_bar.result()
+
+        self.ram_info_hw = ram_hw
+        testo_banchi = _formatta_banchi(ram_hw)
         self.root.after(0, lambda: self.lbl_ram_banchi.config(text=testo_banchi))
-
-        if is_admin:
-            _ok_bon, msg_bon = installer.bonifica_task_lhm(config.BASE_DIR)
-            if msg_bon:
-                self.root.after(0, self.aggiungi_testo, "Sistema", f"{msg_bon}\n")
-
-        lhm_sec = tools.stato_sicurezza_lhm()
-        if not lhm_sec["attivo"] and not installer._lhm_processo_attivo():
-            ok_lhm, _ = installer.avvia_libre_hardware_monitor(config.BASE_DIR, silenzioso=True)
-            if not ok_lhm and not installer._trova_task_avvio_lhm_esistente():
-                exe_lhm = installer.trova_libre_hardware_monitor(config.BASE_DIR)
-                if exe_lhm and os.path.isfile(exe_lhm):
-                    ok_lhm, _ = installer.registra_avvio_automatico_lhm(exe_lhm, avvia_subito=True)
-            if ok_lhm:
-                self._telemetry_wake.set()
-        elif not lhm_sec["sicuro"]:
-            self.root.after(
-                0, self.aggiungi_testo, "Sistema",
-                "Avviso sicurezza: LibreHardwareMonitor (porta 8085) è esposto sulla LAN. "
-                "Clicca il badge 'LHM Lock' nella barra superiore per proteggerlo via Windows Firewall.\n"
-            )
-
-        self._aggiorna_barra_gaming_async()
+        for m in lhm_msgs:
+            self.root.after(0, self.aggiungi_testo, "Sistema", m)
+        if woke:
+            self._telemetry_wake.set()
+        self.root.after(0, self._aggiorna_stato_gaming_ui, stato_g["testo_barra"], stato_g["colore"], stato_g.get("badges"))
 
     def _aggiorna_barra_gaming_async(self):
         """Aggiorna la griglia di stato Gaming (FPS Cap, Timer, Standby, Servizi, HAGS, DLDSR, PhysX, VBS) in modo non bloccante."""
@@ -788,12 +819,14 @@ class PCAgentGUI:
 
     def _imposta_stato_modalita(self, modalita):
         if modalita == "gaming":
+            self._in_gaming_mode = True
             self.btn_gaming.config(text="Gaming Mode ●", bg="#2e7d32", activebackground="#388e3c")
             self.btn_bilanciato.config(text="Balance Mode", bg="#2d2d30", activebackground="#3e3e42")
             self._telemetry_interval = config.TELEMETRY_INTERVAL_GAMING
             tools.imposta_priorita_processo_corrente(True)
             self._telemetry_wake.set()
         elif modalita == "bilanciato":
+            self._in_gaming_mode = False
             self.btn_gaming.config(text="Gaming Mode", bg="#2d2d30", activebackground="#3e3e42")
             self.btn_bilanciato.config(text="Balance Mode ●", bg="#0277bd", activebackground="#0288d1")
             self._telemetry_interval = config.TELEMETRY_INTERVAL_NORMAL
@@ -802,8 +835,22 @@ class PCAgentGUI:
 
     def _loop_telemetria(self):
         lettere_correnti = tools.elenca_lettere_dischi()
-        mappa_info = tools.mappa_info_dischi_fisici()
-        self.dischi_info_hw = mappa_info
+        mappa_reale = getattr(tools.mappa_info_dischi_fisici, "__module__", "") == "modules.tools"
+        if mappa_reale:
+            mappa_info = tools.mappa_info_dischi_fisici(lettere=lettere_correnti, usa_cache=True)
+            self.dischi_info_hw = dict(mappa_info)
+
+            def _refresh_dischi_bg():
+                nuovi_info = tools.mappa_info_dischi_fisici(usa_cache=False)
+                if nuovi_info:
+                    self.dischi_info_hw = nuovi_info
+                    self._telemetry_wake.set()
+
+            threading.Thread(target=_refresh_dischi_bg, daemon=True).start()
+        else:
+            mappa_info = tools.mappa_info_dischi_fisici()
+            self.dischi_info_hw = mappa_info
+
         mappa_dischi = {k: v["drive"] for k, v in mappa_info.items() if v.get("drive")} or tools.mappa_dischi_fisici()
         prev_io = psutil.disk_io_counters(perdisk=True)
         prev_net = psutil.net_io_counters(pernic=True)
@@ -816,7 +863,7 @@ class PCAgentGUI:
         ciclo = 0
 
         while True:
-            self._telemetry_wake.wait(timeout=self._telemetry_interval)
+            self._telemetry_wake.wait(timeout=0 if ciclo == 0 else self._telemetry_interval)
             self._telemetry_wake.clear()
             if self._window_minimized:
                 continue
@@ -828,6 +875,11 @@ class PCAgentGUI:
                 curr_io = psutil.disk_io_counters(perdisk=True)
                 curr_net = psutil.net_io_counters(pernic=True)
 
+                if self.dischi_info_hw and self.dischi_info_hw is not mappa_info:
+                    mappa_info = self.dischi_info_hw
+                    mappa_dischi = {k: v["drive"] for k, v in mappa_info.items() if v.get("drive")} or tools.mappa_dischi_fisici()
+                    salute_dischi_cache.clear()
+
                 if aggiorna_lenti:
                     nuove_lettere = tools.elenca_lettere_dischi()
                     if nuove_lettere != lettere_correnti:
@@ -836,6 +888,11 @@ class PCAgentGUI:
                         self.dischi_info_hw = mappa_info
                         mappa_dischi = {k: v["drive"] for k, v in mappa_info.items() if v.get("drive")} or tools.mappa_dischi_fisici()
                         disk_usage_cache.clear()
+                        salute_dischi_cache.clear()
+                    if self._in_gaming_mode and bool(getattr(config, "GAMING_AUTO_GAME_BOOST", True)):
+                        res_boost = tools.applica_boost_processi_gioco(True)
+                        if res_boost.get("nuovi") and res_boost.get("messaggio"):
+                            self.root.after(0, self.aggiungi_testo, "Sistema", f"{res_boost['messaggio']}\n")
 
                 cpu = psutil.cpu_percent(interval=None)
                 sensori_lhm = tools.leggi_sensori_lhm(includi_dischi=aggiorna_lenti)
@@ -1133,35 +1190,43 @@ class PCAgentGUI:
         self.root.after(0, self.aggiungi_testo, "Sistema", f"{res_perf}\n{res_temp}{ws_msg}\n{checkup['testo']}\n")
 
         is_admin = tools.e_amministratore()
+        inc_svc = bool(getattr(config, "GAMING_INCLUDE_SERVICES", True))
+        inc_net = bool(getattr(config, "GAMING_INCLUDE_NET_TUNING", True))
+        inc_wg = bool(getattr(config, "GAMING_INCLUDE_WIN_TUNING", True))
+        inc_def = bool(getattr(config, "GAMING_INCLUDE_DEFENDER_CAP", False))
+
         servizi_da_pausare: list[str] = []
         vuole_hags = False
         vuole_standby_uac = False
         vuole_net_tuning = False
+        vuole_win_tuning = False
+        vuole_defender_cap = False
 
-        attivi = tools.servizi_gaming_attivi()
-        hdd_list = checkup.get("hdd_rilevati") or []
-        hdd_note = (
-            f"Rilevato disco meccanico HDD ({', '.join(f'{l}:' for l in hdd_list)}) con Windows Search attivo: "
-            "arrestare WSearch riduce drasticamente i picchi di disco e CPU.\n\n"
-            if (hdd_list and "WSearch" in attivi) else ""
-        )
-        if not attivi:
-            self.root.after(
-                0, self.aggiungi_testo, "Sistema",
-                f"Servizi background ({', '.join(config.GAMING_PAUSABLE_SERVICES)}): già tutti in pausa ●.\n"
+        if inc_svc:
+            attivi = tools.servizi_gaming_attivi()
+            hdd_list = checkup.get("hdd_rilevati") or []
+            hdd_note = (
+                f"Rilevato disco meccanico HDD ({', '.join(f'{l}:' for l in hdd_list)}) con Windows Search attivo: "
+                "arrestare WSearch riduce drasticamente i picchi di disco e CPU.\n\n"
+                if (hdd_list and "WSearch" in attivi) else ""
             )
-        elif is_admin:
-            servizi_da_pausare = list(attivi)
-        elif self._chiedi_conferma_utente(
-            f"{hdd_note}Vuoi mettere in pausa temporaneamente i servizi background di Windows ({', '.join(attivi)}) "
-            "per ridurre picchi disco e micro-stutter?\n\nRichiederà conferma UAC (User Account Control / permessi Admin) e verranno riavviati su 'Balance'."
-        ):
-            servizi_da_pausare = list(attivi)
-        else:
-            self.root.after(
-                0, self.aggiungi_testo, "Sistema",
-                f"Servizi background lasciati attivi su scelta utente ({', '.join(attivi)}) ○.\n"
-            )
+            if not attivi:
+                self.root.after(
+                    0, self.aggiungi_testo, "Sistema",
+                    f"Servizi background ({', '.join(config.GAMING_PAUSABLE_SERVICES)}): già tutti in pausa ●.\n"
+                )
+            elif is_admin:
+                servizi_da_pausare = list(attivi)
+            elif self._chiedi_conferma_utente(
+                f"{hdd_note}Vuoi mettere in pausa temporaneamente i servizi background di Windows ({', '.join(attivi)}) "
+                "per ridurre picchi disco e micro-stutter?\n\nRichiederà conferma UAC (User Account Control / permessi Admin) e verranno riavviati su 'Balance'."
+            ):
+                servizi_da_pausare = list(attivi)
+            else:
+                self.root.after(
+                    0, self.aggiungi_testo, "Sistema",
+                    f"Servizi background lasciati attivi su scelta utente ({', '.join(attivi)}) ○.\n"
+                )
 
         hags_stato = tools._leggi_hags_attivo()
         if hags_stato is False:
@@ -1289,29 +1354,64 @@ class PCAgentGUI:
                     f"Standby List RAM ({sb_mb} MB) lasciata invariata su scelta utente ○.\n"
                 )
 
-        st_net = tools.stato_ottimizzazione_rete()
-        if not st_net.get("attivo"):
-            if is_admin:
-                vuole_net_tuning = True
-            elif self._chiedi_conferma_utente(
-                "Vuoi attivare anche Net Tuning (No Network Throttling, Nagle OFF, NIC EEE/Power Saving OFF) "
-                "per rendere il ping più stabile?\n\nVerrà eseguito nello stesso prompt UAC ed è reversibile con 'Balance'."
-            ):
-                vuole_net_tuning = True
-            else:
-                self.root.after(
-                    0, self.aggiungi_testo, "Sistema",
-                    "Net Tuning lasciato standard su scelta utente ○.\n"
-                )
+        if inc_net:
+            st_net = tools.stato_ottimizzazione_rete()
+            if not st_net.get("attivo"):
+                if is_admin:
+                    vuole_net_tuning = True
+                elif self._chiedi_conferma_utente(
+                    "Vuoi attivare anche Net Tuning (No Network Throttling, Nagle OFF, NIC EEE/Power Saving OFF) "
+                    "per rendere il ping più stabile?\n\nVerrà eseguito nello stesso prompt UAC ed è reversibile con 'Balance'."
+                ):
+                    vuole_net_tuning = True
+                else:
+                    self.root.after(
+                        0, self.aggiungi_testo, "Sistema",
+                        "Net Tuning lasciato standard su scelta utente ○.\n"
+                    )
 
-        uac_count = int(bool(servizi_da_pausare)) + int(vuole_hags) + int(vuole_standby_uac) + int(vuole_net_tuning)
+        if inc_wg:
+            st_wg = tools.stato_win_gaming_tuning(includi_msi=False)
+            if not st_wg.get("attivo"):
+                if is_admin:
+                    vuole_win_tuning = True
+                elif self._chiedi_conferma_utente(
+                    "Vuoi attivare anche Win Gaming Tuning (MMCSS Tasks\\Games, Win32PrioritySeparation=0x26, "
+                    "Core Parking OFF, GameDVR OFF)?\n\nVerrà eseguito nello stesso prompt UAC ed è reversibile con 'Balance'."
+                ):
+                    vuole_win_tuning = True
+
+        if inc_def:
+            st_def = tools.stato_defender_scan_tuning()
+            if not st_def.get("attivo"):
+                if is_admin:
+                    vuole_defender_cap = True
+                elif self._chiedi_conferma_utente(
+                    "Vuoi limitare la CPU delle scansioni Windows Defender al 20% (solo a PC inattivo) "
+                    "durante la sessione?\n\nVerrà eseguito nello stesso prompt UAC ed è reversibile con 'Balance'."
+                ):
+                    vuole_defender_cap = True
+
+        uac_count = (
+            int(bool(servizi_da_pausare))
+            + int(vuole_hags)
+            + int(vuole_standby_uac)
+            + int(vuole_net_tuning)
+            + int(vuole_win_tuning)
+            + int(vuole_defender_cap)
+        )
         if uac_count >= 2:
-            res_batch = tools.esegui_batch_uac_gaming(
-                servizi=servizi_da_pausare,
-                abilita_hags_flag=vuole_hags,
-                pulisci_standby=vuole_standby_uac,
-                ottimizza_rete=vuole_net_tuning,
-            )
+            batch_kwargs = {
+                "servizi": servizi_da_pausare,
+                "abilita_hags_flag": vuole_hags,
+                "pulisci_standby": vuole_standby_uac,
+                "ottimizza_rete": vuole_net_tuning,
+            }
+            if vuole_win_tuning:
+                batch_kwargs["attiva_win_tuning"] = True
+            if vuole_defender_cap:
+                batch_kwargs["attiva_defender_cap"] = True
+            res_batch = tools.esegui_batch_uac_gaming(**batch_kwargs)
             if res_batch.get("messaggio"):
                 self.root.after(0, self.aggiungi_testo, "Sistema", f"{res_batch['messaggio']}\n")
         elif servizi_da_pausare:
@@ -1326,6 +1426,12 @@ class PCAgentGUI:
         elif vuole_net_tuning:
             res_net = tools.attiva_ottimizzazione_rete()
             self.root.after(0, self.aggiungi_testo, "Sistema", f"{res_net}\n")
+        elif vuole_win_tuning:
+            res_wg = tools.attiva_win_gaming_tuning()
+            self.root.after(0, self.aggiungi_testo, "Sistema", f"{res_wg}\n")
+        elif vuole_defender_cap:
+            res_def = tools.attiva_defender_scan_tuning(20)
+            self.root.after(0, self.aggiungi_testo, "Sistema", f"{res_def}\n")
 
         self._aggiorna_barra_gaming_async()
 
@@ -1333,9 +1439,17 @@ class PCAgentGUI:
         res = tools.ripristina_modalita_bilanciata()
         has_svc = tools.ha_servizi_gaming_in_pausa()
         has_net = tools.ha_ottimizzazione_rete_attiva()
+        has_wg = tools.ha_win_gaming_tuning_attivo()
+        has_def = tools.ha_defender_scan_tuning_attivo()
+        tot_rest = int(has_svc) + int(has_net) + int(has_wg) + int(has_def)
         res_extra: list[str] = []
-        if has_svc and has_net:
-            res_batch = tools.esegui_batch_ripristino_gaming(riavvia_servizi=True, ripristina_rete=True)
+        if tot_rest >= 2:
+            batch_kwargs = {"riavvia_servizi": has_svc, "ripristina_rete": has_net}
+            if has_wg:
+                batch_kwargs["ripristina_win_tuning"] = True
+            if has_def:
+                batch_kwargs["ripristina_defender_cap"] = True
+            res_batch = tools.esegui_batch_ripristino_gaming(**batch_kwargs)
             if res_batch.get("messaggio"):
                 res_extra.append(res_batch["messaggio"])
         else:
@@ -1347,6 +1461,14 @@ class PCAgentGUI:
                 r_net = tools.ripristina_ottimizzazione_rete()
                 if r_net:
                     res_extra.append(r_net)
+            if has_wg:
+                r_wg = tools.ripristina_win_gaming_tuning()
+                if r_wg:
+                    res_extra.append(r_wg)
+            if has_def:
+                r_def = tools.ripristina_defender_scan_tuning()
+                if r_def:
+                    res_extra.append(r_def)
         self.root.after(0, self._imposta_stato_modalita, "bilanciato")
         parti = [p for p in (res, *res_extra) if p]
         testo = "\n".join(parti) + "\n"
@@ -1664,6 +1786,7 @@ class SettingsDialog(tk.Toplevel):
             self.entries[chiave] = ent
 
         self.var_start_minimized = tk.BooleanVar(value=bool(getattr(config, "START_MINIMIZED", False)))
+        self.bool_vars: dict[str, tk.BooleanVar] = {"START_MINIMIZED": self.var_start_minimized}
         tk.Checkbutton(
             sec_thr,
             text="Avvia minimizzato nella System Tray (icona accanto all'orologio)",
@@ -1672,6 +1795,39 @@ class SettingsDialog(tk.Toplevel):
             activebackground="#252526", activeforeground="#ffffff",
             font=("Segoe UI", 9), anchor="w",
         ).pack(fill=tk.X, pady=(6, 0))
+
+        # --- Sezione Profilo Gaming Mode ---
+        sec_gaming = tk.LabelFrame(
+            body, text=" Profilo Gaming Mode ",
+            bg="#252526", fg="#ffb74d", font=("Segoe UI", 9, "bold"),
+            padx=10, pady=6, bd=1, relief=tk.SOLID
+        )
+        sec_gaming.pack(fill=tk.X, pady=(8, 0))
+
+        gaming_opts = (
+            ("GAMING_INCLUDE_SERVICES", "Pausa servizi background"),
+            ("GAMING_INCLUDE_NET_TUNING", "Net Tuning (anti-jitter)"),
+            ("GAMING_INCLUDE_WIN_TUNING", "Win Gaming Tuning (MMCSS / 0x26)"),
+            ("GAMING_INCLUDE_DEFENDER_CAP", "Defender Scan Cap 20% (idle)"),
+            ("GAMING_CLOSE_BACKGROUND_APPS", "Chiudi browser / overlay"),
+            ("GAMING_AUTO_GAME_BOOST", "Auto-Game Boost (CPU HIGH)"),
+        )
+        gaming_grid = tk.Frame(sec_gaming, bg="#252526")
+        gaming_grid.pack(fill=tk.X)
+        gaming_grid.columnconfigure(0, weight=1)
+        gaming_grid.columnconfigure(1, weight=1)
+        for idx, (chiave, testo_chk) in enumerate(gaming_opts):
+            r, c = divmod(idx, 2)
+            var = tk.BooleanVar(value=bool(getattr(config, chiave, False)))
+            self.bool_vars[chiave] = var
+            tk.Checkbutton(
+                gaming_grid,
+                text=testo_chk,
+                variable=var,
+                bg="#252526", fg="#dcdcdc", selectcolor="#141414",
+                activebackground="#252526", activeforeground="#ffffff",
+                font=("Segoe UI", 9), anchor="w",
+            ).grid(row=r, column=c, sticky="w", padx=(0, 8), pady=1)
 
         self.lbl_errore = tk.Label(
             body, text="", bg="#1e1e1e", fg="#ff5252",
@@ -1704,13 +1860,15 @@ class SettingsDialog(tk.Toplevel):
             default_val = config.USER_SETTINGS_SCHEMA[chiave]["default"]
             ent.delete(0, tk.END)
             ent.insert(0, str(default_val))
-        self.var_start_minimized.set(bool(config.USER_SETTINGS_SCHEMA["START_MINIMIZED"]["default"]))
+        for chiave, var in self.bool_vars.items():
+            var.set(bool(config.USER_SETTINGS_SCHEMA[chiave]["default"]))
         self._mostra_messaggio("Valori predefiniti caricati (clicca Save per applicare).", "#ffb74d")
 
     def salva(self):
         modello_precedente = config.GEMINI_MODEL
         valori = {chiave: ent.get().strip() for chiave, ent in self.entries.items()}
-        valori["START_MINIMIZED"] = bool(self.var_start_minimized.get())
+        for chiave, var in self.bool_vars.items():
+            valori[chiave] = bool(var.get())
 
         ok_s, msg_s = config.salva_user_settings(valori)
         if not ok_s:

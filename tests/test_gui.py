@@ -246,6 +246,8 @@ def test_gui_local_actions_and_chat_flow(gui_app):
          patch("modules.tools._leggi_hags_attivo", return_value=False), \
          patch("modules.tools._leggi_physx_auto", return_value=False), \
          patch("modules.tools.stato_ottimizzazione_rete", return_value={"attivo": False}), \
+         patch("modules.tools.stato_win_gaming_tuning", return_value={"attivo": True}), \
+         patch("modules.tools.stato_defender_scan_tuning", return_value={"attivo": False}), \
          patch.object(app, "_chiedi_conferma_utente", return_value=True), \
          patch("modules.tools.esegui_batch_uac_gaming", return_value={"eseguito": True, "messaggio": "Batch UAC (User Account Control) confermato (1 solo prompt): Servizi in pausa OK | HAGS abilitato OK ●."}) as mock_batch:
         app.azione_gaming_locale()
@@ -276,6 +278,8 @@ def test_gui_local_actions_and_chat_flow(gui_app):
          patch("modules.tools.servizi_gaming_attivi", return_value=["WSearch"]), \
          patch("modules.tools._leggi_hags_attivo", return_value=False), \
          patch("modules.tools._leggi_physx_auto", return_value=True), \
+         patch("modules.tools.stato_ottimizzazione_rete", return_value={"attivo": True}), \
+         patch("modules.tools.stato_win_gaming_tuning", return_value={"attivo": True}), \
          patch.object(app, "_chiedi_conferma_utente", return_value=False):
         app.azione_gaming_locale()
         root.update()
@@ -290,6 +294,8 @@ def test_gui_local_actions_and_chat_flow(gui_app):
          patch("modules.tools.ripristina_modalita_bilanciata", return_value="Bil OK"), \
          patch("modules.tools.ha_servizi_gaming_in_pausa", return_value=True), \
          patch("modules.tools.ha_ottimizzazione_rete_attiva", return_value=False), \
+         patch("modules.tools.ha_win_gaming_tuning_attivo", return_value=False), \
+         patch("modules.tools.ha_defender_scan_tuning_attivo", return_value=False), \
          patch("modules.tools.riavvia_servizi_gaming", return_value="Servizi riavviati OK"):
         app.azione_bilanciato_locale()
         root.update()
@@ -818,6 +824,8 @@ def test_gui_admin_zero_uac_e_bonifica_lhm(gui_app):
          patch("modules.tools._leggi_hags_attivo", return_value=True), \
          patch("modules.tools._leggi_physx_auto", return_value=False), \
          patch("modules.tools.stato_ottimizzazione_rete", return_value={"attivo": False}), \
+         patch("modules.tools.stato_win_gaming_tuning", return_value={"attivo": True}), \
+         patch("modules.tools.stato_defender_scan_tuning", return_value={"attivo": False}), \
          patch.object(app, "_chiedi_conferma_utente") as mock_ask, \
          patch("modules.tools.esegui_batch_uac_gaming", return_value={"eseguito": True, "messaggio": "Batch Admin OK"}) as mock_batch:
         app.azione_gaming_locale()
@@ -832,6 +840,8 @@ def test_gui_admin_zero_uac_e_bonifica_lhm(gui_app):
          patch("modules.tools.ripristina_modalita_bilanciata", return_value="Bil OK"), \
          patch("modules.tools.ha_servizi_gaming_in_pausa", return_value=True), \
          patch("modules.tools.ha_ottimizzazione_rete_attiva", return_value=True), \
+         patch("modules.tools.ha_win_gaming_tuning_attivo", return_value=False), \
+         patch("modules.tools.ha_defender_scan_tuning_attivo", return_value=False), \
          patch("modules.tools.esegui_batch_ripristino_gaming", return_value={"eseguito": True, "messaggio": "Ripristino Batch OK"}) as mock_rest:
         app.azione_bilanciato_locale()
         root.update()
@@ -866,6 +876,60 @@ def test_gui_admin_zero_uac_e_bonifica_lhm(gui_app):
         assert app.riavvia_come_admin() is True
     mock_uac.assert_called_once()
     mock_destroy.assert_called_once()
+
+
+def test_gui_profilo_gaming_settings_e_batch_admin(gui_app):
+    from config import settings as cfg
+    app, root, _ = gui_app
+
+    # 1. SettingsDialog espone le 6 nuove checkbox del Profilo Gaming Mode
+    dlg = app.apri_settings()
+    dlg.withdraw()
+    dlg.update_idletasks()
+    expected_keys = {
+        "START_MINIMIZED",
+        "GAMING_INCLUDE_SERVICES",
+        "GAMING_INCLUDE_NET_TUNING",
+        "GAMING_INCLUDE_WIN_TUNING",
+        "GAMING_INCLUDE_DEFENDER_CAP",
+        "GAMING_CLOSE_BACKGROUND_APPS",
+        "GAMING_AUTO_GAME_BOOST",
+    }
+    assert expected_keys.issubset(set(dlg.bool_vars.keys()))
+    dlg.bool_vars["GAMING_INCLUDE_SERVICES"].set(False)
+    dlg.bool_vars["GAMING_INCLUDE_DEFENDER_CAP"].set(True)
+    with patch.object(cfg, "salva_user_settings", return_value=(True, "ok")) as mock_save:
+        dlg.salva()
+    saved_dict = mock_save.call_args[0][0]
+    assert saved_dict["GAMING_INCLUDE_SERVICES"] is False
+    assert saved_dict["GAMING_INCLUDE_DEFENDER_CAP"] is True
+
+    # 2. azione_gaming_locale da Admin rispetta GAMING_INCLUDE_SERVICES=False e GAMING_INCLUDE_WIN_TUNING=True
+    with patch.object(cfg, "GAMING_INCLUDE_SERVICES", False), \
+         patch.object(cfg, "GAMING_INCLUDE_NET_TUNING", True), \
+         patch.object(cfg, "GAMING_INCLUDE_WIN_TUNING", True), \
+         patch.object(cfg, "GAMING_INCLUDE_DEFENDER_CAP", False), \
+         patch("modules.tools.e_amministratore", return_value=True), \
+         patch("modules.tools.stato_ottimizzazioni_gaming", return_value={"testo_barra": "Gaming OK", "colore": "#81c784"}), \
+         patch("modules.tools.attiva_modalita_prestazioni", return_value="Perf OK"), \
+         patch("modules.tools.pulisci_file_temporanei", return_value="Temp OK"), \
+         patch("modules.tools.riduci_working_set_background", return_value={"messaggio": ""}), \
+         patch("modules.tools.diagnostica_pre_partita", return_value={
+             "ok": True, "avvisi": [], "testo": "Check-up OK", "consiglia_dldsr": None,
+             "dldsr_attivo": True, "risoluzioni_dldsr": [],
+             "vbs_hvci_attivo": False, "hdd_rilevati": [], "launcher_opzionali_attivi": [],
+             "standby_alta": False,
+         }), \
+         patch("modules.tools._leggi_hags_attivo", return_value=True), \
+         patch("modules.tools._leggi_physx_auto", return_value=False), \
+         patch("modules.tools.stato_ottimizzazione_rete", return_value={"attivo": False}), \
+         patch("modules.tools.stato_win_gaming_tuning", return_value={"attivo": False}), \
+         patch("modules.tools.esegui_batch_uac_gaming", return_value={"eseguito": True, "messaggio": "Batch Profilo OK"}) as mock_b:
+        app.azione_gaming_locale()
+        root.update()
+    mock_b.assert_called_once_with(
+        servizi=[], abilita_hags_flag=False, pulisci_standby=False, ottimizza_rete=True, attiva_win_tuning=True
+    )
 
 
 

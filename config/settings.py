@@ -10,6 +10,7 @@ BASE_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 CONFIG_DIR = os.path.dirname(os.path.abspath(__file__))
 REPORTS_DIR = os.path.join(BASE_DIR, "reports")
 GAMING_STATE_FILE = os.path.join(REPORTS_DIR, "gaming_state.json")
+HW_CACHE_FILE = os.path.join(REPORTS_DIR, "hw_cache.json")
 USER_SETTINGS_FILE = os.path.join(CONFIG_DIR, "user_settings.json")
 ENV_FILE = os.path.join(CONFIG_DIR, ".env")
 
@@ -75,6 +76,39 @@ ISLC_TIMER_RES_100NS = 5000
 ISLC_STANDBY_THRESHOLD_MB = 1024
 ISLC_FREE_THRESHOLD_MB = 1024
 ISLC_POLL_INTERVAL_SEC = 5.0
+
+# Profilo predefinito per Gaming Mode (configurabile da Settings)
+GAMING_INCLUDE_SERVICES = True
+GAMING_INCLUDE_NET_TUNING = True
+GAMING_INCLUDE_WIN_TUNING = True
+GAMING_INCLUDE_DEFENDER_CAP = False
+GAMING_CLOSE_BACKGROUND_APPS = True
+GAMING_AUTO_GAME_BOOST = True
+
+KNOWN_GAME_PROCESSES = frozenset({
+    "valorant-win64-shipping.exe",
+    "tslgame.exe",
+    "cs2.exe",
+    "dota2.exe",
+    "r5apex.exe",
+    "fortniteclient-win64-shipping.exe",
+    "cyberpunk2077.exe",
+    "eldenring.exe",
+    "cod.exe",
+    "gtav.exe",
+    "league of legends.exe",
+    "overwatch.exe",
+    "ravenswatch.exe",
+    "helldivers2.exe",
+    "bg3.exe",
+    "bg3_dx11.exe",
+    "rocketleague.exe",
+    "destiny2.exe",
+    "warframe.x64.exe",
+    "pathofexile_x64.exe",
+    "diablo iv.exe",
+    "minecraft.windows.exe",
+})
 
 # Processi sicuri da chiudere in Modalità Gaming (browser, cloud, chat, widget, overlay superflui)
 SAFE_TO_CLOSE = [
@@ -151,6 +185,12 @@ USER_SETTINGS_SCHEMA = {
     "FPS_CAP_MARGIN_HZ": {"type": int, "min": 0, "max": 30, "default": FPS_CAP_MARGIN_HZ},
     "FPS_CAP_MIN": {"type": int, "min": 15, "max": 240, "default": FPS_CAP_MIN},
     "START_MINIMIZED": {"type": bool, "default": START_MINIMIZED},
+    "GAMING_INCLUDE_SERVICES": {"type": bool, "default": GAMING_INCLUDE_SERVICES},
+    "GAMING_INCLUDE_NET_TUNING": {"type": bool, "default": GAMING_INCLUDE_NET_TUNING},
+    "GAMING_INCLUDE_WIN_TUNING": {"type": bool, "default": GAMING_INCLUDE_WIN_TUNING},
+    "GAMING_INCLUDE_DEFENDER_CAP": {"type": bool, "default": GAMING_INCLUDE_DEFENDER_CAP},
+    "GAMING_CLOSE_BACKGROUND_APPS": {"type": bool, "default": GAMING_CLOSE_BACKGROUND_APPS},
+    "GAMING_AUTO_GAME_BOOST": {"type": bool, "default": GAMING_AUTO_GAME_BOOST},
 }
 _MODEL_NAME_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{1,63}$")
 

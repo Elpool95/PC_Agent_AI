@@ -13,9 +13,11 @@ import uuid
 import winreg
 import psutil
 
-from config.settings import GAMING_STATE_FILE, NO_WINDOW, PROTECTED_PROCESSES
+from config.settings import GAMING_STATE_FILE, KNOWN_GAME_PROCESSES, NO_WINDOW, PROTECTED_PROCESSES
 
 _MMCSS_GAMES_SUBKEY = r"SOFTWARE\Microsoft\Windows NT\CurrentVersion\Multimedia\SystemProfile\Tasks\Games"
+_PRIORITY_CONTROL_SUBKEY = r"SYSTEM\CurrentControlSet\Control\PriorityControl"
+_WIN32_PRIO_GAMING = 0x26
 _GAME_CONFIG_STORE_SUBKEY = r"System\GameConfigStore"
 _GAMEDVR_SUBKEY = r"SOFTWARE\Microsoft\Windows\CurrentVersion\GameDVR"
 _DWM_SUBKEY = r"SOFTWARE\Microsoft\Windows\Dwm"
@@ -371,6 +373,9 @@ def _prepara_comandi_win_gaming(attiva: bool, disabilita_mpo: bool = False) -> t
                 "GameDVR_Enabled": dm["gamedvr_enabled"],
                 "AppCaptureEnabled": dm["app_capture_enabled"],
                 "OverlayTestMode": dm["overlay_test_mode"],
+                "Win32PrioritySeparation": _leggi_reg_valore(
+                    winreg.HKEY_LOCAL_MACHINE, _PRIORITY_CONTROL_SUBKEY, "Win32PrioritySeparation"
+                ),
             }
 
         comandi.extend([
@@ -378,6 +383,7 @@ def _prepara_comandi_win_gaming(attiva: bool, disabilita_mpo: bool = False) -> t
             f"reg.exe add 'HKLM\\{_MMCSS_GAMES_SUBKEY}' /v Priority /t REG_DWORD /d 6 /f | Out-Null",
             f"reg.exe add 'HKLM\\{_MMCSS_GAMES_SUBKEY}' /v 'Scheduling Category' /t REG_SZ /d High /f | Out-Null",
             f"reg.exe add 'HKLM\\{_MMCSS_GAMES_SUBKEY}' /v 'SFIO Priority' /t REG_SZ /d High /f | Out-Null",
+            f"reg.exe add 'HKLM\\{_PRIORITY_CONTROL_SUBKEY}' /v Win32PrioritySeparation /t REG_DWORD /d {_WIN32_PRIO_GAMING} /f | Out-Null",
             "powercfg.exe /setacvalueindex SCHEME_CURRENT SUB_PROCESSOR CPMINCORES 100 | Out-Null",
             "powercfg.exe /setactive SCHEME_CURRENT | Out-Null",
         ])
@@ -401,12 +407,15 @@ def _prepara_comandi_win_gaming(attiva: bool, disabilita_mpo: bool = False) -> t
         orig_sfio = "Normal"
     orig_cp = snapshot.get("cpmincores_ac")
     orig_cp_val = int(orig_cp) if isinstance(orig_cp, int) and 0 <= orig_cp <= 100 else 5
+    orig_w32 = snapshot.get("Win32PrioritySeparation")
+    orig_w32_val = int(orig_w32) if isinstance(orig_w32, int) and 0 <= orig_w32 <= 255 else 2
 
     comandi.extend([
         f"reg.exe add 'HKLM\\{_MMCSS_GAMES_SUBKEY}' /v 'GPU Priority' /t REG_DWORD /d {orig_gpu_val} /f | Out-Null",
         f"reg.exe add 'HKLM\\{_MMCSS_GAMES_SUBKEY}' /v Priority /t REG_DWORD /d {orig_prio_val} /f | Out-Null",
         f"reg.exe add 'HKLM\\{_MMCSS_GAMES_SUBKEY}' /v 'Scheduling Category' /t REG_SZ /d {orig_sched} /f | Out-Null",
         f"reg.exe add 'HKLM\\{_MMCSS_GAMES_SUBKEY}' /v 'SFIO Priority' /t REG_SZ /d {orig_sfio} /f | Out-Null",
+        f"reg.exe add 'HKLM\\{_PRIORITY_CONTROL_SUBKEY}' /v Win32PrioritySeparation /t REG_DWORD /d {orig_w32_val} /f | Out-Null",
         f"powercfg.exe /setacvalueindex SCHEME_CURRENT SUB_PROCESSOR CPMINCORES {orig_cp_val} | Out-Null",
         "powercfg.exe /setactive SCHEME_CURRENT | Out-Null",
     ])
@@ -470,7 +479,7 @@ def attiva_win_gaming_tuning(disabilita_mpo: bool = False) -> str:
             tag = "UAC confermato" if usato_uac else "Admin, zero UAC"
             return (
                 f"Win Gaming Tuning attivato ({tag}): MMCSS Tasks\\Games (GPU=8, Priority=6, High), "
-                f"CPU Core Parking OFF (100%) e GameDVR OFF{mpo_txt} ●."
+                f"Win32PrioritySeparation=0x26, CPU Core Parking OFF (100%) e GameDVR OFF{mpo_txt} ●."
             )
         if usato_uac:
             return "Attivazione Win Gaming Tuning annullata dall'utente nella finestra UAC ○."
@@ -1058,6 +1067,105 @@ def attiva_defender_scan_tuning(max_cpu_pct: int = 20) -> str:
         return f"Errore durante l'ottimizzazione di Windows Defender: {dettaglio or 'comando fallito'}"
     except Exception as exc:
         return f"Errore durante l'ottimizzazione di Windows Defender: {exc}"
+
+
+def ha_win_gaming_tuning_attivo() -> bool:
+    """True se risulta salvato uno snapshot Win Gaming Tuning applicato da PC Agent AI."""
+    stato = _carica_stato_file()
+    return isinstance(stato.get("win_gaming_snapshot"), dict) and bool(stato["win_gaming_snapshot"])
+
+
+def ha_defender_scan_tuning_attivo() -> bool:
+    """True se risulta salvato uno snapshot di Defender Scan Tuning applicato da PC Agent AI."""
+    stato = _carica_stato_file()
+    return isinstance(stato.get("defender_scan_snapshot"), dict) and bool(stato["defender_scan_snapshot"])
+
+
+_GAME_PATH_MARKERS = (
+    "\\steamapps\\common\\",
+    "\\epic games\\",
+    "\\gog galaxy\\games\\",
+    "\\xboxgames\\",
+    "\\ea games\\",
+    "\\ubisoft game launcher\\games\\",
+)
+_GAME_EXCLUDE_SUBSTRINGS = (
+    "vgc", "vgtray", "riotclient", "easyanticheat", "battleye", "beservice",
+    "faceit", "punkbuster", "anticheat", "crashhandler", "crashreport",
+    "webhelper", "launcher", "updater", "redist", "setup", "install",
+    "unins", "overlay", "steamservice",
+)
+_BOOSTED_GAME_PIDS: dict[int, str] = {}
+
+
+def rileva_processi_gioco_attivi() -> list[dict]:
+    """Rileva processi di gioco attivi (lista nota o cartelle store giochi) escludendo anti-cheat e helper."""
+    trovati: list[dict] = []
+    my_pid = os.getpid()
+    esclusi = PROTECTED_PROCESSES | _WORKING_SET_SKIP_PROCS
+    for proc in psutil.process_iter(["pid", "name", "exe"]):
+        try:
+            pid = proc.info.get("pid")
+            nome = (proc.info.get("name") or "").strip()
+            exe = (proc.info.get("exe") or "").strip()
+            if not isinstance(pid, int) or pid <= 4 or pid == my_pid or not nome:
+                continue
+            nl = nome.lower()
+            if nl in esclusi or any(sub in nl for sub in _GAME_EXCLUDE_SUBSTRINGS):
+                continue
+            exe_low = exe.lower()
+            if nl in KNOWN_GAME_PROCESSES or (exe_low and any(m in exe_low for m in _GAME_PATH_MARKERS)):
+                trovati.append({"pid": int(pid), "name": nome, "exe": exe})
+        except (psutil.NoSuchProcess, psutil.AccessDenied):
+            continue
+    return trovati
+
+
+def applica_boost_processi_gioco(attiva: bool = True) -> dict:
+    """Imposta priorità CPU HIGH + EcoQoS OFF ai giochi attivi (o ripristina a NORMAL in Balance)."""
+    if os.name != "nt":
+        return {"nuovi": [], "attivi": [], "ripristinati": 0, "messaggio": ""}
+
+    if attiva:
+        giochi = rileva_processi_gioco_attivi()
+        pid_vivi = {g["pid"] for g in giochi}
+        for stale_pid in list(_BOOSTED_GAME_PIDS):
+            if stale_pid not in pid_vivi and not psutil.pid_exists(stale_pid):
+                _BOOSTED_GAME_PIDS.pop(stale_pid, None)
+
+        nuovi: list[str] = []
+        attivi: list[str] = []
+        for g in giochi:
+            pid = g["pid"]
+            nome = g["name"]
+            attivi.append(nome)
+            if pid in _BOOSTED_GAME_PIDS:
+                continue
+            try:
+                psutil.Process(pid).nice(psutil.HIGH_PRIORITY_CLASS)
+                imposta_efficiency_mode_processo(pid, abilita=False)
+                _BOOSTED_GAME_PIDS[pid] = nome
+                nuovi.append(nome)
+            except (psutil.NoSuchProcess, psutil.AccessDenied, OSError):
+                continue
+
+        msg = (
+            f"Auto-Game Boost attivo (CPU HIGH + EcoQoS OFF): {', '.join(sorted(set(nuovi)))} ●."
+            if nuovi
+            else ""
+        )
+        return {"nuovi": nuovi, "attivi": attivi, "ripristinati": 0, "messaggio": msg}
+
+    ripristinati = 0
+    for pid in list(_BOOSTED_GAME_PIDS):
+        try:
+            psutil.Process(pid).nice(psutil.NORMAL_PRIORITY_CLASS)
+            ripristinati += 1
+        except (psutil.NoSuchProcess, psutil.AccessDenied, OSError):
+            pass
+    _BOOSTED_GAME_PIDS.clear()
+    msg = f"Auto-Game Boost ripristinato su {ripristinati} processi gioco ○." if ripristinati else ""
+    return {"nuovi": [], "attivi": [], "ripristinati": ripristinati, "messaggio": msg}
 
 
 def ripristina_defender_scan_tuning() -> str:

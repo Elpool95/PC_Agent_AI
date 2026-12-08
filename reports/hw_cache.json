@@ -1,0 +1,87 @@
+{
+  "ram_info": {
+    "banchi": [
+      {
+        "bank": "BANK 0",
+        "slot": "ChannelA-DIMM0",
+        "slot_breve": "ChA-DIMM0",
+        "gb": 8,
+        "tipo": "DDR4",
+        "frequenza_mhz": 2133,
+        "voltaggio": "1.20V",
+        "part_number": "CMK16GX4M2A2666C16"
+      },
+      {
+        "bank": "BANK 1",
+        "slot": "ChannelA-DIMM1",
+        "slot_breve": "ChA-DIMM1",
+        "gb": 4,
+        "tipo": "DDR4",
+        "frequenza_mhz": 2133,
+        "voltaggio": "1.20V",
+        "part_number": "CMK8GX4M2A2133C13"
+      },
+      {
+        "bank": "BANK 2",
+        "slot": "ChannelB-DIMM0",
+        "slot_breve": "ChB-DIMM0",
+        "gb": 8,
+        "tipo": "DDR4",
+        "frequenza_mhz": 2133,
+        "voltaggio": "1.20V",
+        "part_number": "CMK16GX4M2A2666C16"
+      },
+      {
+        "bank": "BANK 3",
+        "slot": "ChannelB-DIMM1",
+        "slot_breve": "ChB-DIMM1",
+        "gb": 4,
+        "tipo": "DDR4",
+        "frequenza_mhz": 2133,
+        "voltaggio": "1.20V",
+        "part_number": "CMK8GX4M2A2133C13"
+      }
+    ],
+    "frequenza_mhz": 2133,
+    "tipo": "DDR4",
+    "modalita_canale": "Dual Channel",
+    "totale_gb": 24
+  },
+  "dischi_info": {
+    "H": {
+      "drive": "PhysicalDrive1",
+      "modello": "ST500LM000-SSHD-8GB",
+      "tipo": "HDD",
+      "bus": "SATA",
+      "health_win": "Healthy"
+    },
+    "E": {
+      "drive": "PhysicalDrive4",
+      "modello": "Samsung SSD 990 1TB",
+      "tipo": "SSD",
+      "bus": "NVMe",
+      "health_win": "Healthy"
+    },
+    "C": {
+      "drive": "PhysicalDrive0",
+      "modello": "Samsung SSD 850 EVO 250GB",
+      "tipo": "SSD",
+      "bus": "SATA",
+      "health_win": "Healthy"
+    },
+    "D": {
+      "drive": "PhysicalDrive2",
+      "modello": "WDC WD2500JS-60NCB2",
+      "tipo": "HDD",
+      "bus": "SATA",
+      "health_win": "Healthy"
+    },
+    "F": {
+      "drive": "PhysicalDrive3",
+      "modello": "WDC WD3200BPVT-80JJ5T0",
+      "tipo": "HDD",
+      "bus": "SATA",
+      "health_win": "Healthy"
+    }
+  }
+}
