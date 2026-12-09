@@ -232,6 +232,9 @@ def test_piano_energetico_e_modalita(tmp_path):
          patch("subprocess.run", return_value=SimpleNamespace(returncode=0)) as mock_run, \
          patch("modules.tools.applica_ottimizzazioni_registro_gaming", return_value=["Windows Game Mode ON", "Notifiche Toast OFF"]), \
          patch("modules.tools.applica_fps_cap_gaming", return_value={"applicato": True, "target_fps": 72, "refresh_hz": 75, "messaggio": "Limite FPS NVIDIA (Max Frame Rate): 72 FPS (monitor principale 2560x1080 @ 75 Hz, margine -3 Hz)."}), \
+         patch("modules.tools.applica_tuning_nvidia_gaming", return_value={"applicato": False, "messaggio": ""}), \
+         patch("modules.tools.attiva_game_mode_windows", return_value=None), \
+         patch("modules.tools.applica_boost_processi_gioco", return_value={"processi": [], "nuovi": [], "messaggio": ""}), \
          patch("modules.tools.imposta_timer_resolution_gaming", return_value={"attivo": True, "ms": 0.5, "messaggio": "Timer Resolution Windows (stile ISLC): 0.50 ms attivata (zero UAC)."}), \
          patch("modules.tools.avvia_guardiano_islc", return_value=False), \
          patch("modules.tools.imposta_priorita_processo_corrente", return_value=True) as mock_prio, \
@@ -255,6 +258,9 @@ def test_piano_energetico_e_modalita(tmp_path):
          patch("subprocess.run") as mock_run2, \
          patch("modules.tools.ripristina_ottimizzazioni_registro_gaming", return_value=4), \
          patch("modules.tools.ripristina_fps_cap_gaming", return_value=" Limite FPS NVIDIA rimosso (Disattivato)."), \
+         patch("modules.tools.ripristina_tuning_nvidia_gaming", return_value=""), \
+         patch("modules.tools.ripristina_game_mode_windows", return_value=None), \
+         patch("modules.tools.applica_boost_processi_gioco", return_value={"processi": [], "nuovi": [], "messaggio": ""}), \
          patch("modules.tools.imposta_timer_resolution_gaming", return_value={"attivo": False, "ms": 15.63, "messaggio": " Timer Resolution ripristinata (15.63 ms)."}), \
          patch("modules.tools.ferma_guardiano_islc"), \
          patch("modules.tools.imposta_priorita_processo_corrente", return_value=True) as mock_prio2:
@@ -563,6 +569,9 @@ def test_snapshot_persistente_piano_personalizzato(tmp_path):
          patch("subprocess.run", return_value=SimpleNamespace(returncode=0)), \
          patch("modules.tools.applica_ottimizzazioni_registro_gaming", return_value=[]), \
          patch("modules.tools.applica_fps_cap_gaming", return_value={"applicato": False, "target_fps": 0, "refresh_hz": 0, "messaggio": ""}), \
+         patch("modules.tools.applica_tuning_nvidia_gaming", return_value={"applicato": False, "messaggio": ""}), \
+         patch("modules.tools.attiva_game_mode_windows", return_value=None), \
+         patch("modules.tools.applica_boost_processi_gioco", return_value={"processi": [], "nuovi": [], "messaggio": ""}), \
          patch("modules.tools.imposta_timer_resolution_gaming", return_value={"attivo": True, "ms": 0.5, "messaggio": ""}), \
          patch("modules.tools.avvia_guardiano_islc", return_value=False), \
          patch("modules.tools.imposta_priorita_processo_corrente", return_value=True), \
@@ -1834,6 +1843,45 @@ def test_state_store_nvml_driver_powrprof_e_diagnostica_extra(tmp_path):
         g = "11111111-1111-1111-1111-111111111111"
         assert tools._imposta_valore_ac_win32(g, g, g, 100) is True
         assert tools._imposta_piano_attivo_win32(g) is True
+
+
+def test_transazione_json_wuauserv_e_moduli_estratti(tmp_path):
+    from config import settings as cfg
+    from modules import islc_memory, net_tuning, state_store, storage_tools
+
+    # 1. state_store.transazione_json accorpa scritture multiple e annidate in 1 solo os.replace
+    target = str(tmp_path / "batch_state.json")
+    real_replace = os.replace
+    with patch("os.replace", side_effect=real_replace) as mock_replace:
+        with state_store.transazione_json(target):
+            state_store.salva_json_file(target, {"a": 1})
+            with state_store.transazione_json(target):
+                cur = state_store.carica_json_file(target)
+                cur["b"] = 2
+                state_store.salva_json_file(target, cur)
+            assert mock_replace.call_count == 0
+        assert mock_replace.call_count == 1
+    assert state_store.carica_json_file(target) == {"a": 1, "b": 2}
+
+    # Flusha comunque eventuali scritture già bufferizzate prima di un'eccezione (crash-safety snapshot)
+    with patch("os.replace", side_effect=real_replace) as mock_replace2:
+        with pytest.raises(RuntimeError):
+            with state_store.transazione_json(target):
+                state_store.salva_json_file(target, {"a": 999})
+                raise RuntimeError("abort")
+        assert mock_replace2.call_count == 1
+    assert state_store.carica_json_file(target) == {"a": 999}
+
+    # 2. wuauserv presente nei servizi gaming pausabili e start-type predefiniti
+    assert "wuauserv" in cfg.GAMING_PAUSABLE_SERVICES
+    assert tools._DEFAULT_SERVICE_START_TYPES["wuauserv"] == "demand"
+
+    # 3. Smoke check dei nuovi moduli estratti islc_memory, net_tuning e storage_tools
+    assert hasattr(islc_memory, "avvia_guardiano_islc")
+    assert hasattr(net_tuning, "diagnostica_latenza_rete")
+    assert storage_tools.maschera_percorso_utente("") == ""
+    assert tools.stato_salute_dischi(mappa_info={}, dischi_lhm={}) == {}
+
 
 
 

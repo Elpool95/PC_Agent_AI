@@ -13,7 +13,6 @@ import socket
 import struct
 import subprocess
 import sys
-import tempfile
 import threading
 import time
 import uuid
@@ -28,11 +27,37 @@ from config.settings import (
     FPS_CAP_MARGIN_HZ, FPS_CAP_MIN, PSU_WATTAGE,
     ISLC_TIMER_RES_100NS, ISLC_STANDBY_THRESHOLD_MB,
     ISLC_FREE_THRESHOLD_MB, ISLC_POLL_INTERVAL_SEC,
-    DISK_TEMP_WARN_HDD, DISK_TEMP_CRIT_HDD, DISK_TEMP_WARN_SSD, DISK_TEMP_CRIT_SSD,
     PING_WARN_MS, GAMING_CLOSE_BACKGROUND_APPS, GAMING_AUTO_GAME_BOOST,
 )
+from modules import islc_memory as _islc_memory
+from modules import net_tuning as _net_tuning
 from modules import nvapi_drs as _nvapi_drs
 from modules import state_store
+from modules import storage_tools as _storage_tools
+from modules.net_tuning import (
+    _MMCSS_PROFILE_SUBKEY,
+    _NET_GUID_RE,
+    _NET_THROTTLING_DISABLED,
+    _TCPIP_INTERFACES_SUBKEY,
+    _leggi_mmcss_dword,
+    _leggi_nagle_interfaccia,
+    _rileva_gateway_predefinito,
+    _trova_guid_interfacce_rete_attive,
+    _valida_guid_rete,
+    formatta_velocita_rete,
+    info_rete_attiva,
+)
+from modules.islc_memory import (
+    _ISLC_PURGE_COOLDOWN_SEC,
+    _LUID,
+    _LUID_AND_ATTRIBUTES,
+    _PDH_FMT_COUNTERVALUE,
+    _TOKEN_PRIVILEGES,
+    _ottieni_pdh_standby,
+    _svuota_standby_list_in_process,
+    ferma_guardiano_islc,
+    leggi_timer_resolution_ms,
+)
 from modules.nvapi_drs import (
     _DEVMODEW,
     _NVAPI_DRS_CACHE,
@@ -440,214 +465,56 @@ def leggi_sensori_lhm(includi_dischi: bool = True) -> dict:
 
 def elenca_lettere_dischi() -> list[str]:
     """Restituisce tutte le lettere di unità disco attualmente montate e accessibili."""
-    lettere = []
-    for part in psutil.disk_partitions(all=False):
-        if "cdrom" in part.opts or part.fstype == "":
-            continue
-        if part.device and len(part.device) >= 1 and part.device[0].isalpha():
-            lettera = part.device[0].upper()
-            if lettera not in lettere:
-                lettere.append(lettera)
-    return sorted(lettere)
+    return _storage_tools.elenca_lettere_dischi()
 
-_HW_CACHE_LOCK = threading.Lock()
+
+_HW_CACHE_LOCK = _storage_tools._HW_CACHE_LOCK
 
 
 def carica_hw_cache(path: str | None = None) -> dict:
     """Carica la cache persistente dei metadati hardware statici (dischi fisici, banchi RAM)."""
-    return state_store.carica_json_file(path or HW_CACHE_FILE)
+    return _storage_tools.carica_hw_cache(path=path, default_path=HW_CACHE_FILE)
 
 
 def salva_hw_cache(aggiornamenti: dict, path: str | None = None) -> None:
     """Aggiorna in modo sicuro e atomico la cache persistente hardware su disco."""
-    if not isinstance(aggiornamenti, dict) or not aggiornamenti:
-        return
-    target = path or HW_CACHE_FILE
-    with _HW_CACHE_LOCK:
-        corrente = state_store.carica_json_file(target)
-        corrente.update(aggiornamenti)
-        state_store.salva_json_file(target, corrente)
+    _storage_tools.salva_hw_cache(aggiornamenti, path=path, default_path=HW_CACHE_FILE)
 
 
 def mappa_info_dischi_fisici(lettere=None, usa_cache: bool = False) -> dict:
     """Associa ogni lettera di unità a PhysicalDriveX, modello, tipo (SSD/HDD), bus (NVMe/SATA) e HealthStatus Windows."""
-    if usa_cache:
-        cached = carica_hw_cache().get("dischi_info")
-        if isinstance(cached, dict) and cached:
-            attese = list(lettere) if lettere is not None else elenca_lettere_dischi()
-            if not attese or all(l in cached for l in attese):
-                if lettere is not None:
-                    return {l: cached[l] for l in lettere if l in cached}
-                return dict(cached)
-
-    mappa = {}
-    try:
-        ps_cmd = (
-            "$pds = Get-PhysicalDisk; "
-            "Get-Partition | Where-Object {$_.DriveLetter} | ForEach-Object { "
-            "$num = $_.DiskNumber; "
-            "$pd = $pds | Where-Object {$_.DeviceId -eq [string]$num} | Select-Object -First 1; "
-            "[PSCustomObject]@{ "
-            "Letter = [string]$_.DriveLetter; "
-            "Drive = 'PhysicalDrive' + $num; "
-            "Model = if($pd){$pd.FriendlyName}else{''}; "
-            "MediaType = if($pd){[string]$pd.MediaType}else{''}; "
-            "BusType = if($pd){[string]$pd.BusType}else{''}; "
-            "Health = if($pd){[string]$pd.HealthStatus}else{'Unknown'} "
-            "} } | ConvertTo-Json -Compress"
-        )
-        output = subprocess.check_output(
-            ["powershell", "-NoProfile", "-Command", ps_cmd],
-            encoding="utf-8", stderr=subprocess.DEVNULL, timeout=10, creationflags=NO_WINDOW
-        ).strip()
-        if output:
-            dati = json.loads(output)
-            if isinstance(dati, dict):
-                dati = [dati]
-            for item in dati:
-                lettera = str(item.get("Letter") or "").strip().upper()
-                if not lettera or (lettere is not None and lettera not in lettere):
-                    continue
-                modello = str(item.get("Model") or "").strip()
-                media = str(item.get("MediaType") or "").strip()
-                bus = str(item.get("BusType") or "").strip()
-                if media in ("", "Unspecified"):
-                    media = "SSD" if ("ssd" in modello.lower() or bus.upper() == "NVME") else "HDD"
-                mappa[lettera] = {
-                    "drive": str(item.get("Drive") or "").strip(),
-                    "modello": modello,
-                    "tipo": media,
-                    "bus": bus,
-                    "health_win": str(item.get("Health") or "Unknown").strip(),
-                }
-    except Exception:
-        pass
-    if mappa and lettere is None and getattr(subprocess.check_output, "__module__", "") == "subprocess":
-        try:
-            boot_t = int(psutil.boot_time())
-        except Exception:
-            boot_t = 0
-        salva_hw_cache({"dischi_info": mappa, "boot_time": boot_t})
-    return mappa
+    return _storage_tools.mappa_info_dischi_fisici(
+        lettere=lettere,
+        usa_cache=usa_cache,
+        carica_cache_fn=carica_hw_cache,
+        salva_cache_fn=salva_hw_cache,
+        elenca_lettere_fn=elenca_lettere_dischi,
+    )
 
 
 def _abbina_lhm_disco(modello: str, dischi_lhm: dict) -> dict:
     """Abbina un modello disco di Windows alla relativa voce LHM (match esatto o per sottostringa)."""
-    if not modello or not dischi_lhm:
-        return {}
-    m_low = modello.strip().lower()
-    if m_low in dischi_lhm:
-        return dischi_lhm[m_low]
-    for k, val in dischi_lhm.items():
-        if m_low in k or k in m_low:
-            return val
-    return {}
+    return _storage_tools._abbina_lhm_disco(modello, dischi_lhm)
 
 
 def _valuta_salute_disco(info_disco: dict, sensori_lhm: dict) -> dict:
     """Calcola stato salute stile CrystalDiskInfo ('Good', 'Caution', 'Bad', 'Unknown') da Health Windows, vita SSD, S.M.A.R.T. e temperatura."""
-    health_win = str(info_disco.get("health_win") or "Unknown")
-    tipo = str(info_disco.get("tipo") or "HDD").upper()
-    is_ssd = tipo == "SSD" or str(info_disco.get("bus") or "").upper() == "NVME"
-    temp_warn = DISK_TEMP_WARN_SSD if is_ssd else DISK_TEMP_WARN_HDD
-    temp_crit = DISK_TEMP_CRIT_SSD if is_ssd else DISK_TEMP_CRIT_HDD
-
-    temp_num = sensori_lhm.get("temp_num")
-    life_pct = sensori_lhm.get("life_percent")
-    reallocated = sensori_lhm.get("reallocated", 0) or 0
-    pending = sensori_lhm.get("pending", 0) or 0
-    uncorrectable = sensori_lhm.get("uncorrectable", 0) or 0
-
-    motivi = []
-    stato = "Good" if health_win.lower() == "healthy" else "Unknown"
-
-    if health_win.lower() in ("unhealthy", "failed"):
-        stato = "Bad"
-        motivi.append(f"Windows: {health_win}")
-    elif health_win.lower() in ("warning", "degraded"):
-        stato = "Caution"
-        motivi.append(f"Windows: {health_win}")
-
-    if uncorrectable > 0 or reallocated >= 10:
-        stato = "Bad"
-        motivi.append("errori S.M.A.R.T.")
-    elif reallocated > 0 or pending > 0:
-        if stato != "Bad":
-            stato = "Caution"
-        motivi.append("settori riallocati/pendenti")
-
-    if life_pct is not None:
-        if life_pct <= 10:
-            stato = "Bad"
-            motivi.append(f"vita {life_pct}%")
-        elif life_pct <= 30:
-            if stato != "Bad":
-                stato = "Caution"
-            motivi.append(f"vita {life_pct}%")
-
-    if temp_num is not None:
-        if temp_num >= temp_crit:
-            stato = "Bad"
-            motivi.append(f"Temp {temp_num}°C")
-        elif temp_num >= temp_warn:
-            if stato != "Bad":
-                stato = "Caution"
-            motivi.append(f"Temp {temp_num}°C")
-
-    if stato == "Good" and life_pct is not None:
-        etichetta = f"Good {life_pct}%"
-    elif motivi:
-        etichetta = f"{stato} ({', '.join(motivi)})"
-    else:
-        etichetta = stato
-
-    return {
-        "stato": stato,
-        "etichetta": etichetta,
-        "etichetta_breve": f"Good {life_pct}%" if (stato == "Good" and life_pct is not None) else stato,
-        "temp_num": temp_num,
-        "temperatura_c": sensori_lhm.get("temperatura_c", "N/D"),
-        "temp_alta": temp_num is not None and temp_num >= temp_warn,
-        "temp_critica": temp_num is not None and temp_num >= temp_crit,
-        "life_percent": life_pct,
-        "power_on_hours": sensori_lhm.get("power_on_hours"),
-        "data_written_gb": sensori_lhm.get("data_written_gb"),
-        "modello": info_disco.get("modello", ""),
-        "tipo": info_disco.get("tipo", ""),
-        "bus": info_disco.get("bus", ""),
-        "health_win": health_win,
-    }
+    return _storage_tools._valuta_salute_disco(info_disco, sensori_lhm)
 
 
 def stato_salute_dischi(mappa_info: dict | None = None, dischi_lhm: dict | None = None) -> dict:
     """Restituisce temperatura e stato salute stile CrystalDiskInfo (Good/Caution/Bad) per ogni lettera di unità montata."""
-    info_map = mappa_info if mappa_info is not None else mappa_info_dischi_fisici()
-    lhm_map = dischi_lhm if dischi_lhm is not None else leggi_sensori_lhm().get("dischi_lhm", {})
-    risultato = {}
-    for lettera, info in info_map.items():
-        sens = _abbina_lhm_disco(info.get("modello", ""), lhm_map)
-        risultato[lettera] = _valuta_salute_disco(info, sens)
-    return risultato
+    return _storage_tools.stato_salute_dischi(
+        mappa_info=mappa_info,
+        dischi_lhm=dischi_lhm,
+        mappa_info_fn=mappa_info_dischi_fisici,
+        leggi_lhm_fn=leggi_sensori_lhm,
+    )
 
 
 def mappa_dischi_fisici(lettere=None) -> dict:
     """Associa le lettere di unità (es. C, D, E, ...) al rispettivo PhysicalDriveX di Windows."""
-    mappa = {}
-    try:
-        ps_cmd = 'Get-Partition | Where-Object {$_.DriveLetter} | ForEach-Object {"$($_.DriveLetter):PhysicalDrive$($_.DiskNumber)"}'
-        output = subprocess.check_output(
-            ["powershell", "-NoProfile", "-Command", ps_cmd],
-            encoding="utf-8", stderr=subprocess.DEVNULL, timeout=10, creationflags=NO_WINDOW
-        ).strip()
-        for riga in output.splitlines():
-            if ":" in riga:
-                lettera, drive = riga.split(":", 1)
-                lettera = lettera.strip().upper()
-                if lettere is None or lettera in lettere:
-                    mappa[lettera] = drive.strip()
-    except Exception:
-        pass
-    return mappa
+    return _storage_tools.mappa_dischi_fisici(lettere=lettere)
 
 def info_versioni_sistema() -> dict:
     """Legge versione di Windows 11 installata (da registro) e versione del driver grafico NVIDIA."""
@@ -777,345 +644,44 @@ def info_banchi_ram(usa_cache: bool = False) -> dict:
         salva_hw_cache({"ram_info": res, "ram_total_bytes": ram_tot_bytes})
     return res
 
-def info_rete_attiva() -> dict:
-    """Rileva l'interfaccia di rete attiva principale (nome, IPv4, velocità link in Mbps)."""
-    try:
-        stats = psutil.net_if_stats()
-        addrs = psutil.net_if_addrs()
-        migliore = None
-        for nome, st in stats.items():
-            if not st.isup or "loopback" in nome.lower():
-                continue
-            ipv4_list = [
-                a.address for a in addrs.get(nome, [])
-                if a.family == socket.AF_INET and not a.address.startswith("169.254.")
-            ]
-            if ipv4_list:
-                info = {"nome": nome, "ip": ipv4_list[0], "link_mbps": st.speed}
-                if migliore is None or (st.speed > migliore["link_mbps"]):
-                    migliore = info
-        if migliore:
-            return migliore
-    except Exception:
-        pass
-    return {"nome": "Offline", "ip": "N/D", "link_mbps": 0}
-
-def formatta_velocita_rete(bytes_sec: float) -> str:
-    """Formatta byte/s in Mbps o Kbps leggibili."""
-    bps = max(bytes_sec, 0.0) * 8.0
-    if bps >= 1_000_000:
-        return f"{bps / 1_000_000:.2f} Mbps"
-    return f"{bps / 1_000:.1f} Kbps"
-
-_ICMP_LOCK = threading.Lock()
-_ICMP_HANDLE = None
-_ICMP_IPHLPI = None
-_ICMP_ATEXIT_REGISTERED = False
-
-
 def _chiudi_icmp_handle() -> None:
-    """Chiude l'handle ICMP persistente di iphlpapi.dll all'uscita dal processo."""
-    global _ICMP_HANDLE, _ICMP_IPHLPI
-    with _ICMP_LOCK:
-        if _ICMP_HANDLE and _ICMP_IPHLPI is not None:
-            try:
-                _ICMP_IPHLPI.IcmpCloseHandle(_ICMP_HANDLE)
-            except Exception:
-                pass
-        _ICMP_HANDLE = None
+    """Facciata retrocompatibile per modules.net_tuning._chiudi_icmp_handle."""
+    _net_tuning._chiudi_icmp_handle()
 
 
 def _ping_icmp_in_process(host: str, timeout_ms: int = 1000) -> dict | None:
-    """Esegue un ping ICMP nativo in-process tramite iphlpapi.dll (IcmpSendEcho) riusando un handle persistente."""
-    global _ICMP_HANDLE, _ICMP_IPHLPI, _ICMP_ATEXIT_REGISTERED
-    if sys.platform != "win32":
-        return None
-    try:
-        ip_str = socket.gethostbyname(host)
-        ip_addr = struct.unpack("<I", socket.inet_aton(ip_str))[0]
-        with _ICMP_LOCK:
-            iphlp = _ICMP_IPHLPI or ctypes.windll.iphlpapi
-            _imposta_firme_ctypes(iphlp.IcmpCreateFile, [], ctypes.c_void_p)
-            _imposta_firme_ctypes(iphlp.IcmpCloseHandle, [ctypes.c_void_p], wintypes.BOOL)
-            _imposta_firme_ctypes(
-                iphlp.IcmpSendEcho,
-                [
-                    ctypes.c_void_p, ctypes.c_uint32, ctypes.c_void_p, ctypes.c_uint16,
-                    ctypes.c_void_p, ctypes.c_void_p, ctypes.c_uint32, ctypes.c_uint32,
-                ],
-                ctypes.c_uint32,
-            )
-            _ICMP_IPHLPI = iphlp
-            payload = b"PCAgentAI_ICMP"
-            reply_buf = ctypes.create_string_buffer(128)
-            for _ in range(2):
-                if not _ICMP_HANDLE or _ICMP_HANDLE == ctypes.c_void_p(-1).value:
-                    h_new = iphlp.IcmpCreateFile()
-                    if not h_new or h_new == ctypes.c_void_p(-1).value:
-                        return None
-                    _ICMP_HANDLE = h_new
-                    if not _ICMP_ATEXIT_REGISTERED:
-                        atexit.register(_chiudi_icmp_handle)
-                        _ICMP_ATEXIT_REGISTERED = True
-                count = iphlp.IcmpSendEcho(
-                    _ICMP_HANDLE,
-                    ip_addr,
-                    payload,
-                    len(payload),
-                    None,
-                    reply_buf,
-                    len(reply_buf),
-                    int(timeout_ms),
-                )
-                if count > 0:
-                    _addr, status, rtt = struct.unpack_from("<III", reply_buf.raw, 0)
-                    if status == 0:
-                        stato = "<1 ms" if rtt == 0 else f"{rtt} ms"
-                        return {"host": host, "ms": int(rtt), "stato": stato}
-                    return {"host": host, "ms": None, "stato": "Timeout"}
-                err_code = ctypes.windll.kernel32.GetLastError()
-                if err_code in (6, 87):  # ERROR_INVALID_HANDLE / ERROR_INVALID_PARAMETER
-                    try:
-                        iphlp.IcmpCloseHandle(_ICMP_HANDLE)
-                    except Exception:
-                        pass
-                    _ICMP_HANDLE = None
-                    continue
-                return {"host": host, "ms": None, "stato": "Timeout"}
-            return {"host": host, "ms": None, "stato": "Timeout"}
-    except Exception:
-        return None
+    """Facciata retrocompatibile per modules.net_tuning._ping_icmp_in_process."""
+    return _net_tuning._ping_icmp_in_process(host, timeout_ms=timeout_ms)
 
 
 def misura_ping(host: str = "1.1.1.1") -> dict:
-    """Misura la latenza di rete (ping in ms) verso un host valido (IcmpSendEcho in-process con fallback ping.exe)."""
-    host_clean = str(host).strip()
-    if not host_clean or host_clean.startswith(("-", "/")) or not re.fullmatch(r"[A-Za-z0-9.-]{1,253}", host_clean):
-        return {"host": host_clean, "ms": None, "stato": "Host non valido"}
-
-    # Usa IcmpSendEcho in-process a zero subprocess (rispettando eventuali mock di subprocess.check_output nei test)
-    if getattr(subprocess.check_output, "__module__", "") == "subprocess":
-        icmp_res = _ping_icmp_in_process(host_clean, timeout_ms=1000)
-        if icmp_res is not None:
-            return icmp_res
-
-    try:
-        out = subprocess.check_output(
-            ["ping", "-n", "1", "-w", "1000", host_clean],
-            encoding="cp850", errors="ignore", stderr=subprocess.DEVNULL, timeout=3, creationflags=NO_WINDOW
-        )
-        m = re.search(r"(?:durata|time)\s*([<=])\s*(\d+)\s*ms", out, re.IGNORECASE)
-        if m:
-            op, val = m.group(1), int(m.group(2))
-            stato = f"<{val} ms" if op == "<" else f"{val} ms"
-            return {"host": host_clean, "ms": val, "stato": stato}
-        return {"host": host_clean, "ms": None, "stato": "Timeout"}
-    except Exception:
-        return {"host": host_clean, "ms": None, "stato": "N/D"}
-
-
-def _rileva_gateway_predefinito() -> str | None:
-    """Rileva dinamicamente l'IPv4 del gateway/router predefinito su Windows tramite 'route print 0.0.0.0'."""
-    try:
-        out = subprocess.check_output(
-            ["route", "print", "0.0.0.0"],  # nosec B104
-            encoding="cp850",
-            errors="ignore",
-            stderr=subprocess.DEVNULL,
-            timeout=4,
-            creationflags=NO_WINDOW,
-        )
-        for riga in out.splitlines():
-            parti = riga.split()
-            if len(parti) >= 3 and parti[0] == "0.0.0.0" and parti[1] == "0.0.0.0":  # nosec B104
-                gw = parti[2].strip()
-                if re.fullmatch(r"(?:\d{1,3}\.){3}\d{1,3}", gw) and gw != "0.0.0.0":  # nosec B104
-                    return gw
-    except Exception:
-        pass
-    return None
+    """Facciata retrocompatibile per modules.net_tuning.misura_ping."""
+    return _net_tuning.misura_ping(host, icmp_fn=_ping_icmp_in_process)
 
 
 def _ping_multiplo(host: str, count: int = 4) -> dict:
-    """Esegue 'count' ping verso un host validato e calcola min/avg/max, jitter e packet loss (%)."""
-    host_clean = str(host or "").strip()
-    if not host_clean or host_clean.startswith(("-", "/")) or not re.fullmatch(r"[A-Za-z0-9.-]{1,253}", host_clean):
-        return {
-            "host": host_clean, "campioni_ms": [], "min_ms": None, "avg_ms": None,
-            "max_ms": None, "jitter_ms": None, "packet_loss_pct": 100.0, "stato": "Host non valido",
-        }
-    n = max(1, min(int(count), 6))
-
-    if getattr(subprocess.check_output, "__module__", "") == "subprocess" and sys.platform == "win32":
-        campioni_icmp: list[int] = []
-        for _ in range(n):
-            res_p = _ping_icmp_in_process(host_clean, timeout_ms=1000)
-            if res_p and isinstance(res_p.get("ms"), int):
-                campioni_icmp.append(res_p["ms"])
-        if campioni_icmp or _ICMP_HANDLE is not None:
-            loss_pct = round(max(0, n - len(campioni_icmp)) / n * 100.0, 1)
-            if not campioni_icmp:
-                return {
-                    "host": host_clean, "campioni_ms": [], "min_ms": None, "avg_ms": None,
-                    "max_ms": None, "jitter_ms": None, "packet_loss_pct": 100.0, "stato": "Timeout",
-                }
-            diffs = [abs(campioni_icmp[i] - campioni_icmp[i - 1]) for i in range(1, len(campioni_icmp))]
-            return {
-                "host": host_clean,
-                "campioni_ms": campioni_icmp,
-                "min_ms": min(campioni_icmp),
-                "avg_ms": round(sum(campioni_icmp) / len(campioni_icmp), 1),
-                "max_ms": max(campioni_icmp),
-                "jitter_ms": round(sum(diffs) / len(diffs), 1) if diffs else 0.0,
-                "packet_loss_pct": loss_pct,
-                "stato": "OK",
-            }
-    try:
-        out = subprocess.check_output(
-            ["ping", "-n", str(n), "-w", "1000", host_clean],
-            encoding="cp850",
-            errors="ignore",
-            stderr=subprocess.DEVNULL,
-            timeout=n * 2 + 2,
-            creationflags=NO_WINDOW,
-        )
-        campioni = [int(m.group(1)) for m in re.finditer(r"(?:durata|time)\s*[<=]\s*(\d+)\s*ms", out, re.IGNORECASE)]
-        ricevuti = len(campioni)
-        loss_pct = round(max(0, n - ricevuti) / n * 100.0, 1)
-        if not campioni:
-            return {
-                "host": host_clean, "campioni_ms": [], "min_ms": None, "avg_ms": None,
-                "max_ms": None, "jitter_ms": None, "packet_loss_pct": 100.0, "stato": "Timeout",
-            }
-        diffs = [abs(campioni[i] - campioni[i - 1]) for i in range(1, len(campioni))]
-        jitter = round(sum(diffs) / len(diffs), 1) if diffs else 0.0
-        avg_ms = round(sum(campioni) / len(campioni), 1)
-        return {
-            "host": host_clean,
-            "campioni_ms": campioni,
-            "min_ms": min(campioni),
-            "avg_ms": avg_ms,
-            "max_ms": max(campioni),
-            "jitter_ms": jitter,
-            "packet_loss_pct": loss_pct,
-            "stato": "OK",
-        }
-    except Exception:
-        return {
-            "host": host_clean, "campioni_ms": [], "min_ms": None, "avg_ms": None,
-            "max_ms": None, "jitter_ms": None, "packet_loss_pct": 100.0, "stato": "N/D",
-        }
+    """Facciata retrocompatibile per modules.net_tuning._ping_multiplo."""
+    return _net_tuning._ping_multiplo(host, count=count, icmp_fn=_ping_icmp_in_process)
 
 
 def analizza_processi_rete(top_n: int = 10) -> dict:
-    """Elenca i processi attivi con il maggior numero di connessioni di rete (ESTABLISHED e totali)."""
-    try:
-        limite = max(1, min(int(top_n), 25))
-    except (TypeError, ValueError):
-        limite = 10
-
-    aggregati: dict[int, dict] = {}
-    totale_connessioni = 0
-    try:
-        conns = psutil.net_connections(kind="inet")
-    except (psutil.AccessDenied, OSError):
-        return {
-            "rete": info_rete_attiva(),
-            "totale_connessioni": 0,
-            "processi_rete": [],
-            "avviso": "Permessi insufficienti per leggere tutte le connessioni di rete.",
-        }
-
-    for c in conns:
-        pid = getattr(c, "pid", None)
-        if not pid:
-            continue
-        raddr = getattr(c, "raddr", None)
-        stato_conn = str(getattr(c, "status", "") or "").upper()
-        if not raddr and stato_conn != "ESTABLISHED":
-            continue
-        totale_connessioni += 1
-        entry = aggregati.get(pid)
-        if entry is None:
-            try:
-                nome = psutil.Process(pid).name()
-            except (psutil.NoSuchProcess, psutil.AccessDenied):
-                nome = f"PID {pid}"
-            entry = {
-                "pid": pid,
-                "name": nome,
-                "connessioni_totali": 0,
-                "established": 0,
-                "remote_hosts": [],
-                "protetto": nome.lower() in PROTECTED_PROCESSES or nome.lower() in _PROCESSI_SISTEMA_PROTETTI,
-            }
-            aggregati[pid] = entry
-        entry["connessioni_totali"] += 1
-        if stato_conn == "ESTABLISHED":
-            entry["established"] += 1
-        if raddr:
-            ip_rem = getattr(raddr, "ip", None) or (raddr[0] if isinstance(raddr, tuple) and raddr else None)
-            if ip_rem and ip_rem not in entry["remote_hosts"] and len(entry["remote_hosts"]) < 3:
-                entry["remote_hosts"].append(str(ip_rem))
-
-    ordinati = sorted(
-        aggregati.values(),
-        key=lambda x: (x["established"], x["connessioni_totali"]),
-        reverse=True,
-    )[:limite]
-    return {
-        "rete": info_rete_attiva(),
-        "totale_connessioni": totale_connessioni,
-        "processi_rete": ordinati,
-    }
+    """Facciata retrocompatibile per modules.net_tuning.analizza_processi_rete."""
+    return _net_tuning.analizza_processi_rete(
+        top_n=top_n,
+        info_rete_fn=info_rete_attiva,
+        system_procs=_PROCESSI_SISTEMA_PROTETTI,
+    )
 
 
 def diagnostica_latenza_rete(host_esterno: str = "1.1.1.1") -> dict:
-    """Diagnostica completa del lag: confronta ping/jitter/packet loss verso router locale e host esterno, più stato Net Tuning."""
-    host_clean = str(host_esterno or "1.1.1.1").strip()
-    if not host_clean or host_clean.startswith(("-", "/")) or not re.fullmatch(r"[A-Za-z0-9.-]{1,253}", host_clean):
-        return {"errore": "Host esterno non valido."}
-
-    gw = _rileva_gateway_predefinito()
-    ping_gw = _ping_multiplo(gw, count=4) if gw else None
-    ping_ext = _ping_multiplo(host_clean, count=4)
-    net_opt = stato_ottimizzazione_rete()
-
-    gw_instabile = bool(
-        ping_gw and (
-            (ping_gw["avg_ms"] is not None and ping_gw["avg_ms"] >= 15)
-            or (ping_gw["jitter_ms"] is not None and ping_gw["jitter_ms"] >= 10)
-            or ping_gw["packet_loss_pct"] > 0
-        )
+    """Facciata retrocompatibile per modules.net_tuning.diagnostica_latenza_rete."""
+    return _net_tuning.diagnostica_latenza_rete(
+        host_esterno=host_esterno,
+        gateway_fn=_rileva_gateway_predefinito,
+        ping_multiplo_fn=_ping_multiplo,
+        stato_net_fn=stato_ottimizzazione_rete,
+        info_rete_fn=info_rete_attiva,
     )
-    ext_instabile = bool(
-        (ping_ext["avg_ms"] is not None and ping_ext["avg_ms"] >= getattr(_cfg_mod, "PING_WARN_MS", PING_WARN_MS))
-        or (ping_ext["jitter_ms"] is not None and ping_ext["jitter_ms"] >= 20)
-        or ping_ext["packet_loss_pct"] > 0
-    )
-
-    if gw_instabile:
-        diagnosi = (
-            "Problema locale rilevato (PC / Wi-Fi / cavo / router): latenza, jitter o perdita pacchetti "
-            "già elevati verso il gateway locale."
-        )
-    elif ext_instabile:
-        diagnosi = (
-            "Problema esterno / saturazione linea (ISP o bufferbloat): il router locale risponde velocemente, "
-            "ma la latenza/jitter o packet loss sono elevati verso Internet."
-        )
-    elif ping_ext["avg_ms"] is None:
-        diagnosi = "Impossibile raggiungere l'host esterno (connessione assente o ICMP bloccato)."
-    else:
-        diagnosi = "Latenza e jitter nella norma sia verso il router locale che verso Internet."
-
-    return {
-        "rete": info_rete_attiva(),
-        "gateway": ping_gw,
-        "esterno": ping_ext,
-        "net_tuning": net_opt,
-        "diagnosi": diagnosi,
-    }
 
 def _classifica_modalita_piano(nome: str) -> str:
     """Classifica il nome di un piano energetico Windows in 'gaming', 'bilanciato' o 'altro'."""
@@ -1219,82 +785,17 @@ def piano_energetico_attivo() -> dict:
 
 def _dimensione_cartella_bytes(percorso: str, max_file: int | None = None) -> int:
     """Calcola la dimensione totale in byte di una cartella via os.scandir (con tetto file opzionale)."""
-    tot = 0
-    contati = 0
-    stack = [percorso]
-    while stack:
-        curr = stack.pop()
-        try:
-            with os.scandir(curr) as it:
-                for entry in it:
-                    try:
-                        if entry.is_file(follow_symlinks=False):
-                            contati += 1
-                            if max_file is not None and contati > max_file:
-                                return tot
-                            tot += entry.stat(follow_symlinks=False).st_size
-                        elif entry.is_dir(follow_symlinks=False):
-                            stack.append(entry.path)
-                    except OSError:
-                        pass
-        except OSError:
-            pass
-    return tot
+    return _storage_tools._dimensione_cartella_bytes(percorso, max_file=max_file)
+
 
 def maschera_percorso_utente(testo: str) -> str:
     """Sostituisce la cartella home utente (es. C:\\Users\\Nome) con %USERPROFILE% per tutelare la privacy."""
-    if not testo:
-        return testo
-    home = os.path.expanduser("~")
-    if home and len(home) > 3:
-        return re.sub(re.escape(home), "%USERPROFILE%", str(testo), flags=re.IGNORECASE)
-    return str(testo)
+    return _storage_tools.maschera_percorso_utente(testo)
 
 
 def analizza_spazio_disco(unita: str = "C:", cache_mb: dict[str, float] | None = None) -> dict:
     """Analizza le principali cartelle cache/utente sul disco indicato (es. 'C:') per individuare cosa occupa spazio."""
-    unita_norm = str(unita).strip().rstrip("\\").upper()
-    if len(unita_norm) == 1 and unita_norm.isalpha():
-        unita_norm += ":"
-    if not re.fullmatch(r"[A-Z]:", unita_norm) or not os.path.exists(unita_norm + "\\"):
-        return {
-            "unita": unita_norm,
-            "errore": f"Unità '{unita}' non valida o non accessibile.",
-            "cartelle_analizzate": []
-        }
-    user_home = os.path.expanduser("~")
-    win_dir = os.environ.get("SystemRoot", r"C:\Windows")
-    candidati = [
-        ("File Temporanei Utente", tempfile.gettempdir()),
-        ("Windows Temp", os.path.join(win_dir, "Temp")),
-        ("Windows Update Cache", os.path.join(win_dir, r"SoftwareDistribution\Download")),
-        ("NVIDIA DXCache", os.path.join(user_home, r"AppData\Local\NVIDIA\DXCache")),
-        ("NVIDIA GLCache", os.path.join(user_home, r"AppData\Local\NVIDIA\GLCache")),
-        ("Download Utente", os.path.join(user_home, "Downloads")),
-    ]
-    norm_cache = {os.path.normcase(str(k)): float(v) for k, v in (cache_mb or {}).items()}
-    risultati = []
-    for etichetta, path in candidati:
-        if path.upper().startswith(unita_norm) and os.path.exists(path):
-            masked_p = maschera_percorso_utente(path)
-            p_norm = os.path.normcase(os.path.abspath(path))
-            m_norm = os.path.normcase(masked_p)
-            if p_norm in norm_cache:
-                mb = round(norm_cache[p_norm], 1)
-            elif m_norm in norm_cache:
-                mb = round(norm_cache[m_norm], 1)
-            else:
-                mb = round(_dimensione_cartella_bytes(path, max_file=6000) / (1024 * 1024), 1)
-            risultati.append({"cartella": etichetta, "percorso": masked_p, "mb": mb})
-    risultati.sort(key=lambda x: x["mb"], reverse=True)
-    uso = psutil.disk_usage(unita_norm + "\\")
-    return {
-        "unita": unita_norm,
-        "percent": uso.percent,
-        "liberi_gb": round(uso.free / (1024**3), 1),
-        "totali_gb": round(uso.total / (1024**3), 1),
-        "cartelle_analizzate": risultati
-    }
+    return _storage_tools.analizza_spazio_disco(unita=unita, cache_mb=cache_mb)
 
 _PROCESSI_SISTEMA_PROTETTI = {
     "system", "system idle process", "registry", "smss.exe", "csrss.exe",
@@ -1364,22 +865,7 @@ def termina_processo(target: str) -> str:
 
 def monitora_archiviazione() -> list:
     """Legge spazio usato, libero e percentuale di tutte le partizioni fisse."""
-    dischi = []
-    for part in psutil.disk_partitions(all=False):
-        if "cdrom" in part.opts or part.fstype == "":
-            continue
-        try:
-            uso = psutil.disk_usage(part.mountpoint)
-            dischi.append({
-                "unita": part.device,
-                "usati_gb": round(uso.used / (1024**3), 1),
-                "liberi_gb": round(uso.free / (1024**3), 1),
-                "totali_gb": round(uso.total / (1024**3), 1),
-                "percent": uso.percent
-            })
-        except PermissionError:
-            continue
-    return dischi
+    return _storage_tools.monitora_archiviazione()
 
 def elenca_app_avvio() -> dict:
     """Elenca i programmi configurati per avviarsi automaticamente con Windows (Utente e Sistema)."""
@@ -1862,25 +1348,7 @@ def imposta_priorita_background_gaming(bassa: bool) -> list[str]:
 
 
 _TIMER_RES_ACTIVE = False
-_TIMER_RES_ATEXIT_REGISTERED = False
-_ISLC_STOP_EVENT: threading.Event | None = None
-_ISLC_THREAD: threading.Thread | None = None
-
-
-class _PDH_FMT_COUNTERVALUE(ctypes.Structure):
-    _fields_ = [("CStatus", ctypes.c_uint32), ("doubleValue", ctypes.c_double)]
-
-
-class _LUID(ctypes.Structure):
-    _fields_ = [("LowPart", ctypes.c_uint32), ("HighPart", ctypes.c_int32)]
-
-
-class _LUID_AND_ATTRIBUTES(ctypes.Structure):
-    _fields_ = [("Luid", _LUID), ("Attributes", ctypes.c_uint32)]
-
-
-class _TOKEN_PRIVILEGES(ctypes.Structure):
-    _fields_ = [("PrivilegeCount", ctypes.c_uint32), ("Privileges", _LUID_AND_ATTRIBUTES * 1)]
+_PDH_STATE: dict | None = None
 
 
 def e_amministratore() -> bool:
@@ -1909,22 +1377,6 @@ def esegui_comando_elevato(
     )
 
 
-def leggi_timer_resolution_ms() -> float | None:
-    """Legge la risoluzione corrente del timer di sistema di Windows in millisecondi (sola lettura, zero UAC)."""
-    try:
-        min_r = ctypes.c_ulong()
-        max_r = ctypes.c_ulong()
-        curr_r = ctypes.c_ulong()
-        st = ctypes.windll.ntdll.NtQueryTimerResolution(
-            ctypes.byref(min_r), ctypes.byref(max_r), ctypes.byref(curr_r)
-        )
-        if st == 0 and curr_r.value > 0:
-            return round(curr_r.value / 10000.0, 2)
-    except Exception:
-        pass
-    return None
-
-
 def _rilascia_timer_resolution_atexit() -> None:
     """Rilascia la Timer Resolution 0.5 ms alla chiusura pulita del processo."""
     if _TIMER_RES_ACTIVE:
@@ -1932,262 +1384,45 @@ def _rilascia_timer_resolution_atexit() -> None:
 
 
 def imposta_timer_resolution_gaming(attiva: bool) -> dict:
-    """Imposta (0.5 ms) o ripristina la Timer Resolution di Windows via ntdll.NtSetTimerResolution (zero UAC, 100% reversibile)."""
-    global _TIMER_RES_ACTIVE, _TIMER_RES_ATEXIT_REGISTERED
-    try:
-        curr = ctypes.c_ulong()
-        st = ctypes.windll.ntdll.NtSetTimerResolution(
-            ctypes.c_ulong(ISLC_TIMER_RES_100NS),
-            ctypes.c_bool(bool(attiva)),
-            ctypes.byref(curr),
-        )
-        if st != 0:
-            return {"attivo": _TIMER_RES_ACTIVE, "ms": leggi_timer_resolution_ms(), "messaggio": ""}
-        try:
-            if attiva:
-                ctypes.windll.winmm.timeBeginPeriod(1)
-            elif _TIMER_RES_ACTIVE:
-                ctypes.windll.winmm.timeEndPeriod(1)
-        except Exception:
-            pass
-        try:
-            imposta_ignore_timer_resolution_corrente(bool(attiva))
-        except Exception:
-            pass
-
-        _TIMER_RES_ACTIVE = bool(attiva)
-        if attiva and not _TIMER_RES_ATEXIT_REGISTERED:
-            atexit.register(_rilascia_timer_resolution_atexit)
-            _TIMER_RES_ATEXIT_REGISTERED = True
-
-        ms_val = round(curr.value / 10000.0, 2) if curr.value else round(ISLC_TIMER_RES_100NS / 10000.0, 2)
-        if attiva:
-            msg = f"Timer Resolution Windows (stile ISLC): {ms_val:.2f} ms attivata (zero UAC)."
-        else:
-            msg = f" Timer Resolution ripristinata ({ms_val:.2f} ms)."
-        return {"attivo": _TIMER_RES_ACTIVE, "ms": ms_val, "messaggio": msg}
-    except Exception:
-        return {"attivo": _TIMER_RES_ACTIVE, "ms": None, "messaggio": ""}
-
-
-_PDH_LOCK = threading.Lock()
-_PDH_STATE: dict | None = None
-_PDH_ATEXIT_REGISTERED = False
+    """Facciata retrocompatibile per modules.islc_memory.imposta_timer_resolution_gaming."""
+    global _TIMER_RES_ACTIVE
+    res = _islc_memory.imposta_timer_resolution_gaming(attiva)
+    _TIMER_RES_ACTIVE = _islc_memory._TIMER_RES_ACTIVE
+    return res
 
 
 def _chiudi_pdh_standby() -> None:
-    """Chiude la query PDH persistente della Standby Memory List all'uscita."""
+    """Facciata retrocompatibile per modules.islc_memory._chiudi_pdh_standby."""
     global _PDH_STATE
-    with _PDH_LOCK:
-        st = _PDH_STATE
-        _PDH_STATE = None
-    if st and st.get("pdh") and st.get("h_query"):
-        try:
-            st["pdh"].PdhCloseQuery(st["h_query"])
-        except Exception:
-            pass
-
-
-def _ottieni_pdh_standby() -> dict | None:
-    """Apre una sola volta la query PDH sui 4 contatori memoria Standby/Free per letture in ~1 ms."""
-    global _PDH_STATE, _PDH_ATEXIT_REGISTERED
-    if _PDH_STATE is not None:
-        return _PDH_STATE
-    pdh = ctypes.WinDLL("pdh.dll")
-    h_query = ctypes.c_void_p()
-    if pdh.PdhOpenQueryW(None, 0, ctypes.byref(h_query)) != 0:
-        return None
-    paths = {
-        "norm": r"\Memory\Standby Cache Normal Priority Bytes",
-        "res": r"\Memory\Standby Cache Reserve Bytes",
-        "core": r"\Memory\Standby Cache Core Bytes",
-        "free": r"\Memory\Free & Zero Page List Bytes",
-    }
-    handles = {}
-    for k, path in paths.items():
-        hc = ctypes.c_void_p()
-        if pdh.PdhAddEnglishCounterW(h_query, ctypes.c_wchar_p(path), 0, ctypes.byref(hc)) == 0:
-            handles[k] = hc
-    if not handles:
-        try:
-            pdh.PdhCloseQuery(h_query)
-        except Exception:
-            pass
-        return None
-    _PDH_STATE = {"pdh": pdh, "h_query": h_query, "handles": handles}
-    if not _PDH_ATEXIT_REGISTERED:
-        atexit.register(_chiudi_pdh_standby)
-        _PDH_ATEXIT_REGISTERED = True
-    return _PDH_STATE
+    _islc_memory._chiudi_pdh_standby()
+    _PDH_STATE = None
 
 
 def leggi_memoria_standby() -> dict:
-    """Legge RAM in Standby List e RAM effettivamente libera (Free & Zero Page List) via PDH persistente (zero UAC)."""
+    """Facciata retrocompatibile per modules.islc_memory.leggi_memoria_standby."""
     global _PDH_STATE
-    windll_real = getattr(ctypes.WinDLL, "__module__", "") == "ctypes"
-    if not windll_real:
-        try:
-            pdh = ctypes.WinDLL("pdh.dll")
-            h_query = ctypes.c_void_p()
-            if pdh.PdhOpenQueryW(None, 0, ctypes.byref(h_query)) != 0:
-                return {"standby_mb": None, "free_mb": None}
-            try:
-                paths = {
-                    "norm": r"\Memory\Standby Cache Normal Priority Bytes",
-                    "res": r"\Memory\Standby Cache Reserve Bytes",
-                    "core": r"\Memory\Standby Cache Core Bytes",
-                    "free": r"\Memory\Free & Zero Page List Bytes",
-                }
-                handles = {}
-                for k, path in paths.items():
-                    hc = ctypes.c_void_p()
-                    if pdh.PdhAddEnglishCounterW(h_query, ctypes.c_wchar_p(path), 0, ctypes.byref(hc)) == 0:
-                        handles[k] = hc
-                if not handles or pdh.PdhCollectQueryData(h_query) != 0:
-                    return {"standby_mb": None, "free_mb": None}
-                vals = {}
-                for k, hc in handles.items():
-                    cv = _PDH_FMT_COUNTERVALUE()
-                    if pdh.PdhGetFormattedCounterValue(hc, 0x00000200, None, ctypes.byref(cv)) == 0:
-                        vals[k] = max(0.0, float(cv.doubleValue))
-                standby_bytes = vals.get("norm", 0.0) + vals.get("res", 0.0) + vals.get("core", 0.0)
-                standby_mb = int(round(standby_bytes / (1024 * 1024))) if any(k in vals for k in ("norm", "res", "core")) else None
-                free_mb = int(round(vals["free"] / (1024 * 1024))) if "free" in vals else None
-                return {"standby_mb": standby_mb, "free_mb": free_mb}
-            finally:
-                pdh.PdhCloseQuery(h_query)
-        except Exception:
-            return {"standby_mb": None, "free_mb": None}
-
-    with _PDH_LOCK:
-        for _ in range(2):
-            try:
-                st = _ottieni_pdh_standby()
-                if not st:
-                    return {"standby_mb": None, "free_mb": None}
-                pdh = st["pdh"]
-                h_query = st["h_query"]
-                if pdh.PdhCollectQueryData(h_query) != 0:
-                    _PDH_STATE = None
-                    try:
-                        pdh.PdhCloseQuery(h_query)
-                    except Exception:
-                        pass
-                    continue
-                vals = {}
-                # PDH_FMT_DOUBLE = 0x00000200
-                for k, hc in st["handles"].items():
-                    cv = _PDH_FMT_COUNTERVALUE()
-                    if pdh.PdhGetFormattedCounterValue(hc, 0x00000200, None, ctypes.byref(cv)) == 0:
-                        vals[k] = max(0.0, float(cv.doubleValue))
-                standby_bytes = vals.get("norm", 0.0) + vals.get("res", 0.0) + vals.get("core", 0.0)
-                standby_mb = int(round(standby_bytes / (1024 * 1024))) if any(k in vals for k in ("norm", "res", "core")) else None
-                free_mb = int(round(vals["free"] / (1024 * 1024))) if "free" in vals else None
-                return {"standby_mb": standby_mb, "free_mb": free_mb}
-            except Exception:
-                _PDH_STATE = None
-        return {"standby_mb": None, "free_mb": None}
-
-
-def _svuota_standby_list_in_process() -> bool:
-    """Svuota la Standby Memory List via NtSetSystemInformation(MemoryPurgeStandbyList). Richiede privilegi Admin."""
-    try:
-        kernel32 = ctypes.windll.kernel32
-        advapi32 = ctypes.windll.advapi32
-        ntdll = ctypes.windll.ntdll
-
-        h_token = ctypes.c_void_p()
-        # TOKEN_ADJUST_PRIVILEGES | TOKEN_QUERY = 0x0028
-        if not advapi32.OpenProcessToken(kernel32.GetCurrentProcess(), 0x0028, ctypes.byref(h_token)):
-            return False
-        try:
-            luid = _LUID()
-            if not advapi32.LookupPrivilegeValueW(None, "SeProfileSingleProcessPrivilege", ctypes.byref(luid)):
-                return False
-            tp = _TOKEN_PRIVILEGES()
-            tp.PrivilegeCount = 1
-            tp.Privileges[0].Luid = luid
-            tp.Privileges[0].Attributes = 0x00000002  # SE_PRIVILEGE_ENABLED
-            advapi32.AdjustTokenPrivileges(h_token, False, ctypes.byref(tp), 0, None, None)
-        finally:
-            kernel32.CloseHandle(h_token)
-
-        # SystemMemoryListInformation = 80, MemoryPurgeStandbyList = 4
-        cmd = ctypes.c_int(4)
-        status = ntdll.NtSetSystemInformation(80, ctypes.byref(cmd), ctypes.sizeof(cmd))
-        return int(status) == 0
-    except Exception:
-        return False
+    res = _islc_memory.leggi_memoria_standby()
+    _PDH_STATE = _islc_memory._PDH_STATE
+    return res
 
 
 def pulisci_standby_list_ram(consenti_uac: bool = True) -> dict:
-    """Svuota la Standby List RAM (stile ISLC): in-process se Admin, oppure via UAC se consentito."""
-    prima = leggi_memoria_standby()
-    if e_amministratore():
-        ok = _svuota_standby_list_in_process()
-        dopo = leggi_memoria_standby()
-        if ok:
-            prima_mb = prima.get("standby_mb")
-            dopo_mb = dopo.get("standby_mb")
-            extra = f" ({prima_mb} MB → {dopo_mb} MB)" if (prima_mb is not None and dopo_mb is not None) else ""
-            return {"eseguito": True, "messaggio": f"Standby List RAM svuotata (stile ISLC){extra} ●."}
-        return {"eseguito": False, "messaggio": "Impossibile svuotare la Standby List RAM."}
-
-    if not consenti_uac:
-        return {"eseguito": False, "messaggio": "Pulizia Standby List saltata (richiede privilegi Amministratore/UAC)."}
-
-    parametri = '-c "from modules.tools import _svuota_standby_list_in_process; _svuota_standby_list_in_process()"'
-    try:
-        ret = ctypes.windll.shell32.ShellExecuteW(None, "runas", sys.executable, parametri, BASE_DIR, 0)
-        if ret > 32:
-            return {"eseguito": True, "messaggio": "Standby List RAM svuotata (UAC confermato, stile ISLC) ●."}
-        return {"eseguito": False, "messaggio": "Pulizia Standby List annullata dall'utente nella finestra UAC ○."}
-    except Exception as e:
-        return {"eseguito": False, "messaggio": f"Errore durante la pulizia Standby List: {e}"}
-
-
-_ISLC_PURGE_COOLDOWN_SEC = 45.0
+    """Facciata retrocompatibile per modules.islc_memory.pulisci_standby_list_ram."""
+    return _islc_memory.pulisci_standby_list_ram(
+        consenti_uac=consenti_uac,
+        is_admin_fn=e_amministratore,
+        svuota_fn=_svuota_standby_list_in_process,
+        leggi_fn=leggi_memoria_standby,
+    )
 
 
 def avvia_guardiano_islc() -> bool:
-    """Avvia il guardiano automatico stile ISLC in background (solo se Admin): svuota Standby List oltre soglia con cooldown anti-thrash."""
-    global _ISLC_STOP_EVENT, _ISLC_THREAD
-    if not e_amministratore():
-        return False
-    if _ISLC_THREAD is not None and _ISLC_THREAD.is_alive():
-        return True
-    stop_ev = threading.Event()
-    _ISLC_STOP_EVENT = stop_ev
-
-    def _loop_islc():
-        ultimo_purge = 0.0
-        while not stop_ev.wait(timeout=ISLC_POLL_INTERVAL_SEC):
-            try:
-                now = time.monotonic()
-                if (now - ultimo_purge) < _ISLC_PURGE_COOLDOWN_SEC:
-                    continue
-                mem = leggi_memoria_standby()
-                sb = mem.get("standby_mb")
-                fr = mem.get("free_mb")
-                if sb is not None and fr is not None and sb >= ISLC_STANDBY_THRESHOLD_MB and fr <= ISLC_FREE_THRESHOLD_MB:
-                    if _svuota_standby_list_in_process():
-                        ultimo_purge = time.monotonic()
-            except Exception:
-                pass
-
-    t = threading.Thread(target=_loop_islc, daemon=True)
-    _ISLC_THREAD = t
-    t.start()
-    return True
-
-
-def ferma_guardiano_islc() -> None:
-    """Ferma il guardiano automatico ISLC al ritorno in modalità Balance."""
-    global _ISLC_STOP_EVENT, _ISLC_THREAD
-    if _ISLC_STOP_EVENT is not None:
-        _ISLC_STOP_EVENT.set()
-    _ISLC_STOP_EVENT = None
-    _ISLC_THREAD = None
+    """Facciata retrocompatibile per modules.islc_memory.avvia_guardiano_islc."""
+    return _islc_memory.avvia_guardiano_islc(
+        is_admin_fn=e_amministratore,
+        leggi_fn=leggi_memoria_standby,
+        svuota_fn=_svuota_standby_list_in_process,
+    )
 
 
 def imposta_priorita_processo_corrente(bassa: bool) -> bool:
@@ -2255,6 +1490,11 @@ def _throttle_safe_background_apps(bassa: bool) -> list[str]:
 
 def attiva_modalita_prestazioni() -> str:
     """Attiva il piano energetico Gaming con tuning USB/PCIe/Disk, ottimizzazioni HKCU, priorità ridotta dell'app e chiusura/throttle delle app background."""
+    with state_store.transazione_json(GAMING_STATE_FILE):
+        return _attiva_modalita_prestazioni_tx()
+
+
+def _attiva_modalita_prestazioni_tx() -> str:
     guid_eccellenti = _trova_o_crea_prestazioni_eccellenti()
     if guid_eccellenti:
         guid_attivo = guid_eccellenti
@@ -2367,6 +1607,11 @@ def attiva_modalita_prestazioni() -> str:
 
 def ripristina_modalita_bilanciata() -> str:
     """Riporta Windows al piano energetico precedente (o Bilanciato) e ripristina registro HKCU, limite FPS NVIDIA e priorità normale dell'app."""
+    with state_store.transazione_json(GAMING_STATE_FILE):
+        return _ripristina_modalita_bilanciata_tx()
+
+
+def _ripristina_modalita_bilanciata_tx() -> str:
     stato = _carica_gaming_state()
     prev_guid = stato.get("prev_power_guid", "")
     if prev_guid and _UUID_RE.fullmatch(prev_guid):
@@ -2419,6 +1664,7 @@ _DEFAULT_SERVICE_START_TYPES: dict[str, str] = {
     "BDESVC": "demand",
     "WerSvc": "demand",
     "BITS": "delayed-auto",
+    "wuauserv": "demand",
 }
 
 
@@ -2551,267 +1797,51 @@ GAMING_BADGE_TOOLTIPS: dict[str, str] = {
 }
 
 
-_MMCSS_PROFILE_SUBKEY = r"SOFTWARE\Microsoft\Windows NT\CurrentVersion\Multimedia\SystemProfile"
-_TCPIP_INTERFACES_SUBKEY = r"SYSTEM\CurrentControlSet\Services\Tcpip\Parameters\Interfaces"
-_NET_GUID_RE = re.compile(
-    r"^\{[0-9A-Fa-f]{8}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{12}\}$"
-)
-_NET_THROTTLING_DISABLED = 0xFFFFFFFF
-
-
-def _valida_guid_rete(guid: str) -> bool:
-    """Valida rigorosamente un GUID di interfaccia di rete Windows contro command injection."""
-    return isinstance(guid, str) and bool(_NET_GUID_RE.match(guid.strip()))
-
-
-def _leggi_mmcss_dword(nome_valore: str) -> int | None:
-    """Legge un DWORD dalla chiave HKLM MMCSS SystemProfile senza UAC."""
-    try:
-        with winreg.OpenKey(winreg.HKEY_LOCAL_MACHINE, _MMCSS_PROFILE_SUBKEY, 0, winreg.KEY_READ) as key:
-            val, _ = winreg.QueryValueEx(key, nome_valore)
-            return int(val) & 0xFFFFFFFF
-    except (FileNotFoundError, OSError, ValueError, TypeError):
-        return None
-
-
-def _trova_guid_interfacce_rete_attive() -> list[str]:
-    """Rileva dinamicamente i GUID delle interfacce TCP/IP con IP valido (escluse 0.0.0.0 e 169.254.*)."""
-    guids: list[str] = []
-    try:
-        with winreg.OpenKey(winreg.HKEY_LOCAL_MACHINE, _TCPIP_INTERFACES_SUBKEY, 0, winreg.KEY_READ) as root_key:
-            idx = 0
-            while True:
-                try:
-                    sub_name = winreg.EnumKey(root_key, idx)
-                except OSError:
-                    break
-                idx += 1
-                if not _valida_guid_rete(sub_name):
-                    continue
-                try:
-                    with winreg.OpenKey(root_key, sub_name, 0, winreg.KEY_READ) as iface_key:
-                        ip_val = ""
-                        for field in ("DhcpIPAddress", "IPAddress"):
-                            try:
-                                raw, _ = winreg.QueryValueEx(iface_key, field)
-                                if isinstance(raw, list):
-                                    cand = next((str(x).strip() for x in raw if str(x).strip()), "")
-                                else:
-                                    cand = str(raw or "").strip()
-                                if cand and cand != "0.0.0.0" and not cand.startswith("169.254."):  # nosec B104
-                                    ip_val = cand
-                                    break
-                            except FileNotFoundError:
-                                continue
-                        if ip_val:
-                            guids.append(sub_name)
-                except OSError:
-                    continue
-    except OSError:
-        pass
-    return guids
-
-
-def _leggi_nagle_interfaccia(guid: str) -> tuple[int | None, int | None]:
-    """Legge (TcpAckFrequency, TCPNoDelay) per un GUID interfaccia validato."""
-    if not _valida_guid_rete(guid):
-        return None, None
-    ack_val: int | None = None
-    nodelay_val: int | None = None
-    try:
-        with winreg.OpenKey(
-            winreg.HKEY_LOCAL_MACHINE, f"{_TCPIP_INTERFACES_SUBKEY}\\{guid}", 0, winreg.KEY_READ
-        ) as key:
-            for field, is_ack in (("TcpAckFrequency", True), ("TCPNoDelay", False)):
-                try:
-                    val, _ = winreg.QueryValueEx(key, field)
-                    if is_ack:
-                        ack_val = int(val)
-                    else:
-                        nodelay_val = int(val)
-                except (FileNotFoundError, ValueError, TypeError):
-                    pass
-    except OSError:
-        pass
-    return ack_val, nodelay_val
-
-
 def stato_ottimizzazione_rete() -> dict:
-    """Restituisce lo stato delle ottimizzazioni di rete anti-jitter (NetworkThrottlingIndex + Nagle)."""
-    throt_val = _leggi_mmcss_dword("NetworkThrottlingIndex")
-    resp_val = _leggi_mmcss_dword("SystemResponsiveness")
-    throttling_off = throt_val == _NET_THROTTLING_DISABLED
-
-    interfacce = _trova_guid_interfacce_rete_attive()
-    if interfacce:
-        nagle_off = all(_leggi_nagle_interfaccia(g) == (1, 1) for g in interfacce)
-    else:
-        nagle_off = False
-
-    attivo = throttling_off and (nagle_off or not interfacce)
-    return {
-        "attivo": attivo,
-        "throttling_off": throttling_off,
-        "nagle_off": nagle_off,
-        "network_throttling_index": throt_val,
-        "system_responsiveness": resp_val,
-        "interfacce": interfacce,
-    }
+    """Facciata retrocompatibile per modules.net_tuning.stato_ottimizzazione_rete."""
+    return _net_tuning.stato_ottimizzazione_rete(
+        leggi_mmcss_fn=_leggi_mmcss_dword,
+        trova_guid_fn=_trova_guid_interfacce_rete_attive,
+        leggi_nagle_fn=_leggi_nagle_interfaccia,
+    )
 
 
 def ha_ottimizzazione_rete_attiva() -> bool:
-    """True se risulta salvato uno snapshot di Net Tuning applicato da PC Agent AI."""
-    stato = _carica_gaming_state()
-    return isinstance(stato.get("net_tuning_snapshot"), dict) and bool(stato["net_tuning_snapshot"])
+    """Facciata retrocompatibile per modules.net_tuning.ha_ottimizzazione_rete_attiva."""
+    return _net_tuning.ha_ottimizzazione_rete_attiva(load_state_fn=_carica_gaming_state)
 
 
 def _prepara_comandi_ottimizzazione_rete(attiva: bool) -> tuple[list[str], dict]:
-    """Costruisce i comandi PowerShell/reg.exe sicuri per attivare o ripristinare il Net Tuning."""
-    stato = _carica_gaming_state()
-    comandi: list[str] = []
-
-    if attiva:
-        snap_esistente = stato.get("net_tuning_snapshot")
-        if isinstance(snap_esistente, dict) and snap_esistente:
-            snapshot = dict(snap_esistente)
-        else:
-            interfacce = _trova_guid_interfacce_rete_attive()
-            iface_snap: dict[str, dict[str, int | None]] = {}
-            for g in interfacce:
-                ack_v, nd_v = _leggi_nagle_interfaccia(g)
-                iface_snap[g] = {"TcpAckFrequency": ack_v, "TCPNoDelay": nd_v}
-            snapshot = {
-                "NetworkThrottlingIndex": _leggi_mmcss_dword("NetworkThrottlingIndex"),
-                "SystemResponsiveness": _leggi_mmcss_dword("SystemResponsiveness"),
-                "interfaces": iface_snap,
-            }
-
-        comandi.append(
-            f"reg.exe add 'HKLM\\{_MMCSS_PROFILE_SUBKEY}' "
-            f"/v NetworkThrottlingIndex /t REG_DWORD /d {_NET_THROTTLING_DISABLED} /f | Out-Null"
-        )
-        comandi.append(
-            f"reg.exe add 'HKLM\\{_MMCSS_PROFILE_SUBKEY}' "
-            "/v SystemResponsiveness /t REG_DWORD /d 0 /f | Out-Null"
-        )
-        for guid in (snapshot.get("interfaces") or {}).keys():
-            if not _valida_guid_rete(guid):
-                continue
-            comandi.append(
-                f"reg.exe add 'HKLM\\{_TCPIP_INTERFACES_SUBKEY}\\{guid}' "
-                "/v TcpAckFrequency /t REG_DWORD /d 1 /f | Out-Null"
-            )
-            comandi.append(
-                f"reg.exe add 'HKLM\\{_TCPIP_INTERFACES_SUBKEY}\\{guid}' "
-                "/v TCPNoDelay /t REG_DWORD /d 1 /f | Out-Null"
-            )
-        comandi.append(
-            "Get-NetAdapter -Physical -ErrorAction SilentlyContinue | Where-Object { $_.Status -eq 'Up' } | "
-            "ForEach-Object { "
-            "Disable-NetAdapterPowerManagement -Name $_.Name -ErrorAction SilentlyContinue; "
-            "Set-NetAdapterAdvancedProperty -Name $_.Name "
-            "-RegistryKeyword '*EEE','EEE','AdvancedEEE','GreenEthernet','PowerSavingMode','UltraLowPowerMode' "
-            "-RegistryValue 0 -NoRestart -ErrorAction SilentlyContinue }"
-        )
-        return comandi, snapshot
-
-    # Ripristino ai valori salvati (o default sicuri di Windows: Throttling=10, SystemResponsiveness=20)
-    snapshot = stato.get("net_tuning_snapshot") if isinstance(stato.get("net_tuning_snapshot"), dict) else {}
-    orig_throt = snapshot.get("NetworkThrottlingIndex")
-    orig_throt_val = int(orig_throt) if isinstance(orig_throt, int) and 0 <= orig_throt <= _NET_THROTTLING_DISABLED else 10
-    orig_resp = snapshot.get("SystemResponsiveness")
-    orig_resp_val = int(orig_resp) if isinstance(orig_resp, int) and 0 <= orig_resp <= 100 else 20
-
-    comandi.append(
-        f"reg.exe add 'HKLM\\{_MMCSS_PROFILE_SUBKEY}' "
-        f"/v NetworkThrottlingIndex /t REG_DWORD /d {orig_throt_val} /f | Out-Null"
+    """Facciata retrocompatibile per modules.net_tuning._prepara_comandi_ottimizzazione_rete."""
+    return _net_tuning._prepara_comandi_ottimizzazione_rete(
+        attiva,
+        load_state_fn=_carica_gaming_state,
+        leggi_mmcss_fn=_leggi_mmcss_dword,
+        trova_guid_fn=_trova_guid_interfacce_rete_attive,
+        leggi_nagle_fn=_leggi_nagle_interfaccia,
     )
-    comandi.append(
-        f"reg.exe add 'HKLM\\{_MMCSS_PROFILE_SUBKEY}' "
-        f"/v SystemResponsiveness /t REG_DWORD /d {orig_resp_val} /f | Out-Null"
-    )
-
-    iface_map = snapshot.get("interfaces") if isinstance(snapshot.get("interfaces"), dict) else {}
-    if not iface_map:
-        iface_map = {g: {"TcpAckFrequency": None, "TCPNoDelay": None} for g in _trova_guid_interfacce_rete_attive()}
-
-    for guid, vals in iface_map.items():
-        if not _valida_guid_rete(guid):
-            continue
-        vals_dict = vals if isinstance(vals, dict) else {}
-        for field in ("TcpAckFrequency", "TCPNoDelay"):
-            prev = vals_dict.get(field)
-            if isinstance(prev, int) and 0 <= prev <= 255:
-                comandi.append(
-                    f"reg.exe add 'HKLM\\{_TCPIP_INTERFACES_SUBKEY}\\{guid}' "
-                    f"/v {field} /t REG_DWORD /d {prev} /f | Out-Null"
-                )
-            else:
-                comandi.append(
-                    f"reg.exe delete 'HKLM\\{_TCPIP_INTERFACES_SUBKEY}\\{guid}' "
-                    f"/v {field} /f 2>$null | Out-Null"
-                )
-
-    comandi.append(
-        "Get-NetAdapter -Physical -ErrorAction SilentlyContinue | Where-Object { $_.Status -eq 'Up' } | "
-        "ForEach-Object { Enable-NetAdapterPowerManagement -Name $_.Name -ErrorAction SilentlyContinue }"
-    )
-    return comandi, snapshot
 
 
 def attiva_ottimizzazione_rete() -> str:
-    """Attiva Net Tuning (No Network Throttling, Nagle OFF, NIC Power Saving/EEE OFF) con 1 solo UAC o 0 se Admin."""
-    comandi, snapshot = _prepara_comandi_ottimizzazione_rete(attiva=True)
-    ps_cmd = "; ".join(comandi)
-    parametri = f'-NoProfile -WindowStyle Hidden -Command "{ps_cmd}"'
-    try:
-        ok, usato_uac, dettaglio = esegui_comando_elevato(
-            "powershell.exe",
-            ["-NoProfile", "-WindowStyle", "Hidden", "-Command", ps_cmd],
-            parametri,
-        )
-        if ok:
-            stato = _carica_gaming_state()
-            stato["net_tuning_snapshot"] = snapshot
-            _salva_gaming_state(stato)
-            invalida_cache_stato_gaming()
-            n_if = len(snapshot.get("interfaces") or {})
-            tag = "UAC confermato" if usato_uac else "eseguito come Admin, zero UAC"
-            return (
-                f"Net Tuning attivato ({tag}): NetworkThrottlingIndex OFF, SystemResponsiveness=0, "
-                f"Nagle OFF su {n_if} interfacce e risparmio energetico/EEE NIC disabilitato ●."
-            )
-        if usato_uac:
-            return "Attivazione Net Tuning annullata dall'utente nella finestra UAC ○."
-        return f"Errore durante l'attivazione del Net Tuning: {dettaglio or 'comando fallito'}"
-    except Exception as exc:
-        return f"Errore durante l'attivazione del Net Tuning: {exc}"
+    """Facciata retrocompatibile per modules.net_tuning.attiva_ottimizzazione_rete."""
+    return _net_tuning.attiva_ottimizzazione_rete(
+        prepara_fn=_prepara_comandi_ottimizzazione_rete,
+        exec_elevated_fn=esegui_comando_elevato,
+        load_state_fn=_carica_gaming_state,
+        save_state_fn=_salva_gaming_state,
+        invalidate_cache_fn=invalida_cache_stato_gaming,
+    )
 
 
 def ripristina_ottimizzazione_rete() -> str:
-    """Ripristina le impostazioni di rete Windows originali (NetworkThrottling, Nagle, NIC Power Management)."""
-    comandi, _ = _prepara_comandi_ottimizzazione_rete(attiva=False)
-    ps_cmd = "; ".join(comandi)
-    parametri = f'-NoProfile -WindowStyle Hidden -Command "{ps_cmd}"'
-    try:
-        ok, usato_uac, dettaglio = esegui_comando_elevato(
-            "powershell.exe",
-            ["-NoProfile", "-WindowStyle", "Hidden", "-Command", ps_cmd],
-            parametri,
-        )
-        if ok:
-            stato = _carica_gaming_state()
-            if "net_tuning_snapshot" in stato:
-                stato.pop("net_tuning_snapshot", None)
-                _salva_gaming_state(stato)
-            invalida_cache_stato_gaming()
-            tag = "UAC confermato" if usato_uac else "eseguito come Admin, zero UAC"
-            return f"Net Tuning ripristinato ai valori Windows predefiniti ({tag}) ○."
-        if usato_uac:
-            return "Ripristino Net Tuning annullato dall'utente nella finestra UAC."
-        return f"Errore durante il ripristino del Net Tuning: {dettaglio or 'comando fallito'}"
-    except Exception as exc:
-        return f"Errore durante il ripristino del Net Tuning: {exc}"
+    """Facciata retrocompatibile per modules.net_tuning.ripristina_ottimizzazione_rete."""
+    return _net_tuning.ripristina_ottimizzazione_rete(
+        prepara_fn=_prepara_comandi_ottimizzazione_rete,
+        exec_elevated_fn=esegui_comando_elevato,
+        load_state_fn=_carica_gaming_state,
+        save_state_fn=_salva_gaming_state,
+        invalidate_cache_fn=invalida_cache_stato_gaming,
+    )
 
 
 _GAMING_POLL_CACHE_TTL_SEC = 30.0
@@ -3705,105 +2735,27 @@ def diagnostica_pre_partita(ram_info: dict | None = None, dischi_info: dict | No
 
 def pulisci_file_temporanei() -> str:
     """Elimina i file temporanei non in uso dalla cartella TEMP di Windows."""
-    temp_dir = tempfile.gettempdir()
-    rimossi = 0
-    for item in os.listdir(temp_dir):
-        path = os.path.join(temp_dir, item)
-        try:
-            if os.path.isfile(path) or os.path.islink(path):
-                os.unlink(path)
-                rimossi += 1
-            elif os.path.isdir(path):
-                shutil.rmtree(path)
-                rimossi += 1
-        except Exception:
-            pass
-    return f"Pulizia completata: rimossi {rimossi} elementi temporanei."
+    return _storage_tools.pulisci_file_temporanei()
 
 
 def _dimensione_dir_mb(percorso: str, max_file: int = 6000) -> float:
     """Calcola la dimensione approssimativa (in MB) di una cartella limitando il numero di file scansionati."""
-    return _dimensione_cartella_bytes(percorso, max_file=max_file) / (1024 * 1024)
+    return _storage_tools._dimensione_dir_mb(percorso, max_file=max_file)
 
 
 def _cartelle_cache_mirate_c() -> list[tuple[str, str, str]]:
     """Allowlist fissa di cartelle cache sicure pulibili su C: (id, nome leggibile, percorso assoluto)."""
-    local_app = os.environ.get("LOCALAPPDATA", "")
-    win_dir = os.environ.get("WINDIR", r"C:\Windows")
-    candidati = [
-        ("dx_shader", "DirectX Shader Cache", os.path.join(local_app, "D3DSCache") if local_app else ""),
-        ("nvidia_dxcache", "NVIDIA DXCache", os.path.join(local_app, "NVIDIA", "DXCache") if local_app else ""),
-        ("nvidia_glcache", "NVIDIA GLCache", os.path.join(local_app, "NVIDIA", "GLCache") if local_app else ""),
-        ("win_temp", "Windows Temp", os.path.join(win_dir, "Temp")),
-        ("user_temp", "Temp Utente", tempfile.gettempdir()),
-    ]
-    return [(cid, nome, path) for cid, nome, path in candidati if path and os.path.isdir(path)]
+    return _storage_tools._cartelle_cache_mirate_c()
 
 
 def analizza_cache_pulibili_c() -> dict:
     """Calcola la dimensione (MB) delle principali cache sicure pulibili su C: (DirectX, NVIDIA DX/GLCache, Temp)."""
-    risultati = []
-    totale_mb = 0.0
-    for cid, nome, path in _cartelle_cache_mirate_c():
-        mb = _dimensione_dir_mb(path, max_file=6000)
-        totale_mb += mb
-        risultati.append({
-            "id": cid,
-            "nome": nome,
-            "mb": round(mb, 1),
-            "percorso": maschera_percorso_utente(path),
-        })
-    risultati.sort(key=lambda x: x["mb"], reverse=True)
-    return {"totale_mb": round(totale_mb, 1), "cartelle": risultati}
+    return _storage_tools.analizza_cache_pulibili_c(cartelle_fn=_cartelle_cache_mirate_c)
 
 
 def pulisci_cache_mirata_c(chiavi: list[str] | None = None) -> dict:
     """Pulisce in modo sicuro file non in uso nelle cache mirate su C: (allowlist fissa: DirectX, NVIDIA, Temp)."""
-    disponibili = _cartelle_cache_mirate_c()
-    valid_ids = {cid for cid, _, _ in disponibili}
-    selezionate = valid_ids if chiavi is None else {c for c in chiavi if c in valid_ids}
-    if not selezionate:
-        return {"rimossi": 0, "mb_liberati": 0.0, "messaggio": "Nessuna cartella cache valida selezionata."}
-
-    rimossi = 0
-    bytes_liberati = 0
-    pulite = []
-    for cid, nome, path in disponibili:
-        if cid not in selezionate:
-            continue
-        rimossi_dir = 0
-        try:
-            entries = os.listdir(path)
-        except Exception:
-            continue
-        for item in entries:
-            full_p = os.path.join(path, item)
-            try:
-                if os.path.isfile(full_p) or os.path.islink(full_p):
-                    sz = os.path.getsize(full_p) if not os.path.islink(full_p) else 0
-                    os.unlink(full_p)
-                    bytes_liberati += sz
-                    rimossi += 1
-                    rimossi_dir += 1
-                elif os.path.isdir(full_p):
-                    sz = int(_dimensione_dir_mb(full_p, max_file=1500) * 1024 * 1024)
-                    shutil.rmtree(full_p)
-                    bytes_liberati += sz
-                    rimossi += 1
-                    rimossi_dir += 1
-            except Exception:
-                pass
-        if rimossi_dir > 0:
-            pulite.append(nome)
-
-    mb_lib = round(bytes_liberati / (1024 * 1024), 1)
-    dettaglio = f" ({', '.join(pulite)})" if pulite else ""
-    return {
-        "rimossi": rimossi,
-        "mb_liberati": mb_lib,
-        "cartelle_pulite": pulite,
-        "messaggio": f"Pulizia cache mirata su C: completata{dettaglio}: rimossi {rimossi} elementi (~{mb_lib} MB liberati).",
-    }
+    return _storage_tools.pulisci_cache_mirata_c(chiavi=chiavi, cartelle_fn=_cartelle_cache_mirate_c)
 
 _REGOLA_FIREWALL_LHM = "PC_Agent_AI_Block_LHM_8085"
 _FW_RULES_SUBKEY = r"SYSTEM\CurrentControlSet\Services\SharedAccess\Parameters\FirewallPolicy\FirewallRules"
@@ -3925,62 +2877,9 @@ def sblocca_lhm_da_lan() -> str:
 
 def esegui_trim_ssd(lettera: str = "C") -> str:
     """Esegue il comando TRIM (ReTrim) su un'unità SSD Windows tramite defrag.exe /L (richiede privilegi Admin o UAC)."""
-    raw = str(lettera or "").strip()
-    if not raw:
-        return "Lettera di unità non valida: specificare una singola lettera di disco (es. 'C')."
-
-    # Normalizza formati comuni ('c', 'C:', 'C:\\') rifiutando qualsiasi input anomalo o injection
-    if not re.fullmatch(r"[A-Za-z](?::(?:\\)?)?", raw):
-        return f"Lettera di unità non valida: '{raw}'. Specificare una singola lettera di disco (es. 'C')."
-
-    lettera_clean = raw[0].upper()
-    lettere_montate = elenca_lettere_dischi()
-    if lettera_clean not in lettere_montate:
-        disponibili = ", ".join(lettere_montate) if lettere_montate else "nessuna"
-        return f"L'unità {lettera_clean}: non è presente o non è montata. Unità disponibili: {disponibili}."
-
-    info_dischi = mappa_info_dischi_fisici([lettera_clean])
-    info = info_dischi.get(lettera_clean, {})
-    tipo = str(info.get("tipo") or "").upper()
-    bus = str(info.get("bus") or "").upper()
-    modello = info.get("modello") or f"unità {lettera_clean}:"
-
-    if info and tipo == "HDD" and bus != "NVME":
-        return (
-            f"Operazione bloccata: l'unità {lettera_clean}: ({modello}) è un HDD meccanico, non un SSD. "
-            "Il comando TRIM è riservato agli SSD."
-        )
-
-    if e_amministratore():
-        try:
-            res = subprocess.run(
-                ["defrag", f"{lettera_clean}:", "/L", "/V"],
-                capture_output=True,
-                text=True,
-                encoding="cp850",
-                errors="ignore",
-                timeout=120,
-                creationflags=NO_WINDOW,
-            )
-            if res.returncode == 0:
-                righe = [r.strip() for r in (res.stdout or "").splitlines() if r.strip()]
-                riepilogo = " | ".join(righe[-3:]) if righe else "Operazione completata."
-                return f"TRIM (ReTrim) completato su {lettera_clean}: ({modello}). {riepilogo}"
-            dettaglio = (res.stderr or res.stdout or "").strip() or f"codice {res.returncode}"
-            return f"Errore durante il TRIM su {lettera_clean}: ({modello}): {dettaglio}"
-        except subprocess.TimeoutExpired:
-            return f"Timeout durante l'esecuzione del TRIM su {lettera_clean}: ({modello})."
-        except Exception as e:
-            return f"Errore durante l'esecuzione del TRIM su {lettera_clean}:: {e}"
-
-    parametri = f"{lettera_clean}: /L /V"
-    try:
-        ret = ctypes.windll.shell32.ShellExecuteW(None, "runas", "defrag.exe", parametri, None, 0)
-        if ret > 32:
-            return (
-                f"Richiesta UAC confermata: comando TRIM (ReTrim) avviato su {lettera_clean}: ({modello}) "
-                "tramite defrag.exe /L. L'operazione si completerà in background in pochi secondi."
-            )
-        return "Operazione annullata dall'utente nella finestra UAC di Windows."
-    except Exception as e:
-        return f"Errore durante l'avvio elevato del TRIM su {lettera_clean}:: {e}"
+    return _storage_tools.esegui_trim_ssd(
+        lettera=lettera,
+        elenca_lettere_fn=elenca_lettere_dischi,
+        mappa_info_fn=mappa_info_dischi_fisici,
+        is_admin_fn=e_amministratore,
+    )

@@ -147,6 +147,7 @@ GAMING_PAUSABLE_SERVICES = (
     "BDESVC",
     "WerSvc",
     "BITS",
+    "wuauserv",
 )
 
 # Launcher secondari segnalati nel check-up pre-partita e messi a priorità ridotta (non chiusi forzatamente)

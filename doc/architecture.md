@@ -14,7 +14,7 @@
 PC_Agent_AI/
 ├── .agents/
 │   ├── rules/                  # Regole sempre attive (project.md, security.md, testing.md, sonar-quality.md, devops-dependencies.md, markdown.md)
-│   └── skills/                 # Skill on-demand (test-suite, usability-test, skill-evaluator, dependency-upgrade, docs-sync, continuous-optimizer)
+│   └── skills/                 # Skill on-demand (continuous-optimizer, dependency-upgrade, docs-sync, skill-evaluator, sonar-quality-check, test-suite, usability-test)
 ├── config/
 │   ├── __init__.py
 │   ├── .env.example            # Template API key Gemini
@@ -30,11 +30,14 @@ PC_Agent_AI/
 │   ├── agent_win11.py          # GUI Tkinter (PCAgentGUI, _RichTelemetryRow)
 │   ├── ai_agent.py             # Client Google Gemini (lazy-init on-demand, 30 tool consolidati, HITL, fallback modelli)
 │   ├── installer.py            # Installer grafico/CLI (.venv, dipendenze, LHM, icona Desktop)
+│   ├── islc_memory.py          # Timer Resolution 0.50 ms, PDH Standby List, MemoryPurge e guardiano ISLC
 │   ├── lhm_sensors.py          # Client HTTP Keep-Alive e parser single-pass sensori LibreHardwareMonitor
+│   ├── net_tuning.py           # Ping ICMP nativo (IcmpSendEcho), nic info, diagnostica lag e Net Tuning
 │   ├── nvapi_drs.py            # Interfaccia in-process NVAPI DRS, rilevamento monitor/DLDSR e Pannello NVIDIA
 │   ├── settings_dialog.py      # Finestra modale SettingsDialog (API key + soglie + profilo Gaming Mode)
-│   ├── state_store.py          # Persistenza JSON atomica/thread-safe e helper privilegi/elevazione UAC
-│   ├── tools.py                # Facciata telemetria (NVML, powrprof.dll, LHM, IcmpSendEcho), dischi, rete, servizi BG, TRIM, cache, firewall
+│   ├── state_store.py          # Persistenza JSON atomica (transazione_json + os.replace) e helper privilegi/UAC
+│   ├── storage_tools.py        # Analisi dischi/cache, stato salute S.M.A.R.T. Windows+LHM e TRIM SSD
+│   ├── tools.py                # Facciata orchestratrice telemetria, Gaming Mode, servizi BG, firewall e compatibilità
 │   ├── tray.py                 # Icona nativa Windows System Tray (Shell_NotifyIconW, zero dipendenze)
 │   └── win_gaming_tuning.py    # Ottimizzazioni Windows Gaming (MMCSS Tasks\Games, Core Parking, GameDVR, MPO, MSI Mode, EcoQoS, Win11 Timer)
 ├── reports/                    # Report JUnit XML e log runtime (ignorati da Git)
@@ -58,16 +61,16 @@ PC_Agent_AI/
 
 - Carica automaticamente `GEMINI_API_KEY` da `.env` o `config/.env` senza dipendenze esterne.
 - Definisce `GEMINI_MODEL` (`gemini-3.8-flash`), la catena `GEMINI_FALLBACK_MODELS` (`gemini-3.7-flash`, `gemini-3.5-flash-lite`, `gemini-3.1-flash-lite`) e `GEMINI_TIMEOUT_MS`.
-- Centralizza le soglie di allerta (`CPU_WARN=70`, `CPU_CRIT=90`, `GPU_TEMP_WARN=70`, `GPU_TEMP_CRIT=90`, `RAM_CRIT=85`, `DISK_WARN=50`, `DISK_CRIT=65`, `DISK_TEMP_WARN/CRIT` differenziate HDD/SSD, `PING_WARN_MS=100`, `PING_CRIT_MS=150`), `GAMING_PAUSABLE_SERVICES` (13 servizi background), `SAFE_TO_CLOSE`, `PROTECTED_PROCESSES` e `NO_WINDOW`.
+- Centralizza le soglie di allerta (`CPU_WARN=70`, `CPU_CRIT=90`, `GPU_TEMP_WARN=70`, `GPU_TEMP_CRIT=90`, `RAM_CRIT=85`, `DISK_WARN=50`, `DISK_CRIT=65`, `DISK_TEMP_WARN/CRIT` differenziate HDD/SSD, `PING_WARN_MS=100`, `PING_CRIT_MS=150`), `GAMING_PAUSABLE_SERVICES` (14 servizi background), `SAFE_TO_CLOSE`, `PROTECTED_PROCESSES` e `NO_WINDOW`.
 
-### 2. Telemetria & Strumenti (`modules/tools.py`)
+### 2. Telemetria & Moduli Specializzati (`modules/tools.py`)
 
-- **CPU & Ventole**: utilizzo via `psutil`; temperatura, consumo `W` e ventole scheda madre (`RPM`) via LibreHardwareMonitor (`http://localhost:8085/data.json`).
-- **RAM**: utilizzo e paging via `psutil`; dettaglio banchi fisici, frequenza `MHz`, voltaggio, tipo DDR e modalità canale (`Dual Channel` / `Single Channel`) via WMI (`Win32_PhysicalMemory`).
-- **Dischi**: rilevamento dinamico di tutte le unità montate, mappatura `PhysicalDriveX`, velocità `R/W MB/s` e analisi cache principali su `C:`.
-- **GPU NVIDIA**: utilizzo `%`, temperatura `°C`, VRAM, Watt, Fan `%`, Core Clock `MHz` e versione driver via NVML `nvidia-ml-py` in-process (con cache statica e fallback `nvidia-smi`).
-- **Rete**: interfaccia attiva, link speed, IP locale, traffico `↓ / ↑` e latenza `Ping` ICMP nativo (`IcmpSendEcho` via `iphlpapi.dll` con handle persistente).
-- **Sistema & Controllo**: rilevamento versione Windows 11 e driver GPU, piano energetico attivo via `powrprof.dll` (fallback `powercfg`), gestione app all'avvio (`HKCU\Run`), pulizia `TEMP`, chiusura/throttle sicuri processi e protezione porta `8085` via Windows Firewall.
+- **CPU & Ventole** (`lhm_sensors.py`): utilizzo via `psutil`; temperatura, consumo `W` e ventole scheda madre (`RPM`) via LibreHardwareMonitor (`http://localhost:8085/data.json`) con cache dischi resiliente e regex precompilate.
+- **RAM & ISLC** (`islc_memory.py`): Timer Resolution `0.50 ms` (zero UAC), lettura Standby RAM via PDH, purge e guardiano ISLC con cooldown `45s`; dettaglio banchi fisici e modalità canale via WMI (`Win32_PhysicalMemory`) con cache `hw_cache.json`.
+- **Dischi & Storage** (`storage_tools.py`): rilevamento dinamico delle unità montate, mappatura `PhysicalDriveX`, velocità `R/W MB/s`, salute S.M.A.R.T. combinata Windows+LHM, analisi/pulizia cache sicure su `C:` via `os.scandir` e TRIM SSD (`defrag /L`).
+- **GPU NVIDIA** (`tools.py` + `nvapi_drs.py`): utilizzo `%`, temperatura `°C`, VRAM, Watt, Fan `%`, Core Clock `MHz` e versione driver via NVML `nvidia-ml-py` in-process (con cache statica e fallback `nvidia-smi`), oltre a NVAPI DRS (`Max Frame Rate`, `Low Latency`, `Power Management`, DLDSR).
+- **Rete & Latenza** (`net_tuning.py`): interfaccia attiva, link speed, IP locale, traffico `↓ / ↑`, latenza `Ping` ICMP nativo (`IcmpSendEcho` via `iphlpapi.dll` con handle persistente), `_ping_multiplo` e Net Tuning reversibile.
+- **Persistenza & Controllo Sistema** (`state_store.py` + `tools.py`): persistenza JSON atomica/transazionale (`transazione_json` + `os.replace`), piano energetico attivo via `powrprof.dll`, app all'avvio (`HKCU\Run`), chiusura/EcoQoS sicuri processi e regola porta `8085` su `winreg`.
 
 ### 3. Agent AI (`modules/ai_agent.py`)
 

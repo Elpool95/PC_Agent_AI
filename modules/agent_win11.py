@@ -28,6 +28,17 @@ def _estrai_numero_float(valore) -> float | None:
     return float(m.group(1).replace(",", ".")) if m else None
 
 
+def _soglia_colore(valore: float | None, warn: float, crit: float, col_ok: str) -> str:
+    """Restituisce colore critico, warning o normale in base alle soglie numeriche."""
+    if valore is None:
+        return col_ok
+    if valore >= crit:
+        return "#ff5252"
+    if valore >= warn:
+        return "#ffb74d"
+    return col_ok
+
+
 def _colore_cpu_telemetria(cpu_percent: float, cpu_temp_num: float | None) -> str:
     """Calcola il colore della barra CPU considerando sia carico (%) sia temperatura (°C)."""
     crit = cpu_percent >= config.CPU_CRIT or (cpu_temp_num is not None and cpu_temp_num >= config.CPU_CRIT)
@@ -865,21 +876,25 @@ class PCAgentGUI:
             tools.imposta_priorita_processo_corrente(False)
             self._telemetry_wake.set()
 
-    def _loop_telemetria(self):
+    def _log_sistema(self, testo: str) -> None:
+        """Accoda in modo thread-safe un messaggio informativo sul canale Sistema della GUI."""
+        self.root.after(0, self.aggiungi_testo, "Sistema", testo)
+
+    def _inizializza_mappa_dischi_telemetria(self) -> tuple[list[str], dict, dict]:
+        """Carica la mappa iniziale lettere -> PhysicalDriveX usando la cache valida se disponibile."""
         lettere_correnti = tools.elenca_lettere_dischi()
         mappa_reale = getattr(tools.mappa_info_dischi_fisici, "__module__", "") == "modules.tools"
         if mappa_reale:
             mappa_info = tools.mappa_info_dischi_fisici(lettere=lettere_correnti, usa_cache=True)
             self.dischi_info_hw = dict(mappa_info)
-            hw_cache_disk = tools.carica_hw_cache()
-            cached_boot = hw_cache_disk.get("boot_time")
+            cached_boot = tools.carica_hw_cache().get("boot_time")
             try:
                 curr_boot = int(psutil.boot_time())
             except Exception:
                 curr_boot = None
-            cache_dischi_valida = (
+            cache_valida = (
                 bool(mappa_info)
-                and all(l in mappa_info for l in lettere_correnti)
+                and all(lettera in mappa_info for lettera in lettere_correnti)
                 and cached_boot is not None
                 and curr_boot is not None
                 and cached_boot == curr_boot
@@ -891,13 +906,190 @@ class PCAgentGUI:
                     self.dischi_info_hw = nuovi_info
                     self._telemetry_wake.set()
 
-            if not cache_dischi_valida:
+            if not cache_valida:
                 threading.Thread(target=_refresh_dischi_bg, daemon=True).start()
         else:
             mappa_info = tools.mappa_info_dischi_fisici()
             self.dischi_info_hw = mappa_info
 
         mappa_dischi = {k: v["drive"] for k, v in mappa_info.items() if v.get("drive")} or tools.mappa_dischi_fisici()
+        return lettere_correnti, mappa_info, mappa_dischi
+
+    def _gestisci_boost_background_gaming(self) -> None:
+        """Applica l'auto-boost sui processi di gioco rilevati in modalità Gaming attiva."""
+        if not (self._in_gaming_mode and bool(getattr(config, "GAMING_AUTO_GAME_BOOST", True))):
+            return
+        try:
+            res_boost = tools.applica_boost_processi_gioco(True)
+            if res_boost.get("nuovi") and res_boost.get("messaggio"):
+                self._log_sistema(f"{res_boost['messaggio']}\n")
+        except Exception:
+            pass
+
+    @staticmethod
+    def _costruisci_voce_disco(
+        lettera: str,
+        salute: dict,
+        disk_usage_cache: dict,
+        mappa_dischi: dict,
+        curr_io: dict,
+        prev_io: dict,
+        dt: float,
+        aggiorna_lenti: bool,
+    ) -> tuple[str, list[tuple[str, str]], str]:
+        """Costruisce segmenti colorati e colore riepilogo per una singola unità disco."""
+        base_col = "#ce93d8"
+        crit_col = "#ff5252"
+        warn_col = "#ffb74d"
+        stato_h = salute.get("stato", "Unknown")
+        temp_str = salute.get("temperatura_c", "N/D")
+        health_tag = salute.get("etichetta_breve", "")
+        try:
+            if aggiorna_lenti or lettera not in disk_usage_cache:
+                disk_usage_cache[lettera] = psutil.disk_usage(f"{lettera}:\\")
+            uso = disk_usage_cache[lettera]
+            liberi = round(uso.free / (1024**3), 0)
+            avviso = " [!]" if uso.percent >= config.DISK_CRIT else ""
+            uso_col = _soglia_colore(uso.percent, config.DISK_WARN, config.DISK_CRIT, base_col)
+            segs = [
+                (f"{lettera}: ", base_col),
+                (f"{uso.percent}%{avviso}", uso_col),
+                (f" ({int(liberi)}GB)", base_col),
+            ]
+            if temp_str and temp_str != "N/D":
+                t_warn = " [!]" if salute.get("temp_alta") else ""
+                t_col = crit_col if salute.get("temp_critica") else (warn_col if salute.get("temp_alta") else base_col)
+                segs.extend([(" | ", base_col), (f"{temp_str}{t_warn}", t_col)])
+            if health_tag and health_tag != "Unknown":
+                h_col = crit_col if stato_h == "Bad" else (warn_col if stato_h == "Caution" else base_col)
+                segs.extend([(" | ", base_col), (health_tag, h_col)])
+            if uso.percent >= config.DISK_CRIT or stato_h == "Bad" or salute.get("temp_critica"):
+                colore = crit_col
+            elif uso.percent >= config.DISK_WARN or stato_h == "Caution" or salute.get("temp_alta"):
+                colore = warn_col
+            else:
+                colore = base_col
+        except Exception:
+            segs = [(f"{lettera}: N/D", base_col)]
+            colore = base_col
+
+        drive_fisico = mappa_dischi.get(lettera)
+        if drive_fisico and drive_fisico in curr_io and drive_fisico in prev_io:
+            r_mb = round((curr_io[drive_fisico].read_bytes - prev_io[drive_fisico].read_bytes) / dt / (1024 * 1024), 1)
+            w_mb = round((curr_io[drive_fisico].write_bytes - prev_io[drive_fisico].write_bytes) / dt / (1024 * 1024), 1)
+            segs.append((f" | R {r_mb}/W {w_mb} MB/s", base_col))
+        return lettera, segs, colore
+
+    @staticmethod
+    def _costruisci_segmenti_cpu_gpu(
+        cpu: float,
+        sensori_lhm: dict,
+        gpu: dict,
+    ) -> tuple[list[tuple[str, str]], str, list[tuple[str, str]], str, str]:
+        """Compone segmenti e colori per CPU e GPU e restituisce anche cpu_watt."""
+        ok_col = "#81c784"
+        cpu_temp = sensori_lhm["temperatura_c"]
+        cpu_temp_num = sensori_lhm.get("temperatura_num")
+        if cpu_temp_num is None:
+            cpu_temp_num = _estrai_numero_float(cpu_temp)
+        cpu_watt = sensori_lhm["potenza_w"]
+        ventole = sensori_lhm["ventole_rpm"]
+        ventole_str = f"  |  {' '.join(ventole[:3])}" if ventole else ""
+
+        cpu_color = _colore_cpu_telemetria(cpu, cpu_temp_num)
+        cpu_load_col = _soglia_colore(cpu, config.CPU_WARN, config.CPU_CRIT, ok_col)
+        cpu_temp_col = _soglia_colore(cpu_temp_num, config.CPU_WARN, config.CPU_CRIT, ok_col)
+        cpu_segs = [
+            (f"CPU: {cpu}%", cpu_load_col),
+            (" | ", ok_col),
+            (f"{cpu_temp}", cpu_temp_col),
+            (f" | {cpu_watt}{ventole_str}", ok_col),
+        ]
+
+        if "errore" in gpu:
+            gpu_color = "#ff5252"
+            gpu_segs = [(f"GPU N/D ({gpu['errore'][:45]})", gpu_color)]
+        else:
+            temp_num = gpu["temperatura_num"]
+            gpu_nome = gpu["gpu"].replace("NVIDIA GeForce ", "").strip()
+            gpu_color = _soglia_colore(temp_num, config.GPU_TEMP_WARN, config.GPU_TEMP_CRIT, ok_col)
+            gpu_segs = [
+                (f"{gpu_nome}: {gpu['utilizzo_percent']} | ", ok_col),
+                (f"{gpu['temperatura_c']}", gpu_color),
+                (
+                    f" | VRAM: {gpu['vram_usata_mb']}/{gpu['vram_totale_mb']} MB | "
+                    f"{gpu['consumo_watt']} | Fan: {gpu['ventola_percent']} | {gpu['clock_mhz']}",
+                    ok_col,
+                ),
+            ]
+        return cpu_segs, cpu_color, gpu_segs, gpu_color, cpu_watt
+
+    @staticmethod
+    def _costruisci_segmenti_rete(
+        rete: dict,
+        curr_net: dict,
+        prev_net: dict,
+        dt: float,
+        ultimo_ping: str,
+        ultimo_ping_ms: float | None,
+    ) -> tuple[list[tuple[str, str]], str]:
+        """Compone i segmenti e il colore della barra Rete."""
+        nome_nic = rete["nome"]
+        if nome_nic == "Offline":
+            net_color = "#ff5252"
+            return [("Rete: Offline", net_color)], net_color
+        if nome_nic in curr_net and nome_nic in prev_net:
+            dl_bs = (curr_net[nome_nic].bytes_recv - prev_net[nome_nic].bytes_recv) / dt
+            ul_bs = (curr_net[nome_nic].bytes_sent - prev_net[nome_nic].bytes_sent) / dt
+        else:
+            dl_bs = 0.0
+            ul_bs = 0.0
+        link_str = f" {rete['link_mbps']} Mbps" if rete["link_mbps"] else ""
+        dl_str = tools.formatta_velocita_rete(dl_bs)
+        ul_str = tools.formatta_velocita_rete(ul_bs)
+        net_color = _colore_ping_telemetria(ultimo_ping_ms, ultimo_ping)
+        net_segs = [
+            (f"Rete ({nome_nic}{link_str} | {rete['ip']}): ↓ {dl_str} | ↑ {ul_str} | ", "#4db6ac"),
+            (f"Ping: {ultimo_ping}", net_color),
+        ]
+        return net_segs, net_color
+
+    def _costruisci_segmenti_psu(
+        self,
+        cpu_watt: str,
+        gpu: dict,
+        mappa_info: dict,
+        num_ventole: int,
+    ) -> tuple[list[tuple[str, str]], str]:
+        """Compone i segmenti stimati del carico PSU aggiornando il picco di sessione."""
+        cpu_watt_num = _estrai_numero_float(cpu_watt)
+        gpu_watt_num = (
+            _estrai_numero_float(gpu.get("consumo_watt"))
+            if isinstance(gpu, dict) and "errore" not in gpu
+            else None
+        )
+        psu_info = tools.stima_consumo_psu(
+            cpu_watt=cpu_watt_num,
+            gpu_watt=gpu_watt_num,
+            ram_info=self.ram_info_hw,
+            dischi_info=mappa_info,
+            num_ventole=num_ventole,
+            picco_precedente_w=self._psu_peak_w,
+        )
+        self._psu_peak_w = psu_info["picco_w"]
+        cpu_s = f"{round(psu_info['cpu_w'])}W" if psu_info["cpu_w"] is not None else "--"
+        gpu_s = f"{round(psu_info['gpu_w'])}W" if psu_info["gpu_w"] is not None else "--"
+        picco_col = _soglia_colore(psu_info["picco_pct"], 75.0, 90.0, "#ffd54f")
+        psu_segs = [
+            ("PSU: ", "#ffd54f"),
+            (f"~{round(psu_info['totale_w'])} W / {psu_info['psu_wattage']} W ({round(psu_info['carico_pct'])}% {psu_info['stato']})", psu_info["colore"]),
+            (f" | CPU {cpu_s} + GPU {gpu_s} + Sys {round(psu_info['sys_w'])}W | ", "#ffd54f"),
+            (f"Picco: {round(psu_info['picco_w'])} W", picco_col),
+        ]
+        return psu_segs, psu_info["colore"]
+
+    def _loop_telemetria(self):
+        lettere_correnti, mappa_info, mappa_dischi = self._inizializza_mappa_dischi_telemetria()
         prev_io = psutil.disk_io_counters(perdisk=True)
         prev_net = psutil.net_io_counters(pernic=True)
         prev_time = time.time()
@@ -914,16 +1106,10 @@ class PCAgentGUI:
             self._telemetry_wake.wait(timeout=attesa)
             self._telemetry_wake.clear()
             if self._window_minimized:
-                if self._in_gaming_mode and bool(getattr(config, "GAMING_AUTO_GAME_BOOST", True)):
-                    now_min = time.monotonic()
-                    if (now_min - ultimo_boost_min) >= 15.0:
-                        ultimo_boost_min = now_min
-                        try:
-                            res_boost = tools.applica_boost_processi_gioco(True)
-                            if res_boost.get("nuovi") and res_boost.get("messaggio"):
-                                self.root.after(0, self.aggiungi_testo, "Sistema", f"{res_boost['messaggio']}\n")
-                        except Exception:
-                            pass
+                now_min = time.monotonic()
+                if (now_min - ultimo_boost_min) >= 15.0:
+                    ultimo_boost_min = now_min
+                    self._gestisci_boost_background_gaming()
                 continue
             ciclo += 1
             aggiorna_lenti = (ciclo == 1 or ciclo % 10 == 0)
@@ -947,167 +1133,51 @@ class PCAgentGUI:
                         mappa_dischi = {k: v["drive"] for k, v in mappa_info.items() if v.get("drive")} or tools.mappa_dischi_fisici()
                         disk_usage_cache.clear()
                         salute_dischi_cache.clear()
-                    if self._in_gaming_mode and bool(getattr(config, "GAMING_AUTO_GAME_BOOST", True)):
-                        res_boost = tools.applica_boost_processi_gioco(True)
-                        if res_boost.get("nuovi") and res_boost.get("messaggio"):
-                            self.root.after(0, self.aggiungi_testo, "Sistema", f"{res_boost['messaggio']}\n")
+                    self._gestisci_boost_background_gaming()
 
                 cpu = psutil.cpu_percent(interval=None)
                 sensori_lhm = tools.leggi_sensori_lhm(includi_dischi=aggiorna_lenti)
-                cpu_temp = sensori_lhm["temperatura_c"]
-                cpu_temp_num = sensori_lhm.get("temperatura_num")
-                if cpu_temp_num is None:
-                    cpu_temp_num = _estrai_numero_float(cpu_temp)
-                cpu_watt = sensori_lhm["potenza_w"]
-                ventole = sensori_lhm["ventole_rpm"]
-                ventole_str = f"  |  {' '.join(ventole[:3])}" if ventole else ""
                 if aggiorna_lenti or not salute_dischi_cache:
                     salute_dischi_cache = tools.stato_salute_dischi(mappa_info, sensori_lhm.get("dischi_lhm", {}))
-                salute_dischi = salute_dischi_cache
 
-                dischi_items = []
-                for lettera in lettere_correnti:
-                    salute = salute_dischi.get(lettera, {})
-                    stato_h = salute.get("stato", "Unknown")
-                    temp_str = salute.get("temperatura_c", "N/D")
-                    health_tag = salute.get("etichetta_breve", "")
-                    base_disk_col = "#ce93d8"
-                    try:
-                        if aggiorna_lenti or lettera not in disk_usage_cache:
-                            disk_usage_cache[lettera] = psutil.disk_usage(f"{lettera}:\\")
-                        uso = disk_usage_cache[lettera]
-                        liberi = round(uso.free / (1024**3), 0)
-                        avviso = " [!]" if uso.percent >= config.DISK_CRIT else ""
-                        uso_col = "#ff5252" if uso.percent >= config.DISK_CRIT else ("#ffb74d" if uso.percent >= config.DISK_WARN else base_disk_col)
-                        segs = [
-                            (f"{lettera}: ", base_disk_col),
-                            (f"{uso.percent}%{avviso}", uso_col),
-                            (f" ({int(liberi)}GB)", base_disk_col),
-                        ]
-                        if temp_str and temp_str != "N/D":
-                            t_warn = " [!]" if salute.get("temp_alta") else ""
-                            t_col = "#ff5252" if salute.get("temp_critica") else ("#ffb74d" if salute.get("temp_alta") else base_disk_col)
-                            segs.append((" | ", base_disk_col))
-                            segs.append((f"{temp_str}{t_warn}", t_col))
-                        if health_tag and health_tag != "Unknown":
-                            h_col = "#ff5252" if stato_h == "Bad" else ("#ffb74d" if stato_h == "Caution" else base_disk_col)
-                            segs.append((" | ", base_disk_col))
-                            segs.append((health_tag, h_col))
-                        if uso.percent >= config.DISK_CRIT or stato_h == "Bad" or salute.get("temp_critica"):
-                            colore = "#ff5252"
-                        elif uso.percent >= config.DISK_WARN or stato_h == "Caution" or salute.get("temp_alta"):
-                            colore = "#ffb74d"
-                        else:
-                            colore = base_disk_col
-                    except Exception:
-                        segs = [(f"{lettera}: N/D", base_disk_col)]
-                        colore = base_disk_col
-
-                    drive_fisico = mappa_dischi.get(lettera)
-                    if drive_fisico and drive_fisico in curr_io and drive_fisico in prev_io:
-                        r_mb = round((curr_io[drive_fisico].read_bytes - prev_io[drive_fisico].read_bytes) / dt / (1024 * 1024), 1)
-                        w_mb = round((curr_io[drive_fisico].write_bytes - prev_io[drive_fisico].write_bytes) / dt / (1024 * 1024), 1)
-                        segs.append((f" | R {r_mb}/W {w_mb} MB/s", base_disk_col))
-                    dischi_items.append((lettera, segs, colore))
-
+                dischi_items = [
+                    self._costruisci_voce_disco(
+                        lettera,
+                        salute_dischi_cache.get(lettera, {}),
+                        disk_usage_cache,
+                        mappa_dischi,
+                        curr_io,
+                        prev_io,
+                        dt,
+                        aggiorna_lenti,
+                    )
+                    for lettera in lettere_correnti
+                ]
                 prev_io, prev_time = curr_io, now
 
                 ram = psutil.virtual_memory()
                 ram_used = round(ram.used / (1024**3), 1)
                 ram_tot = round(ram.total / (1024**3), 1)
-
-                gpu = tools.monitora_gpu()
-
-                cpu_color = _colore_cpu_telemetria(cpu, cpu_temp_num)
-                cpu_load_col = "#ff5252" if cpu >= config.CPU_CRIT else ("#ffb74d" if cpu >= config.CPU_WARN else "#81c784")
-                cpu_temp_col = (
-                    "#ff5252" if (cpu_temp_num is not None and cpu_temp_num >= config.CPU_CRIT)
-                    else ("#ffb74d" if (cpu_temp_num is not None and cpu_temp_num >= config.CPU_WARN) else "#81c784")
-                )
-                cpu_segs = [
-                    (f"CPU: {cpu}%", cpu_load_col),
-                    (" | ", "#81c784"),
-                    (f"{cpu_temp}", cpu_temp_col),
-                    (f" | {cpu_watt}{ventole_str}", "#81c784"),
-                ]
                 ram_color = "#ff5252" if ram.percent >= config.RAM_CRIT else "#4fc3f7"
-
-                if "errore" in gpu:
-                    gpu_color = "#ff5252"
-                    gpu_segs = [(f"GPU N/D ({gpu['errore'][:45]})", gpu_color)]
-                else:
-                    temp_num = gpu["temperatura_num"]
-                    gpu_nome = gpu["gpu"].replace("NVIDIA GeForce ", "").strip()
-                    gpu_color = "#ff5252" if temp_num >= config.GPU_TEMP_CRIT else ("#ffb74d" if temp_num >= config.GPU_TEMP_WARN else "#81c784")
-                    gpu_segs = [
-                        (f"{gpu_nome}: {gpu['utilizzo_percent']} | ", "#81c784"),
-                        (f"{gpu['temperatura_c']}", gpu_color),
-                        (
-                            f" | VRAM: {gpu['vram_usata_mb']}/{gpu['vram_totale_mb']} MB | "
-                            f"{gpu['consumo_watt']} | Fan: {gpu['ventola_percent']} | {gpu['clock_mhz']}",
-                            "#81c784",
-                        ),
-                    ]
-
-                if aggiorna_lenti or rete_cache is None or rete_cache.get("nome") == "Offline":
-                    rete_cache = tools.info_rete_attiva()
-                rete = rete_cache
-                nome_nic = rete["nome"]
-                if nome_nic == "Offline":
-                    net_color = "#ff5252"
-                    net_segs = [("Rete: Offline", net_color)]
-                else:
-                    if ciclo == 1 or ciclo % 3 == 0:
-                        ping_res = tools.misura_ping()
-                        ultimo_ping = ping_res["stato"]
-                        ultimo_ping_ms = ping_res.get("ms")
-                        if ultimo_ping_ms is None:
-                            ultimo_ping_ms = _estrai_numero_float(ultimo_ping)
-                    if nome_nic in curr_net and nome_nic in prev_net:
-                        dl_bs = (curr_net[nome_nic].bytes_recv - prev_net[nome_nic].bytes_recv) / dt
-                        ul_bs = (curr_net[nome_nic].bytes_sent - prev_net[nome_nic].bytes_sent) / dt
-                    else:
-                        dl_bs = 0.0
-                        ul_bs = 0.0
-                    link_str = f" {rete['link_mbps']} Mbps" if rete["link_mbps"] else ""
-                    dl_str = tools.formatta_velocita_rete(dl_bs)
-                    ul_str = tools.formatta_velocita_rete(ul_bs)
-                    net_color = _colore_ping_telemetria(ultimo_ping_ms, ultimo_ping)
-                    net_segs = [
-                        (f"Rete ({nome_nic}{link_str} | {rete['ip']}): ↓ {dl_str} | ↑ {ul_str} | ", "#4db6ac"),
-                        (f"Ping: {ultimo_ping}", net_color),
-                    ]
-                prev_net = curr_net
-
                 ram_extra = ""
                 if self.ram_info_hw.get("frequenza_mhz"):
                     ram_extra = f" | {self.ram_info_hw['tipo']} {self.ram_info_hw['frequenza_mhz']} MHz ({self.ram_info_hw['modalita_canale']})"
 
-                cpu_watt_num = _estrai_numero_float(cpu_watt)
-                gpu_watt_num = (
-                    _estrai_numero_float(gpu.get("consumo_watt"))
-                    if isinstance(gpu, dict) and "errore" not in gpu
-                    else None
-                )
-                psu_info = tools.stima_consumo_psu(
-                    cpu_watt=cpu_watt_num,
-                    gpu_watt=gpu_watt_num,
-                    ram_info=self.ram_info_hw,
-                    dischi_info=mappa_info,
-                    num_ventole=len(ventole),
-                    picco_precedente_w=self._psu_peak_w,
-                )
-                self._psu_peak_w = psu_info["picco_w"]
-                cpu_s = f"{round(psu_info['cpu_w'])}W" if psu_info["cpu_w"] is not None else "--"
-                gpu_s = f"{round(psu_info['gpu_w'])}W" if psu_info["gpu_w"] is not None else "--"
-                picco_pct = psu_info["picco_pct"]
-                picco_col = "#ff5252" if picco_pct >= 90.0 else ("#ffb74d" if picco_pct >= 75.0 else "#ffd54f")
-                psu_segs = [
-                    ("PSU: ", "#ffd54f"),
-                    (f"~{round(psu_info['totale_w'])} W / {psu_info['psu_wattage']} W ({round(psu_info['carico_pct'])}% {psu_info['stato']})", psu_info["colore"]),
-                    (f" | CPU {cpu_s} + GPU {gpu_s} + Sys {round(psu_info['sys_w'])}W | ", "#ffd54f"),
-                    (f"Picco: {round(psu_info['picco_w'])} W", picco_col),
-                ]
+                gpu = tools.monitora_gpu()
+                cpu_segs, cpu_color, gpu_segs, gpu_color, cpu_watt = self._costruisci_segmenti_cpu_gpu(cpu, sensori_lhm, gpu)
+
+                if aggiorna_lenti or rete_cache is None or rete_cache.get("nome") == "Offline":
+                    rete_cache = tools.info_rete_attiva()
+                if rete_cache["nome"] != "Offline" and (ciclo == 1 or ciclo % 3 == 0):
+                    ping_res = tools.misura_ping()
+                    ultimo_ping = ping_res["stato"]
+                    ultimo_ping_ms = ping_res.get("ms")
+                    if ultimo_ping_ms is None:
+                        ultimo_ping_ms = _estrai_numero_float(ultimo_ping)
+                net_segs, net_color = self._costruisci_segmenti_rete(rete_cache, curr_net, prev_net, dt, ultimo_ping, ultimo_ping_ms)
+                prev_net = curr_net
+
+                psu_segs, psu_col = self._costruisci_segmenti_psu(cpu_watt, gpu, mappa_info, len(sensori_lhm["ventole_rpm"]))
 
                 self.root.after(
                     0, self._aggiorna_barra,
@@ -1116,7 +1186,7 @@ class PCAgentGUI:
                     dischi_items,
                     gpu_segs, gpu_color,
                     net_segs, net_color,
-                    psu_segs, psu_info["colore"],
+                    psu_segs, psu_col,
                 )
                 if ciclo == 1 or ciclo % 5 == 0:
                     stato_g = tools.stato_ottimizzazioni_gaming(usa_cache=True)
@@ -1277,29 +1347,102 @@ class PCAgentGUI:
                 res_clean = tools.pulisci_cache_mirata_c()
                 self.root.after(0, self.aggiungi_testo, "Sistema", f"{res_clean['messaggio']}\n")
 
-    def azione_gaming_locale(self):
-        res_perf = tools.attiva_modalita_prestazioni()
-        res_temp = tools.pulisci_file_temporanei()
-        res_ws = tools.riduci_working_set_background()
-        checkup = tools.diagnostica_pre_partita(self.ram_info_hw, self.dischi_info_hw or None)
-        self.root.after(0, self._imposta_stato_modalita, "gaming")
-        ws_msg = f"\n{res_ws['messaggio']}" if isinstance(res_ws, dict) and res_ws.get("messaggio") else ""
-        self.root.after(0, self.aggiungi_testo, "Sistema", f"{res_perf}\n{res_temp}{ws_msg}\n{checkup['testo']}\n")
+    def _chiedi_opzione_uac_gaming(self, is_admin: bool, prompt: str, skip_msg: str | None = None) -> bool:
+        """Restituisce True se già admin o se l'utente conferma il prompt; altrimenti logga skip_msg opzionale."""
+        if is_admin:
+            return True
+        if self._chiedi_conferma_utente(prompt):
+            return True
+        if skip_msg:
+            self._log_sistema(skip_msg)
+        return False
 
-        is_admin = tools.e_amministratore()
-        inc_svc = bool(getattr(config, "GAMING_INCLUDE_SERVICES", True))
-        inc_net = bool(getattr(config, "GAMING_INCLUDE_NET_TUNING", True))
-        inc_wg = bool(getattr(config, "GAMING_INCLUDE_WIN_TUNING", True))
-        inc_def = bool(getattr(config, "GAMING_INCLUDE_DEFENDER_CAP", False))
+    def _gestisci_consigli_pre_partita(self, checkup: dict) -> None:
+        """Gestisce i consigli interattivi non-UAC (DLDSR, PhysX NVIDIA e VBS / Isolamento core)."""
+        dldsr_tip = checkup.get("consiglia_dldsr")
+        if dldsr_tip:
+            prompt_dldsr = (
+                f"Sistema CPU-bound rilevato su {dldsr_tip['nativa']}: attivare DLDSR 1.78x ({dldsr_tip['res_178']}) "
+                f"o 2.25x ({dldsr_tip['res_225']}) e alzare la qualità grafica sposta carico sulla GPU RTX e riduce lo stutter.\n\n"
+                "Vuoi aprire ora il Pannello di Controllo NVIDIA (Gestisci impostazioni 3D > Fattori DSR) per abilitarlo?"
+            )
+            if self._chiedi_conferma_utente(prompt_dldsr):
+                if tools.apri_pannello_nvidia():
+                    self._log_sistema(
+                        "Pannello di Controllo NVIDIA aperto: vai su 'Gestisci impostazioni 3D' > 'Fattori DSR' "
+                        f"e spunta 1.78x DL ({dldsr_tip['res_178']}) e/o 2.25x DL ({dldsr_tip['res_225']}), poi seleziona la risoluzione nei giochi. "
+                        "Appena applichi, la barra Gaming mostrerà 'DLDSR: ON ●'.\n"
+                    )
+                else:
+                    self._log_sistema(
+                        "Impossibile aprire automaticamente il Pannello di Controllo NVIDIA: aprilo dal menu Start > 'Gestisci impostazioni 3D' > 'Fattori DSR'.\n"
+                    )
+            else:
+                self._log_sistema(
+                    f"DLDSR lasciato disattivo su scelta utente (risoluzione nativa {dldsr_tip['nativa']} mantenuta) ○.\n"
+                )
+        elif checkup.get("dldsr_attivo"):
+            res_list = ", ".join(checkup.get("risoluzioni_dldsr", []))
+            self._log_sistema(f"DLDSR: ATTIVO ● (risoluzioni disponibili: {res_list}).\n")
 
-        servizi_da_pausare: list[str] = []
-        vuole_hags = False
-        vuole_standby_uac = False
-        vuole_net_tuning = False
-        vuole_win_tuning = False
-        vuole_defender_cap = False
+        physx_auto = tools._leggi_physx_auto()
+        if physx_auto is False:
+            self._log_sistema("PhysX NVIDIA: GPU dedicata ●.\n")
+        elif physx_auto is True:
+            prompt_physx = (
+                "PhysX NVIDIA è attualmente su 'Selezione automatica'.\n"
+                "Impostare la GPU dedicata evita che alcuni giochi scarichino la fisica sulla CPU.\n\n"
+                "Vuoi aprire ora il Pannello di Controllo NVIDIA (Configura Surround, PhysX)?"
+            )
+            if not dldsr_tip and self._chiedi_conferma_utente(prompt_physx):
+                if tools.apri_pannello_nvidia():
+                    self._log_sistema(
+                        "Pannello di Controllo NVIDIA aperto: vai su 'Configura Surround, PhysX' "
+                        "e seleziona la tua GPU NVIDIA dedicata, poi clicca Applica. "
+                        "Appena applicato, la barra Gaming mostrerà 'PhysX: GPU ●'.\n"
+                    )
+                else:
+                    self._log_sistema(
+                        "Impossibile aprire automaticamente il Pannello di Controllo NVIDIA: aprilo dal menu Start > 'Configura Surround, PhysX'.\n"
+                    )
+            else:
+                self._log_sistema("PhysX NVIDIA lasciato su 'Selezione automatica' ○.\n")
 
-        if inc_svc:
+        vbs_attivo = checkup.get("vbs_hvci_attivo")
+        if vbs_attivo is False:
+            self._log_sistema("VBS / Integrità della memoria (Isolamento core): OFF ● (prestazioni gaming ottimali).\n")
+        elif vbs_attivo is True:
+            prompt_vbs = (
+                "VBS / Integrità della memoria (Isolamento core) risulta attualmente attivo.\n\n"
+                "Disattivarlo riduce l'overhead di virtualizzazione e migliora le prestazioni CPU/FPS nei giochi "
+                "(richiede riavvio; nota: alcuni anti-cheat come Riot Vanguard possono richiederlo attivo).\n\n"
+                "Vuoi aprire ora Sicurezza di Windows > Isolamento core per disattivarlo?"
+            )
+            if self._chiedi_conferma_utente(prompt_vbs):
+                if tools.apri_isolamento_core_windows():
+                    self._log_sistema(
+                        "Sicurezza di Windows > Isolamento core aperto: disattiva 'Integrità della memoria' "
+                        "e riavvia il PC per massimizzare le prestazioni gaming.\n"
+                    )
+                else:
+                    self._log_sistema(
+                        "Impossibile aprire automaticamente Isolamento core: vai in Sicurezza di Windows > "
+                        "Sicurezza dispositivi > Isolamento core.\n"
+                    )
+            else:
+                self._log_sistema("VBS / Integrità della memoria (Isolamento core) lasciato attivo su scelta utente ○.\n")
+
+    def _raccogli_scelte_gaming_uac(self, is_admin: bool, checkup: dict) -> dict:
+        """Interroga lo stato delle opzioni gaming elevate e raccoglie le conferme utente per il batch UAC."""
+        scelte = {
+            "servizi": [],
+            "hags": False,
+            "standby": False,
+            "net_tuning": False,
+            "win_tuning": False,
+            "defender_cap": False,
+        }
+        if bool(getattr(config, "GAMING_INCLUDE_SERVICES", True)):
             attivi = tools.servizi_gaming_attivi()
             hdd_list = checkup.get("hdd_rilevati") or []
             hdd_note = (
@@ -1308,25 +1451,18 @@ class PCAgentGUI:
                 if (hdd_list and "WSearch" in attivi) else ""
             )
             if not attivi:
-                self.root.after(
-                    0, self.aggiungi_testo, "Sistema",
+                self._log_sistema(
                     f"Servizi background ({', '.join(config.GAMING_PAUSABLE_SERVICES)}): già tutti in pausa ●.\n"
                 )
-            elif is_admin:
-                servizi_da_pausare = list(attivi)
-            elif self._chiedi_conferma_utente(
+            elif self._chiedi_opzione_uac_gaming(
+                is_admin,
                 f"{hdd_note}Vuoi mettere in pausa temporaneamente i servizi background di Windows ({', '.join(attivi)}) "
-                "per ridurre picchi disco e micro-stutter?\n\nRichiederà conferma UAC (User Account Control / permessi Admin) e verranno riavviati su 'Balance'."
+                "per ridurre picchi disco e micro-stutter?\n\nRichiederà conferma UAC (User Account Control / permessi Admin) e verranno riavviati su 'Balance'.",
+                f"Servizi background lasciati attivi su scelta utente ({', '.join(attivi)}) ○.\n",
             ):
-                servizi_da_pausare = list(attivi)
-            else:
-                self.root.after(
-                    0, self.aggiungi_testo, "Sistema",
-                    f"Servizi background lasciati attivi su scelta utente ({', '.join(attivi)}) ○.\n"
-                )
+                scelte["servizi"] = list(attivi)
 
-        hags_stato = tools._leggi_hags_attivo()
-        if hags_stato is False:
+        if tools._leggi_hags_attivo() is False:
             prompt_hags = (
                 "HAGS (Pianificazione GPU con accelerazione hardware) è attualmente spento.\n\n"
                 "Vuoi abilitarlo automaticamente ora (richiederà un riavvio del PC)?"
@@ -1335,159 +1471,55 @@ class PCAgentGUI:
                 "Vuoi abilitarlo automaticamente ora (richiederà conferma UAC — User Account Control — e un riavvio del PC)?"
             )
             if self._chiedi_conferma_utente(prompt_hags):
-                vuole_hags = True
+                scelte["hags"] = True
             else:
-                self.root.after(
-                    0, self.aggiungi_testo, "Sistema",
-                    "HAGS lasciato disattivo su scelta utente ○.\n"
-                )
-
-        dldsr_tip = checkup.get("consiglia_dldsr")
-        if dldsr_tip:
-            if self._chiedi_conferma_utente(
-                f"Sistema CPU-bound rilevato su {dldsr_tip['nativa']}: attivare DLDSR 1.78x ({dldsr_tip['res_178']}) "
-                f"o 2.25x ({dldsr_tip['res_225']}) e alzare la qualità grafica sposta carico sulla GPU RTX e riduce lo stutter.\n\n"
-                "Vuoi aprire ora il Pannello di Controllo NVIDIA (Gestisci impostazioni 3D > Fattori DSR) per abilitarlo?"
-            ):
-                if tools.apri_pannello_nvidia():
-                    self.root.after(
-                        0, self.aggiungi_testo, "Sistema",
-                        "Pannello di Controllo NVIDIA aperto: vai su 'Gestisci impostazioni 3D' > 'Fattori DSR' "
-                        f"e spunta 1.78x DL ({dldsr_tip['res_178']}) e/o 2.25x DL ({dldsr_tip['res_225']}), poi seleziona la risoluzione nei giochi. "
-                        "Appena applichi, la barra Gaming mostrerà 'DLDSR: ON ●'.\n"
-                    )
-                else:
-                    self.root.after(
-                        0, self.aggiungi_testo, "Sistema",
-                        "Impossibile aprire automaticamente il Pannello di Controllo NVIDIA: aprilo dal menu Start > 'Gestisci impostazioni 3D' > 'Fattori DSR'.\n"
-                    )
-            else:
-                self.root.after(
-                    0, self.aggiungi_testo, "Sistema",
-                    f"DLDSR lasciato disattivo su scelta utente (risoluzione nativa {dldsr_tip['nativa']} mantenuta) ○.\n"
-                )
-        elif checkup.get("dldsr_attivo"):
-            res_list = ", ".join(checkup.get("risoluzioni_dldsr", []))
-            self.root.after(
-                0, self.aggiungi_testo, "Sistema",
-                f"DLDSR: ATTIVO ● (risoluzioni disponibili: {res_list}).\n"
-            )
-
-        physx_auto = tools._leggi_physx_auto()
-        if physx_auto is False:
-            self.root.after(
-                0, self.aggiungi_testo, "Sistema",
-                "PhysX NVIDIA: GPU dedicata ●.\n"
-            )
-        elif physx_auto is True:
-            if not dldsr_tip and self._chiedi_conferma_utente(
-                "PhysX NVIDIA è attualmente su 'Selezione automatica'.\n"
-                "Impostare la GPU dedicata evita che alcuni giochi scarichino la fisica sulla CPU.\n\n"
-                "Vuoi aprire ora il Pannello di Controllo NVIDIA (Configura Surround, PhysX)?"
-            ):
-                if tools.apri_pannello_nvidia():
-                    self.root.after(
-                        0, self.aggiungi_testo, "Sistema",
-                        "Pannello di Controllo NVIDIA aperto: vai su 'Configura Surround, PhysX' "
-                        "e seleziona la tua GPU NVIDIA dedicata, poi clicca Applica. "
-                        "Appena applicato, la barra Gaming mostrerà 'PhysX: GPU ●'.\n"
-                    )
-                else:
-                    self.root.after(
-                        0, self.aggiungi_testo, "Sistema",
-                        "Impossibile aprire automaticamente il Pannello di Controllo NVIDIA: aprilo dal menu Start > 'Configura Surround, PhysX'.\n"
-                    )
-            else:
-                self.root.after(
-                    0, self.aggiungi_testo, "Sistema",
-                    "PhysX NVIDIA lasciato su 'Selezione automatica' ○.\n"
-                )
-
-        vbs_attivo = checkup.get("vbs_hvci_attivo")
-        if vbs_attivo is False:
-            self.root.after(
-                0, self.aggiungi_testo, "Sistema",
-                "VBS / Integrità della memoria (Isolamento core): OFF ● (prestazioni gaming ottimali).\n"
-            )
-        elif vbs_attivo is True:
-            if self._chiedi_conferma_utente(
-                "VBS / Integrità della memoria (Isolamento core) risulta attualmente attivo.\n\n"
-                "Disattivarlo riduce l'overhead di virtualizzazione e migliora le prestazioni CPU/FPS nei giochi "
-                "(richiede riavvio; nota: alcuni anti-cheat come Riot Vanguard possono richiederlo attivo).\n\n"
-                "Vuoi aprire ora Sicurezza di Windows > Isolamento core per disattivarlo?"
-            ):
-                if tools.apri_isolamento_core_windows():
-                    self.root.after(
-                        0, self.aggiungi_testo, "Sistema",
-                        "Sicurezza di Windows > Isolamento core aperto: disattiva 'Integrità della memoria' "
-                        "e riavvia il PC per massimizzare le prestazioni gaming.\n"
-                    )
-                else:
-                    self.root.after(
-                        0, self.aggiungi_testo, "Sistema",
-                        "Impossibile aprire automaticamente Isolamento core: vai in Sicurezza di Windows > "
-                        "Sicurezza dispositivi > Isolamento core.\n"
-                    )
-            else:
-                self.root.after(
-                    0, self.aggiungi_testo, "Sistema",
-                    "VBS / Integrità della memoria (Isolamento core) lasciato attivo su scelta utente ○.\n"
-                )
+                self._log_sistema("HAGS lasciato disattivo su scelta utente ○.\n")
 
         if checkup.get("standby_alta"):
             sb_mb = checkup.get("standby_mb")
             if tools.e_amministratore():
                 res_sb = tools.pulisci_standby_list_ram(consenti_uac=False)
-                self.root.after(0, self.aggiungi_testo, "Sistema", f"{res_sb['messaggio']}\n")
+                self._log_sistema(f"{res_sb['messaggio']}\n")
             elif self._chiedi_conferma_utente(
                 f"Standby List RAM elevata ({sb_mb} MB) con poca RAM libera.\n"
                 "Vuoi svuotare ora la Standby List (stile ISLC) per ridurre micro-stutter?\n\n"
                 "Richiederà conferma UAC (User Account Control / permessi Admin)."
             ):
-                vuole_standby_uac = True
+                scelte["standby"] = True
             else:
-                self.root.after(
-                    0, self.aggiungi_testo, "Sistema",
-                    f"Standby List RAM ({sb_mb} MB) lasciata invariata su scelta utente ○.\n"
-                )
+                self._log_sistema(f"Standby List RAM ({sb_mb} MB) lasciata invariata su scelta utente ○.\n")
 
-        if inc_net:
-            st_net = tools.stato_ottimizzazione_rete()
-            if not st_net.get("attivo"):
-                if is_admin:
-                    vuole_net_tuning = True
-                elif self._chiedi_conferma_utente(
-                    "Vuoi attivare anche Net Tuning (No Network Throttling, Nagle OFF, NIC EEE/Power Saving OFF) "
-                    "per rendere il ping più stabile?\n\nVerrà eseguito nello stesso prompt UAC ed è reversibile con 'Balance'."
-                ):
-                    vuole_net_tuning = True
-                else:
-                    self.root.after(
-                        0, self.aggiungi_testo, "Sistema",
-                        "Net Tuning lasciato standard su scelta utente ○.\n"
-                    )
+        if bool(getattr(config, "GAMING_INCLUDE_NET_TUNING", True)) and not tools.stato_ottimizzazione_rete().get("attivo"):
+            scelte["net_tuning"] = self._chiedi_opzione_uac_gaming(
+                is_admin,
+                "Vuoi attivare anche Net Tuning (No Network Throttling, Nagle OFF, NIC EEE/Power Saving OFF) "
+                "per rendere il ping più stabile?\n\nVerrà eseguito nello stesso prompt UAC ed è reversibile con 'Balance'.",
+                "Net Tuning lasciato standard su scelta utente ○.\n",
+            )
 
-        if inc_wg:
-            st_wg = tools.stato_win_gaming_tuning(includi_msi=False)
-            if not st_wg.get("attivo"):
-                if is_admin:
-                    vuole_win_tuning = True
-                elif self._chiedi_conferma_utente(
-                    "Vuoi attivare anche Win Gaming Tuning (MMCSS Tasks\\Games, Win32PrioritySeparation=0x26, "
-                    "Core Parking OFF, GameDVR OFF)?\n\nVerrà eseguito nello stesso prompt UAC ed è reversibile con 'Balance'."
-                ):
-                    vuole_win_tuning = True
+        if bool(getattr(config, "GAMING_INCLUDE_WIN_TUNING", True)) and not tools.stato_win_gaming_tuning(includi_msi=False).get("attivo"):
+            scelte["win_tuning"] = self._chiedi_opzione_uac_gaming(
+                is_admin,
+                "Vuoi attivare anche Win Gaming Tuning (MMCSS Tasks\\Games, Win32PrioritySeparation=0x26, "
+                "Core Parking OFF, GameDVR OFF)?\n\nVerrà eseguito nello stesso prompt UAC ed è reversibile con 'Balance'.",
+            )
 
-        if inc_def:
-            st_def = tools.stato_defender_scan_tuning()
-            if not st_def.get("attivo"):
-                if is_admin:
-                    vuole_defender_cap = True
-                elif self._chiedi_conferma_utente(
-                    "Vuoi limitare la CPU delle scansioni Windows Defender al 20% (solo a PC inattivo) "
-                    "durante la sessione?\n\nVerrà eseguito nello stesso prompt UAC ed è reversibile con 'Balance'."
-                ):
-                    vuole_defender_cap = True
+        if bool(getattr(config, "GAMING_INCLUDE_DEFENDER_CAP", False)) and not tools.stato_defender_scan_tuning().get("attivo"):
+            scelte["defender_cap"] = self._chiedi_opzione_uac_gaming(
+                is_admin,
+                "Vuoi limitare la CPU delle scansioni Windows Defender al 20% (solo a PC inattivo) "
+                "durante la sessione?\n\nVerrà eseguito nello stesso prompt UAC ed è reversibile con 'Balance'.",
+            )
+        return scelte
+
+    def _esegui_azioni_elevate_gaming(self, scelte: dict) -> None:
+        """Esegue in batch UAC (o singolarmente se una sola azione) le ottimizzazioni gaming confermate."""
+        servizi_da_pausare = scelte["servizi"]
+        vuole_hags = scelte["hags"]
+        vuole_standby_uac = scelte["standby"]
+        vuole_net_tuning = scelte["net_tuning"]
+        vuole_win_tuning = scelte["win_tuning"]
+        vuole_defender_cap = scelte["defender_cap"]
 
         uac_count = (
             int(bool(servizi_da_pausare))
@@ -1510,26 +1542,34 @@ class PCAgentGUI:
                 batch_kwargs["attiva_defender_cap"] = True
             res_batch = tools.esegui_batch_uac_gaming(**batch_kwargs)
             if res_batch.get("messaggio"):
-                self.root.after(0, self.aggiungi_testo, "Sistema", f"{res_batch['messaggio']}\n")
-        elif servizi_da_pausare:
-            res_svc = tools.pausa_servizi_gaming(servizi_da_pausare)
-            self.root.after(0, self.aggiungi_testo, "Sistema", f"{res_svc}\n")
-        elif vuole_hags:
-            res_hags = tools.abilita_hags()
-            self.root.after(0, self.aggiungi_testo, "Sistema", f"{res_hags}\n")
-        elif vuole_standby_uac:
-            res_sb = tools.pulisci_standby_list_ram(consenti_uac=True)
-            self.root.after(0, self.aggiungi_testo, "Sistema", f"{res_sb['messaggio']}\n")
-        elif vuole_net_tuning:
-            res_net = tools.attiva_ottimizzazione_rete()
-            self.root.after(0, self.aggiungi_testo, "Sistema", f"{res_net}\n")
-        elif vuole_win_tuning:
-            res_wg = tools.attiva_win_gaming_tuning()
-            self.root.after(0, self.aggiungi_testo, "Sistema", f"{res_wg}\n")
-        elif vuole_defender_cap:
-            res_def = tools.attiva_defender_scan_tuning(20)
-            self.root.after(0, self.aggiungi_testo, "Sistema", f"{res_def}\n")
+                self._log_sistema(f"{res_batch['messaggio']}\n")
+            return
 
+        if servizi_da_pausare:
+            self._log_sistema(f"{tools.pausa_servizi_gaming(servizi_da_pausare)}\n")
+        elif vuole_hags:
+            self._log_sistema(f"{tools.abilita_hags()}\n")
+        elif vuole_standby_uac:
+            self._log_sistema(f"{tools.pulisci_standby_list_ram(consenti_uac=True)['messaggio']}\n")
+        elif vuole_net_tuning:
+            self._log_sistema(f"{tools.attiva_ottimizzazione_rete()}\n")
+        elif vuole_win_tuning:
+            self._log_sistema(f"{tools.attiva_win_gaming_tuning()}\n")
+        elif vuole_defender_cap:
+            self._log_sistema(f"{tools.attiva_defender_scan_tuning(20)}\n")
+
+    def azione_gaming_locale(self):
+        res_perf = tools.attiva_modalita_prestazioni()
+        res_temp = tools.pulisci_file_temporanei()
+        res_ws = tools.riduci_working_set_background()
+        checkup = tools.diagnostica_pre_partita(self.ram_info_hw, self.dischi_info_hw or None)
+        self.root.after(0, self._imposta_stato_modalita, "gaming")
+        ws_msg = f"\n{res_ws['messaggio']}" if isinstance(res_ws, dict) and res_ws.get("messaggio") else ""
+        self._log_sistema(f"{res_perf}\n{res_temp}{ws_msg}\n{checkup['testo']}\n")
+
+        self._gestisci_consigli_pre_partita(checkup)
+        scelte = self._raccogli_scelte_gaming_uac(tools.e_amministratore(), checkup)
+        self._esegui_azioni_elevate_gaming(scelte)
         self._aggiorna_barra_gaming_async()
 
     def azione_bilanciato_locale(self):

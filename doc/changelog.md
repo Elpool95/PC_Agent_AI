@@ -81,5 +81,7 @@ Riepilogo cronologico delle funzionalità, ottimizzazioni e hardening sviluppati
 - **AI UX & Modularizzazione Incrementale (Blocco C)**:
   - Consolidati i tool di `GeminiAgent` da 46 a **30 tool** parametrizzati con conferma HITL sulle azioni mutative e limite alla cronologia ricreata in fallback (`_MAX_HISTORY_ITEMS = 40`).
   - Pulito il placeholder `"Elaborazione in corso..."` all'arrivo della risposta AI e aggiunto chunk coalescing (`40 ms`) sullo streaming chat.
-  - Estratti i moduli dedicati `modules/state_store.py` (persistenza JSON atomica con `os.replace` e helper privilegi/UAC unificati), `modules/nvapi_drs.py` e `modules/settings_dialog.py`, e scomposto `_toggle_gaming_badge()` in handler mirati (`120 test` passati in `24.23s`, **81.43% coverage**, `0` issue Bandit Medium/High).
+  - Estratti i moduli dedicati `modules/state_store.py` (persistenza JSON atomica con `transazione_json` + `os.replace` per accorpare le scritture di `gaming_state.json` in `Gaming`/`Balance` e helper privilegi/UAC unificati), `modules/nvapi_drs.py`, `modules/settings_dialog.py`, `modules/islc_memory.py`, `modules/net_tuning.py` e `modules/storage_tools.py` con facciata 100% retrocompatibile in `modules/tools.py`.
+  - Aggiunto `"wuauserv"` a `GAMING_PAUSABLE_SERVICES` (`14 servizi` background pausabili con blocco anti-riavvio) ed estesi i controlli in `tests/test_tools.py` riducendo i tempi dei test lenti.
+  - Scomposti `_toggle_gaming_badge()`, `_loop_telemetria()` e `azione_gaming_locale()` in `modules/agent_win11.py` in helper dedicati a bassa complessità cognitiva (**121 test** passati in `13.51s`, **81.40% coverage**, `0` issue Bandit Medium/High).
 
