@@ -1,3 +1,4 @@
+from contextlib import ExitStack
 from types import SimpleNamespace
 from unittest.mock import MagicMock, patch
 from modules.ai_agent import GeminiAgent
@@ -89,33 +90,44 @@ def test_gemini_agent_hitl_confirmation_blocks_and_allows():
         ag_deny = GeminiAgent(confirm_callback=lambda msg: False)
         tools_map = {getattr(fn, "__name__", ""): fn for fn in ag_deny._config_chat.tools}
 
-        with patch("modules.tools.termina_processo") as m_kill, \
-             patch("modules.tools.disabilita_app_avvio") as m_dis, \
-             patch("modules.tools.attiva_modalita_prestazioni") as m_perf, \
-             patch("modules.tools.pulisci_file_temporanei") as m_temp, \
-             patch("modules.tools.blocca_lhm_da_lan") as m_lhm, \
-             patch("modules.tools.esegui_trim_ssd") as m_trim, \
-             patch("modules.tools.attiva_ottimizzazione_rete") as m_net_on, \
-             patch("modules.tools.ripristina_ottimizzazione_rete") as m_net_off:
+        patch_names = [
+            "termina_processo", "disabilita_app_avvio", "attiva_modalita_prestazioni",
+            "pulisci_file_temporanei", "pulisci_cache_mirata_c", "blocca_lhm_da_lan",
+            "esegui_trim_ssd", "attiva_ottimizzazione_rete", "ripristina_ottimizzazione_rete",
+            "attiva_win_gaming_tuning", "ripristina_win_gaming_tuning", "toggle_mpo_windows",
+            "attiva_ram_windows_lite", "ripristina_ram_windows_lite", "riduci_working_set_background",
+            "imposta_componenti_background_mai", "ripristina_componenti_background_uwp",
+            "attiva_defender_scan_tuning", "ripristina_defender_scan_tuning",
+        ]
+        with ExitStack() as stack:
+            mocks = {n: stack.enter_context(patch(f"modules.tools.{n}")) for n in patch_names}
+            m_net_st = stack.enter_context(patch("modules.tools.stato_ottimizzazione_rete", return_value={"attivo": True}))
             assert "diagnostica_latenza_rete" in tools_map
             assert "analizza_processi_rete" in tools_map
-            assert "stato_ottimizzazione_rete" in tools_map
+            assert "gestisci_rete_gaming" in tools_map
+            assert tools_map["gestisci_rete_gaming"]("stato") == {"attivo": True}
+            m_net_st.assert_called_once()
             assert "annullata" in tools_map["termina_processo"]("notepad.exe").lower()
             assert "annullata" in tools_map["disabilita_app_avvio"]("SomeApp").lower()
             assert "annullata" in tools_map["attiva_modalita_prestazioni"]().lower()
-            assert "annullata" in tools_map["pulisci_file_temporanei"]().lower()
+            assert "annullata" in tools_map["gestisci_cache_e_temp"]("pulisci_temp").lower()
+            assert "annullata" in tools_map["gestisci_cache_e_temp"]("pulisci_cache_c").lower()
             assert "annullata" in tools_map["blocca_lhm_da_lan"]().lower()
             assert "annullata" in tools_map["esegui_trim_ssd"]("C").lower()
-            assert "annullata" in tools_map["attiva_ottimizzazione_rete"]().lower()
-            assert "annullata" in tools_map["ripristina_ottimizzazione_rete"]().lower()
-            m_kill.assert_not_called()
-            m_dis.assert_not_called()
-            m_perf.assert_not_called()
-            m_temp.assert_not_called()
-            m_lhm.assert_not_called()
-            m_trim.assert_not_called()
-            m_net_on.assert_not_called()
-            m_net_off.assert_not_called()
+            assert "annullata" in tools_map["gestisci_rete_gaming"]("attiva").lower()
+            assert "annullata" in tools_map["gestisci_rete_gaming"]("ripristina").lower()
+            assert "annullata" in tools_map["gestisci_win_gaming_tuning"]("attiva").lower()
+            assert "annullata" in tools_map["gestisci_win_gaming_tuning"]("ripristina").lower()
+            assert "annullata" in tools_map["gestisci_win_gaming_tuning"]("mpo_off").lower()
+            assert "annullata" in tools_map["gestisci_ram_windows_lite"]("attiva").lower()
+            assert "annullata" in tools_map["gestisci_ram_windows_lite"]("ripristina").lower()
+            assert "annullata" in tools_map["gestisci_ram_windows_lite"]("working_set").lower()
+            assert "annullata" in tools_map["gestisci_componenti_background_uwp"]("disattiva").lower()
+            assert "annullata" in tools_map["gestisci_componenti_background_uwp"]("ripristina").lower()
+            assert "annullata" in tools_map["gestisci_defender_scan_tuning"]("attiva").lower()
+            assert "annullata" in tools_map["gestisci_defender_scan_tuning"]("ripristina").lower()
+            for m in mocks.values():
+                m.assert_not_called()
 
         ag_allow = GeminiAgent(confirm_callback=lambda msg: True)
         tools_allow = {getattr(fn, "__name__", ""): fn for fn in ag_allow._config_chat.tools}
@@ -123,26 +135,44 @@ def test_gemini_agent_hitl_confirmation_blocks_and_allows():
              patch("modules.tools.disabilita_app_avvio", return_value="OK_DIS") as m_dis2, \
              patch("modules.tools.attiva_modalita_prestazioni", return_value="OK_PERF") as m_perf2, \
              patch("modules.tools.pulisci_file_temporanei", return_value="OK_TEMP") as m_temp2, \
+             patch("modules.tools.pulisci_cache_mirata_c", return_value={"messaggio": "OK_CACHE_C"}) as m_cache_c2, \
+             patch("modules.tools.analizza_cache_pulibili_c", return_value={"totale_mb": 12.0}) as m_cache_an2, \
              patch("modules.tools.blocca_lhm_da_lan", return_value="OK_LHM") as m_lhm2, \
              patch("modules.tools.esegui_trim_ssd", return_value="OK_TRIM") as m_trim2, \
              patch("modules.tools.attiva_ottimizzazione_rete", return_value="OK_NET_ON") as m_net_on2, \
-             patch("modules.tools.ripristina_ottimizzazione_rete", return_value="OK_NET_OFF") as m_net_off2:
+             patch("modules.tools.ripristina_ottimizzazione_rete", return_value="OK_NET_OFF") as m_net_off2, \
+             patch("modules.tools.attiva_win_gaming_tuning", return_value="OK_WG_ON") as m_wg_on2, \
+             patch("modules.tools.toggle_mpo_windows", return_value="OK_MPO") as m_mpo2, \
+             patch("modules.tools.riduci_working_set_background", return_value={"messaggio": "OK_WS"}) as m_ws2, \
+             patch("modules.tools.attiva_defender_scan_tuning", return_value="OK_DEF") as m_def2:
             assert tools_allow["termina_processo"]("notepad.exe") == "OK_KILL"
             assert tools_allow["disabilita_app_avvio"]("SomeApp") == "OK_DIS"
             assert tools_allow["attiva_modalita_prestazioni"]() == "OK_PERF"
-            assert tools_allow["pulisci_file_temporanei"]() == "OK_TEMP"
+            assert tools_allow["gestisci_cache_e_temp"]("analizza") == {"totale_mb": 12.0}
+            assert tools_allow["gestisci_cache_e_temp"]("pulisci_temp") == "OK_TEMP"
+            assert tools_allow["gestisci_cache_e_temp"]("pulisci_cache_c") == "OK_CACHE_C"
             assert tools_allow["blocca_lhm_da_lan"]() == "OK_LHM"
             assert tools_allow["esegui_trim_ssd"]("C") == "OK_TRIM"
-            assert tools_allow["attiva_ottimizzazione_rete"]() == "OK_NET_ON"
-            assert tools_allow["ripristina_ottimizzazione_rete"]() == "OK_NET_OFF"
+            assert tools_allow["gestisci_rete_gaming"]("attiva") == "OK_NET_ON"
+            assert tools_allow["gestisci_rete_gaming"]("ripristina") == "OK_NET_OFF"
+            assert tools_allow["gestisci_win_gaming_tuning"]("attiva", disabilita_mpo=True) == "OK_WG_ON"
+            assert tools_allow["gestisci_win_gaming_tuning"]("mpo_off") == "OK_MPO"
+            assert tools_allow["gestisci_ram_windows_lite"]("working_set") == "OK_WS"
+            assert tools_allow["gestisci_defender_scan_tuning"]("attiva", max_cpu_pct=25) == "OK_DEF"
             m_kill2.assert_called_once_with("notepad.exe")
             m_dis2.assert_called_once_with("SomeApp")
             m_perf2.assert_called_once()
+            m_cache_an2.assert_called_once()
             m_temp2.assert_called_once()
+            m_cache_c2.assert_called_once()
             m_lhm2.assert_called_once()
             m_trim2.assert_called_once_with("C")
             m_net_on2.assert_called_once()
             m_net_off2.assert_called_once()
+            m_wg_on2.assert_called_once_with(disabilita_mpo=True)
+            m_mpo2.assert_called_once_with(disabilita=True)
+            m_ws2.assert_called_once()
+            m_def2.assert_called_once_with(max_cpu_pct=25)
 
 
 def test_gemini_agent_stream_fallback_e_nuovi_tool():
@@ -170,14 +200,18 @@ def test_gemini_agent_stream_fallback_e_nuovi_tool():
         assert chunks == ["Stream ", "OK"]
         assert len(retries) == 2
 
-        # Verifica nuovi tool registrati e wrapper HITL Game Mode
+        # Verifica nuovi tool consolidati e wrapper HITL Game Mode
         tools_map = {getattr(fn, "__name__", ""): fn for fn in ag._config_chat.tools}
+        assert len(ag._config_chat.tools) == 30
         assert "stato_ottimizzazioni_gaming" in tools_map
-        assert "stato_game_mode_windows" in tools_map
-        with patch("modules.tools.attiva_game_mode_windows", return_value="GM_ON") as m_gm_on, \
+        assert "gestisci_game_mode_windows" in tools_map
+        with patch("modules.tools.stato_game_mode_windows", return_value={"attivo": False}) as m_gm_st, \
+             patch("modules.tools.attiva_game_mode_windows", return_value="GM_ON") as m_gm_on, \
              patch("modules.tools.ripristina_game_mode_windows", return_value="GM_OFF") as m_gm_off:
-            assert tools_map["attiva_game_mode_windows"]() == "GM_ON"
-            assert tools_map["ripristina_game_mode_windows"]() == "GM_OFF"
+            assert tools_map["gestisci_game_mode_windows"]("stato") == {"attivo": False}
+            assert tools_map["gestisci_game_mode_windows"]("attiva") == "GM_ON"
+            assert tools_map["gestisci_game_mode_windows"]("ripristina") == "GM_OFF"
+            m_gm_st.assert_called_once()
             m_gm_on.assert_called_once()
             m_gm_off.assert_called_once()
 
@@ -195,17 +229,28 @@ def test_gemini_agent_stream_fallback_e_nuovi_tool():
         t_no = {getattr(fn, "__name__", ""): fn for fn in ag_no._config_chat.tools}
         with patch("modules.tools.attiva_game_mode_windows") as m_no1, \
              patch("modules.tools.ripristina_game_mode_windows") as m_no2:
-            assert "annullata" in t_no["attiva_game_mode_windows"]().lower()
-            assert "annullata" in t_no["ripristina_game_mode_windows"]().lower()
+            assert "annullata" in t_no["gestisci_game_mode_windows"]("attiva").lower()
+            assert "annullata" in t_no["gestisci_game_mode_windows"]("ripristina").lower()
             m_no1.assert_not_called()
             m_no2.assert_not_called()
 
 
-def test_gemini_agent_lazy_without_api_key(monkeypatch):
-    monkeypatch.delenv("GEMINI_API_KEY", raising=False)
+def test_gemini_agent_lazy_defers_init_even_with_api_key(monkeypatch):
+    monkeypatch.setenv("GEMINI_API_KEY", "fake-api-key-123456")
     with patch("modules.ai_agent.GeminiAgent._inizializza") as m_init:
         ag = GeminiAgent(lazy=True)
         m_init.assert_not_called()
         assert ag.chat is None
+
+    mock_client = MagicMock()
+    mock_chat = MagicMock()
+    mock_chat.send_message.return_value = SimpleNamespace(text="Lazy OK")
+    mock_client.chats.create.return_value = mock_chat
+    p1, p2, p3, p4 = _patch_hw_and_client(mock_client)
+    with p1, p2, p3, p4:
+        ag_real = GeminiAgent(lazy=True)
+        assert ag_real.chat is None
+        assert ag_real.invia("ciao") == "Lazy OK"
+        assert ag_real.chat is not None
 
 

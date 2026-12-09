@@ -29,6 +29,7 @@ except ImportError:
     psutil = None
 
 from config.settings import APP_VERSION, BASE_DIR, NO_WINDOW
+from modules import state_store
 
 LHM_GITHUB_API_LATEST = (
     "https://api.github.com/repos/LibreHardwareMonitor/LibreHardwareMonitor/releases/latest"
@@ -421,10 +422,7 @@ def _task_avvio_lhm_esiste() -> bool:
 
 def _e_amministratore() -> bool:
     """Verifica se il processo corrente dispone di privilegi di Amministratore su Windows."""
-    try:
-        return bool(ctypes.windll.shell32.IsUserAnAdmin())
-    except Exception:
-        return False
+    return state_store.e_amministratore()
 
 
 def _elenca_task_lhm(solo_noti: bool = True) -> list[str]:

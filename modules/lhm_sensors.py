@@ -21,6 +21,10 @@ _LHM_FAIL_UNTIL = 0.0
 _LHM_STARTUP_UNTIL = 0.0
 
 
+_LHM_NUM_RE = re.compile(r"(-?\d+(?:[.,]\d+)?)")
+_LHM_INT_RE = re.compile(r"(\d+)")
+
+
 def reset_lhm_backoff() -> None:
     """Azzera il backoff LHM offline (chiamata quando LHM viene avviato)."""
     global _LHM_FAIL_UNTIL, _LHM_STARTUP_UNTIL
@@ -37,7 +41,7 @@ def segnala_lhm_avviato(finestra_sec: float = 8.0) -> None:
 
 def _parse_numero_lhm(valore: str) -> float | None:
     """Estrae un valore numerico float da una stringa sensore LHM (es. '41,0 °C' -> 41.0)."""
-    m = re.search(r"(-?\d+(?:[.,]\d+)?)", str(valore or ""))
+    m = _LHM_NUM_RE.search(str(valore or ""))
     if not m:
         return None
     try:
@@ -137,7 +141,7 @@ def _estrai_sensori_lhm_single_pass(nodo, includi_dischi: bool = True) -> dict:
                 elif acc["watt_cores"] is None and "CPU Cores" in testo:
                     acc["watt_cores"] = valore
             if "RPM" in valore and "gpu" not in testo.lower():
-                m = re.search(r"(\d+)", valore)
+                m = _LHM_INT_RE.search(valore)
                 if m and int(m.group(1)) > 0:
                     etichetta = testo.replace("Fan #", "F").strip()
                     acc["ventole"].append(f"{etichetta}: {m.group(1)} RPM")
@@ -242,8 +246,7 @@ def leggi_sensori_lhm(
         calcola_dischi = includi_dischi or not cache_eff
         estratti = _estrai_sensori_lhm_single_pass(dati, includi_dischi=calcola_dischi)
         temp = estratti["temp_cpu"] or "N/D"
-        m_temp = re.search(r"(-?\d+(?:[.,]\d+)?)", str(temp))
-        temp_num = float(m_temp.group(1).replace(",", ".")) if m_temp else None
+        temp_num = _parse_numero_lhm(temp)
         watt = estratti["watt_pkg"] or estratti["watt_cores"] or "N/D"
         ventole = estratti["ventole"]
         if calcola_dischi:
@@ -264,7 +267,7 @@ def leggi_sensori_lhm(
             "temperatura_num": None,
             "potenza_w": "-- W",
             "ventole_rpm": [],
-            "dischi_lhm": {},
+            "dischi_lhm": dict(cache_eff) if cache_eff else {},
         }
 
 

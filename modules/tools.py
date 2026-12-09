@@ -4,6 +4,7 @@
 import atexit
 import concurrent.futures
 import ctypes
+from ctypes import wintypes
 import json
 import os
 import re
@@ -15,6 +16,7 @@ import sys
 import tempfile
 import threading
 import time
+import uuid
 import winreg
 import psutil
 import config.settings as _cfg_mod
@@ -29,7 +31,25 @@ from config.settings import (
     DISK_TEMP_WARN_HDD, DISK_TEMP_CRIT_HDD, DISK_TEMP_WARN_SSD, DISK_TEMP_CRIT_SSD,
     PING_WARN_MS, GAMING_CLOSE_BACKGROUND_APPS, GAMING_AUTO_GAME_BOOST,
 )
+from modules import nvapi_drs as _nvapi_drs
+from modules import state_store
+from modules.nvapi_drs import (
+    _DEVMODEW,
+    _NVAPI_DRS_CACHE,
+    _NVAPI_DRS_CACHE_TTL_SEC,
+    _NVAPI_FRL_FPS_ID,
+    _NVAPI_IDS,
+    _NVAPI_LOW_LATENCY_ID,
+    _NVAPI_POWER_MIZER_ID,
+    _NVDRS_BINARY_SETTING,
+    _NVDRS_SETTING,
+    _NVDRS_SETTING_UNION,
+    apri_pannello_nvidia,
+    info_monitor_principale,
+)
 from modules.win_gaming_tuning import (
+    _Win32GUID,
+    _imposta_firme_ctypes,
     stato_mmcss_games_e_core_parking,
     stato_gamedvr_e_mpo,
     stato_msi_mode_dispositivi,
@@ -43,6 +63,9 @@ from modules.win_gaming_tuning import (
     riduci_working_set_background,
     riduci_working_set_corrente,
     imposta_efficiency_mode_processo,
+    imposta_ignore_timer_resolution_corrente,
+    leggi_max_processor_state_ac_win32,
+    leggi_accelerazione_mouse_windows,
     stato_game_mode_windows,
     attiva_game_mode_windows,
     ripristina_game_mode_windows,
@@ -167,12 +190,14 @@ def analizza_sistema(limite: int = 10) -> dict:
 
 _NVML_INITIALIZED = False
 _NVML_HANDLE = None
+_NVML_GPU_NAME: str | None = None
+_NVML_VRAM_TOTAL_MB: str | None = None
 _NVML_ATEXIT_REGISTERED = False
 
 
 def _chiudi_nvml() -> None:
     """Chiude in modo pulito la sessione NVML alla chiusura del processo."""
-    global _NVML_INITIALIZED, _NVML_HANDLE
+    global _NVML_INITIALIZED, _NVML_HANDLE, _NVML_GPU_NAME, _NVML_VRAM_TOTAL_MB
     if _NVML_INITIALIZED:
         try:
             import pynvml
@@ -181,16 +206,17 @@ def _chiudi_nvml() -> None:
             pass
     _NVML_INITIALIZED = False
     _NVML_HANDLE = None
+    _NVML_GPU_NAME = None
+    _NVML_VRAM_TOTAL_MB = None
 
 
-def _monitora_gpu_nvml() -> dict | None:
-    """Legge la telemetria GPU NVIDIA direttamente in-process via NVML (pynvml) senza creare processi esterni."""
+def _assicura_nvml_init():
+    """Inizializza NVML e restituisce (pynvml, handle) o (None, None) se non disponibile."""
     global _NVML_INITIALIZED, _NVML_HANDLE, _NVML_ATEXIT_REGISTERED
     try:
         import pynvml
     except Exception:
-        return None
-
+        return None, None
     try:
         if not _NVML_INITIALIZED or _NVML_HANDLE is None:
             pynvml.nvmlInit()
@@ -199,15 +225,45 @@ def _monitora_gpu_nvml() -> dict | None:
             if not _NVML_ATEXIT_REGISTERED:
                 atexit.register(_chiudi_nvml)
                 _NVML_ATEXIT_REGISTERED = True
+        return pynvml, _NVML_HANDLE
+    except Exception:
+        _chiudi_nvml()
+        return None, None
 
-        h = _NVML_HANDLE
-        nome_raw = pynvml.nvmlDeviceGetName(h)
-        nome = nome_raw.decode("utf-8", errors="ignore") if isinstance(nome_raw, bytes) else str(nome_raw)
+
+def _leggi_driver_gpu_nvml() -> str | None:
+    """Legge la versione del driver NVIDIA direttamente in-process via NVML (zero subprocess)."""
+    pynvml, _h = _assicura_nvml_init()
+    if pynvml is None:
+        return None
+    try:
+        drv = pynvml.nvmlSystemGetDriverVersion()
+        if isinstance(drv, bytes):
+            drv = drv.decode("utf-8", errors="ignore")
+        s = str(drv or "").strip()
+        return s or None
+    except Exception:
+        return None
+
+
+def _monitora_gpu_nvml() -> dict | None:
+    """Legge la telemetria GPU NVIDIA direttamente in-process via NVML (pynvml) senza creare processi esterni."""
+    global _NVML_GPU_NAME, _NVML_VRAM_TOTAL_MB
+    pynvml, h = _assicura_nvml_init()
+    if pynvml is None or h is None:
+        return None
+
+    try:
+        if _NVML_GPU_NAME is None:
+            nome_raw = pynvml.nvmlDeviceGetName(h)
+            nome = nome_raw.decode("utf-8", errors="ignore") if isinstance(nome_raw, bytes) else str(nome_raw)
+            _NVML_GPU_NAME = nome.strip()
         util_num = int(pynvml.nvmlDeviceGetUtilizationRates(h).gpu)
         temp_num = int(pynvml.nvmlDeviceGetTemperature(h, pynvml.NVML_TEMPERATURE_GPU))
         mem = pynvml.nvmlDeviceGetMemoryInfo(h)
         vram_usata = str(int(mem.used // (1024 * 1024)))
-        vram_tot = str(int(mem.total // (1024 * 1024)))
+        if _NVML_VRAM_TOTAL_MB is None:
+            _NVML_VRAM_TOTAL_MB = str(int(mem.total // (1024 * 1024)))
 
         try:
             watt_str = f"{pynvml.nvmlDeviceGetPowerUsage(h) / 1000.0:.2f} W"
@@ -227,13 +283,13 @@ def _monitora_gpu_nvml() -> dict | None:
             pstate_str = "N/D"
 
         return {
-            "gpu": nome.strip(),
+            "gpu": _NVML_GPU_NAME,
             "utilizzo_percent": f"{util_num}%",
             "utilizzo_num": util_num,
             "temperatura_c": f"{temp_num}°C",
             "temperatura_num": temp_num,
             "vram_usata_mb": vram_usata,
-            "vram_totale_mb": vram_tot,
+            "vram_totale_mb": _NVML_VRAM_TOTAL_MB,
             "consumo_watt": watt_str,
             "ventola_percent": fan_str,
             "clock_mhz": clock_str,
@@ -399,16 +455,7 @@ _HW_CACHE_LOCK = threading.Lock()
 
 def carica_hw_cache(path: str | None = None) -> dict:
     """Carica la cache persistente dei metadati hardware statici (dischi fisici, banchi RAM)."""
-    target = path or HW_CACHE_FILE
-    try:
-        if os.path.isfile(target):
-            with open(target, "r", encoding="utf-8") as f:
-                dati = json.load(f)
-                if isinstance(dati, dict):
-                    return dati
-    except Exception:
-        pass
-    return {}
+    return state_store.carica_json_file(path or HW_CACHE_FILE)
 
 
 def salva_hw_cache(aggiornamenti: dict, path: str | None = None) -> None:
@@ -417,14 +464,9 @@ def salva_hw_cache(aggiornamenti: dict, path: str | None = None) -> None:
         return
     target = path or HW_CACHE_FILE
     with _HW_CACHE_LOCK:
-        corrente = carica_hw_cache(target)
+        corrente = state_store.carica_json_file(target)
         corrente.update(aggiornamenti)
-        try:
-            os.makedirs(os.path.dirname(target), exist_ok=True)
-            with open(target, "w", encoding="utf-8") as f:
-                json.dump(corrente, f, ensure_ascii=False, indent=2)
-        except Exception:
-            pass
+        state_store.salva_json_file(target, corrente)
 
 
 def mappa_info_dischi_fisici(lettere=None, usa_cache: bool = False) -> dict:
@@ -481,7 +523,11 @@ def mappa_info_dischi_fisici(lettere=None, usa_cache: bool = False) -> dict:
     except Exception:
         pass
     if mappa and lettere is None and getattr(subprocess.check_output, "__module__", "") == "subprocess":
-        salva_hw_cache({"dischi_info": mappa})
+        try:
+            boot_t = int(psutil.boot_time())
+        except Exception:
+            boot_t = 0
+        salva_hw_cache({"dischi_info": mappa, "boot_time": boot_t})
     return mappa
 
 
@@ -630,16 +676,21 @@ def info_versioni_sistema() -> dict:
         pass
 
     driver_str = "N/D"
-    try:
-        smi = _trova_nvidia_smi()
-        out = subprocess.check_output(
-            [smi, "--query-gpu=driver_version", "--format=csv,noheader"],
-            encoding="utf-8", stderr=subprocess.DEVNULL, timeout=5, creationflags=NO_WINDOW
-        ).strip()
-        if out:
-            driver_str = out.splitlines()[0].strip()
-    except Exception:
-        pass
+    if getattr(subprocess.check_output, "__module__", "") == "subprocess":
+        drv_nvml = _leggi_driver_gpu_nvml()
+        if drv_nvml:
+            driver_str = drv_nvml
+    if driver_str == "N/D":
+        try:
+            smi = _trova_nvidia_smi()
+            out = subprocess.check_output(
+                [smi, "--query-gpu=driver_version", "--format=csv,noheader"],
+                encoding="utf-8", stderr=subprocess.DEVNULL, timeout=5, creationflags=NO_WINDOW
+            ).strip()
+            if out:
+                driver_str = out.splitlines()[0].strip()
+        except Exception:
+            pass
 
     return {"windows": win_str, "driver_gpu": driver_str}
 
@@ -719,7 +770,11 @@ def info_banchi_ram(usa_cache: bool = False) -> dict:
         "totale_gb": sum(b["gb"] for b in banchi)
     }
     if banchi and getattr(subprocess.check_output, "__module__", "") == "subprocess":
-        salva_hw_cache({"ram_info": res})
+        try:
+            ram_tot_bytes = int(psutil.virtual_memory().total)
+        except Exception:
+            ram_tot_bytes = 0
+        salva_hw_cache({"ram_info": res, "ram_total_bytes": ram_tot_bytes})
     return res
 
 def info_rete_attiva() -> dict:
@@ -752,47 +807,82 @@ def formatta_velocita_rete(bytes_sec: float) -> str:
         return f"{bps / 1_000_000:.2f} Mbps"
     return f"{bps / 1_000:.1f} Kbps"
 
+_ICMP_LOCK = threading.Lock()
+_ICMP_HANDLE = None
+_ICMP_IPHLPI = None
+_ICMP_ATEXIT_REGISTERED = False
+
+
+def _chiudi_icmp_handle() -> None:
+    """Chiude l'handle ICMP persistente di iphlpapi.dll all'uscita dal processo."""
+    global _ICMP_HANDLE, _ICMP_IPHLPI
+    with _ICMP_LOCK:
+        if _ICMP_HANDLE and _ICMP_IPHLPI is not None:
+            try:
+                _ICMP_IPHLPI.IcmpCloseHandle(_ICMP_HANDLE)
+            except Exception:
+                pass
+        _ICMP_HANDLE = None
+
+
 def _ping_icmp_in_process(host: str, timeout_ms: int = 1000) -> dict | None:
-    """Esegue un ping ICMP nativo in-process tramite iphlpapi.dll (IcmpSendEcho) senza creare subprocess ping.exe."""
+    """Esegue un ping ICMP nativo in-process tramite iphlpapi.dll (IcmpSendEcho) riusando un handle persistente."""
+    global _ICMP_HANDLE, _ICMP_IPHLPI, _ICMP_ATEXIT_REGISTERED
     if sys.platform != "win32":
         return None
     try:
         ip_str = socket.gethostbyname(host)
         ip_addr = struct.unpack("<I", socket.inet_aton(ip_str))[0]
-        iphlp = ctypes.windll.iphlpapi
-        iphlp.IcmpCreateFile.restype = ctypes.c_void_p
-        iphlp.IcmpCloseHandle.argtypes = [ctypes.c_void_p]
-        iphlp.IcmpSendEcho.argtypes = [
-            ctypes.c_void_p, ctypes.c_uint32, ctypes.c_void_p, ctypes.c_uint16,
-            ctypes.c_void_p, ctypes.c_void_p, ctypes.c_uint32, ctypes.c_uint32,
-        ]
-        iphlp.IcmpSendEcho.restype = ctypes.c_uint32
-
-        handle = iphlp.IcmpCreateFile()
-        if not handle or handle == ctypes.c_void_p(-1).value:
-            return None
-        try:
+        with _ICMP_LOCK:
+            iphlp = _ICMP_IPHLPI or ctypes.windll.iphlpapi
+            _imposta_firme_ctypes(iphlp.IcmpCreateFile, [], ctypes.c_void_p)
+            _imposta_firme_ctypes(iphlp.IcmpCloseHandle, [ctypes.c_void_p], wintypes.BOOL)
+            _imposta_firme_ctypes(
+                iphlp.IcmpSendEcho,
+                [
+                    ctypes.c_void_p, ctypes.c_uint32, ctypes.c_void_p, ctypes.c_uint16,
+                    ctypes.c_void_p, ctypes.c_void_p, ctypes.c_uint32, ctypes.c_uint32,
+                ],
+                ctypes.c_uint32,
+            )
+            _ICMP_IPHLPI = iphlp
             payload = b"PCAgentAI_ICMP"
             reply_buf = ctypes.create_string_buffer(128)
-            count = iphlp.IcmpSendEcho(
-                handle,
-                ip_addr,
-                payload,
-                len(payload),
-                None,
-                reply_buf,
-                len(reply_buf),
-                int(timeout_ms),
-            )
-            if count > 0:
-                _addr, status, rtt = struct.unpack_from("<III", reply_buf.raw, 0)
-                if status == 0:
-                    stato = "<1 ms" if rtt == 0 else f"{rtt} ms"
-                    return {"host": host, "ms": int(rtt), "stato": stato}
+            for _ in range(2):
+                if not _ICMP_HANDLE or _ICMP_HANDLE == ctypes.c_void_p(-1).value:
+                    h_new = iphlp.IcmpCreateFile()
+                    if not h_new or h_new == ctypes.c_void_p(-1).value:
+                        return None
+                    _ICMP_HANDLE = h_new
+                    if not _ICMP_ATEXIT_REGISTERED:
+                        atexit.register(_chiudi_icmp_handle)
+                        _ICMP_ATEXIT_REGISTERED = True
+                count = iphlp.IcmpSendEcho(
+                    _ICMP_HANDLE,
+                    ip_addr,
+                    payload,
+                    len(payload),
+                    None,
+                    reply_buf,
+                    len(reply_buf),
+                    int(timeout_ms),
+                )
+                if count > 0:
+                    _addr, status, rtt = struct.unpack_from("<III", reply_buf.raw, 0)
+                    if status == 0:
+                        stato = "<1 ms" if rtt == 0 else f"{rtt} ms"
+                        return {"host": host, "ms": int(rtt), "stato": stato}
+                    return {"host": host, "ms": None, "stato": "Timeout"}
+                err_code = ctypes.windll.kernel32.GetLastError()
+                if err_code in (6, 87):  # ERROR_INVALID_HANDLE / ERROR_INVALID_PARAMETER
+                    try:
+                        iphlp.IcmpCloseHandle(_ICMP_HANDLE)
+                    except Exception:
+                        pass
+                    _ICMP_HANDLE = None
+                    continue
                 return {"host": host, "ms": None, "stato": "Timeout"}
             return {"host": host, "ms": None, "stato": "Timeout"}
-        finally:
-            iphlp.IcmpCloseHandle(handle)
     except Exception:
         return None
 
@@ -855,6 +945,31 @@ def _ping_multiplo(host: str, count: int = 4) -> dict:
             "max_ms": None, "jitter_ms": None, "packet_loss_pct": 100.0, "stato": "Host non valido",
         }
     n = max(1, min(int(count), 6))
+
+    if getattr(subprocess.check_output, "__module__", "") == "subprocess" and sys.platform == "win32":
+        campioni_icmp: list[int] = []
+        for _ in range(n):
+            res_p = _ping_icmp_in_process(host_clean, timeout_ms=1000)
+            if res_p and isinstance(res_p.get("ms"), int):
+                campioni_icmp.append(res_p["ms"])
+        if campioni_icmp or _ICMP_HANDLE is not None:
+            loss_pct = round(max(0, n - len(campioni_icmp)) / n * 100.0, 1)
+            if not campioni_icmp:
+                return {
+                    "host": host_clean, "campioni_ms": [], "min_ms": None, "avg_ms": None,
+                    "max_ms": None, "jitter_ms": None, "packet_loss_pct": 100.0, "stato": "Timeout",
+                }
+            diffs = [abs(campioni_icmp[i] - campioni_icmp[i - 1]) for i in range(1, len(campioni_icmp))]
+            return {
+                "host": host_clean,
+                "campioni_ms": campioni_icmp,
+                "min_ms": min(campioni_icmp),
+                "avg_ms": round(sum(campioni_icmp) / len(campioni_icmp), 1),
+                "max_ms": max(campioni_icmp),
+                "jitter_ms": round(sum(diffs) / len(diffs), 1) if diffs else 0.0,
+                "packet_loss_pct": loss_pct,
+                "stato": "OK",
+            }
     try:
         out = subprocess.check_output(
             ["ping", "-n", str(n), "-w", "1000", host_clean],
@@ -974,7 +1089,7 @@ def diagnostica_latenza_rete(host_esterno: str = "1.1.1.1") -> dict:
         )
     )
     ext_instabile = bool(
-        (ping_ext["avg_ms"] is not None and ping_ext["avg_ms"] >= PING_WARN_MS)
+        (ping_ext["avg_ms"] is not None and ping_ext["avg_ms"] >= getattr(_cfg_mod, "PING_WARN_MS", PING_WARN_MS))
         or (ping_ext["jitter_ms"] is not None and ping_ext["jitter_ms"] >= 20)
         or ping_ext["packet_loss_pct"] > 0
     )
@@ -1002,8 +1117,93 @@ def diagnostica_latenza_rete(host_esterno: str = "1.1.1.1") -> dict:
         "diagnosi": diagnosi,
     }
 
+def _classifica_modalita_piano(nome: str) -> str:
+    """Classifica il nome di un piano energetico Windows in 'gaming', 'bilanciato' o 'altro'."""
+    nome_low = str(nome or "").lower()
+    if any(k in nome_low for k in ("eccellenti", "elevate", "ultimate", "high performance")):
+        return "gaming"
+    if any(k in nome_low for k in ("bilanciato", "balanced")):
+        return "bilanciato"
+    return "altro"
+
+
+def _leggi_piano_attivo_win32() -> dict | None:
+    """Legge GUID e nome del piano energetico attivo via powrprof.dll (zero subprocess)."""
+    if os.name != "nt":
+        return None
+    p_scheme = ctypes.POINTER(_Win32GUID)()
+    try:
+        powrprof = ctypes.WinDLL("powrprof.dll")
+        _imposta_firme_ctypes(powrprof.PowerGetActiveScheme, [ctypes.c_void_p, ctypes.POINTER(ctypes.POINTER(_Win32GUID))], wintypes.DWORD)
+        _imposta_firme_ctypes(
+            powrprof.PowerReadFriendlyName,
+            [ctypes.c_void_p, ctypes.POINTER(_Win32GUID), ctypes.c_void_p, ctypes.c_void_p, ctypes.c_void_p, ctypes.POINTER(wintypes.DWORD)],
+            wintypes.DWORD,
+        )
+        if powrprof.PowerGetActiveScheme(None, ctypes.byref(p_scheme)) != 0 or not p_scheme:
+            return None
+        g = p_scheme.contents
+        raw_bytes = bytes(bytearray(g.Data4))
+        u = uuid.UUID(fields=(g.Data1, g.Data2, g.Data3, raw_bytes[0], raw_bytes[1], int.from_bytes(raw_bytes[2:], "big")))
+        guid_str = str(u)
+        buf_size = wintypes.DWORD(0)
+        powrprof.PowerReadFriendlyName(None, p_scheme, None, None, None, ctypes.byref(buf_size))
+        nome = guid_str
+        if buf_size.value > 0:
+            buf = ctypes.create_string_buffer(buf_size.value)
+            if powrprof.PowerReadFriendlyName(None, p_scheme, None, None, buf, ctypes.byref(buf_size)) == 0:
+                nome = buf.raw[:buf_size.value].decode("utf-16-le", errors="ignore").rstrip("\x00").strip() or guid_str
+        return {"guid": guid_str, "nome": nome, "modalita": _classifica_modalita_piano(nome)}
+    except Exception:
+        return None
+    finally:
+        if p_scheme:
+            try:
+                k32 = ctypes.WinDLL("kernel32.dll")
+                _imposta_firme_ctypes(k32.LocalFree, [ctypes.c_void_p], ctypes.c_void_p)
+                k32.LocalFree(p_scheme)
+            except Exception:
+                pass
+
+
+def _imposta_valore_ac_win32(guid_str: str, sub_str: str, setting_str: str, valore: int) -> bool:
+    """Imposta un indice di alimentazione AC via powrprof.dll PowerWriteACValueIndex (zero subprocess)."""
+    if os.name != "nt":
+        return False
+    try:
+        powrprof = ctypes.WinDLL("powrprof.dll")
+        _imposta_firme_ctypes(
+            powrprof.PowerWriteACValueIndex,
+            [ctypes.c_void_p, ctypes.POINTER(_Win32GUID), ctypes.POINTER(_Win32GUID), ctypes.POINTER(_Win32GUID), ctypes.c_uint32],
+            wintypes.DWORD,
+        )
+        g_plan = _Win32GUID.from_str(guid_str)
+        g_sub = _Win32GUID.from_str(sub_str)
+        g_set = _Win32GUID.from_str(setting_str)
+        return powrprof.PowerWriteACValueIndex(None, ctypes.byref(g_plan), ctypes.byref(g_sub), ctypes.byref(g_set), int(valore)) == 0
+    except Exception:
+        return False
+
+
+def _imposta_piano_attivo_win32(guid_str: str) -> bool:
+    """Attiva un piano energetico Windows via powrprof.dll PowerSetActiveScheme (zero subprocess)."""
+    if os.name != "nt" or not guid_str or not _UUID_RE.fullmatch(guid_str):
+        return False
+    try:
+        powrprof = ctypes.WinDLL("powrprof.dll")
+        _imposta_firme_ctypes(powrprof.PowerSetActiveScheme, [ctypes.c_void_p, ctypes.POINTER(_Win32GUID)], wintypes.DWORD)
+        g_plan = _Win32GUID.from_str(guid_str)
+        return powrprof.PowerSetActiveScheme(None, ctypes.byref(g_plan)) == 0
+    except Exception:
+        return False
+
+
 def piano_energetico_attivo() -> dict:
     """Rileva il piano energetico di Windows attualmente attivo."""
+    if getattr(subprocess.check_output, "__module__", "") == "subprocess":
+        res_w32 = _leggi_piano_attivo_win32()
+        if res_w32 is not None:
+            return res_w32
     try:
         out = subprocess.check_output(
             ["powercfg", "/getactivescheme"],
@@ -1013,20 +1213,14 @@ def piano_energetico_attivo() -> dict:
         m_nome = re.search(r"\((.+)\)", out)
         guid = m_guid.group(1) if m_guid else ""
         nome = m_nome.group(1).strip() if m_nome else out
-        nome_low = nome.lower()
-        if any(k in nome_low for k in ("eccellenti", "elevate", "ultimate", "high performance")):
-            modalita = "gaming"
-        elif any(k in nome_low for k in ("bilanciato", "balanced")):
-            modalita = "bilanciato"
-        else:
-            modalita = "altro"
-        return {"guid": guid, "nome": nome, "modalita": modalita}
+        return {"guid": guid, "nome": nome, "modalita": _classifica_modalita_piano(nome)}
     except Exception:
         return {"guid": "", "nome": "N/D", "modalita": "altro"}
 
-def _dimensione_cartella_bytes(percorso: str) -> int:
-    """Calcola la dimensione totale in byte di una cartella ignorando errori di permessi."""
+def _dimensione_cartella_bytes(percorso: str, max_file: int | None = None) -> int:
+    """Calcola la dimensione totale in byte di una cartella via os.scandir (con tetto file opzionale)."""
     tot = 0
+    contati = 0
     stack = [percorso]
     while stack:
         curr = stack.pop()
@@ -1035,6 +1229,9 @@ def _dimensione_cartella_bytes(percorso: str) -> int:
                 for entry in it:
                     try:
                         if entry.is_file(follow_symlinks=False):
+                            contati += 1
+                            if max_file is not None and contati > max_file:
+                                return tot
                             tot += entry.stat(follow_symlinks=False).st_size
                         elif entry.is_dir(follow_symlinks=False):
                             stack.append(entry.path)
@@ -1054,7 +1251,7 @@ def maschera_percorso_utente(testo: str) -> str:
     return str(testo)
 
 
-def analizza_spazio_disco(unita: str = "C:") -> dict:
+def analizza_spazio_disco(unita: str = "C:", cache_mb: dict[str, float] | None = None) -> dict:
     """Analizza le principali cartelle cache/utente sul disco indicato (es. 'C:') per individuare cosa occupa spazio."""
     unita_norm = str(unita).strip().rstrip("\\").upper()
     if len(unita_norm) == 1 and unita_norm.isalpha():
@@ -1075,11 +1272,20 @@ def analizza_spazio_disco(unita: str = "C:") -> dict:
         ("NVIDIA GLCache", os.path.join(user_home, r"AppData\Local\NVIDIA\GLCache")),
         ("Download Utente", os.path.join(user_home, "Downloads")),
     ]
+    norm_cache = {os.path.normcase(str(k)): float(v) for k, v in (cache_mb or {}).items()}
     risultati = []
     for etichetta, path in candidati:
         if path.upper().startswith(unita_norm) and os.path.exists(path):
-            mb = round(_dimensione_cartella_bytes(path) / (1024 * 1024), 1)
-            risultati.append({"cartella": etichetta, "percorso": maschera_percorso_utente(path), "mb": mb})
+            masked_p = maschera_percorso_utente(path)
+            p_norm = os.path.normcase(os.path.abspath(path))
+            m_norm = os.path.normcase(masked_p)
+            if p_norm in norm_cache:
+                mb = round(norm_cache[p_norm], 1)
+            elif m_norm in norm_cache:
+                mb = round(norm_cache[m_norm], 1)
+            else:
+                mb = round(_dimensione_cartella_bytes(path, max_file=6000) / (1024 * 1024), 1)
+            risultati.append({"cartella": etichetta, "percorso": masked_p, "mb": mb})
     risultati.sort(key=lambda x: x["mb"], reverse=True)
     uso = psutil.disk_usage(unita_norm + "\\")
     return {
@@ -1256,49 +1462,38 @@ _GAMING_REG_SNAPSHOT: dict[tuple[str, str], tuple[bool, int | None]] = {}
 
 def _carica_gaming_state() -> dict:
     """Carica lo snapshot persistente della Gaming Mode da disco (se presente)."""
-    try:
-        if os.path.isfile(GAMING_STATE_FILE):
-            with open(GAMING_STATE_FILE, "r", encoding="utf-8") as f:
-                dati = json.load(f)
-                if isinstance(dati, dict):
-                    return dati
-    except Exception:
-        pass
-    return {}
+    return state_store.carica_json_file(GAMING_STATE_FILE)
 
 
 def _salva_gaming_state(stato: dict) -> None:
     """Salva lo snapshot persistente della Gaming Mode su disco (o rimuove il file se vuoto)."""
-    if not stato:
-        _rimuovi_gaming_state()
-        return
-    try:
-        os.makedirs(os.path.dirname(GAMING_STATE_FILE), exist_ok=True)
-        with open(GAMING_STATE_FILE, "w", encoding="utf-8") as f:
-            json.dump(stato, f, ensure_ascii=False, indent=2)
-    except Exception:
-        pass
+    state_store.salva_json_file(GAMING_STATE_FILE, stato, rimuovi_se_vuoto=True)
 
 
 def _rimuovi_gaming_state() -> None:
     """Elimina il file di snapshot della Gaming Mode se presente."""
-    try:
-        if os.path.isfile(GAMING_STATE_FILE):
-            os.remove(GAMING_STATE_FILE)
-    except Exception:
-        pass
+    state_store.rimuovi_file_sicuro(GAMING_STATE_FILE)
 
 
 _POWERCFG_OPTIMIZED_GUIDS: set[str] = set()
 
 
 def _ottimizza_piano_gaming(guid: str) -> list[str]:
-    """Applica il tuning fino via powercfg al piano Gaming (USB, PCIe, Disk Standby)."""
+    """Applica il tuning fino al piano Gaming (USB, PCIe, Disk Standby, Core Unpark) via powrprof.dll o powercfg."""
     if not guid or not _UUID_RE.fullmatch(guid):
         return []
     sub_real = getattr(subprocess.run, "__module__", "") == "subprocess"
     if sub_real and guid in _POWERCFG_OPTIMIZED_GUIDS:
         return [etichetta for etichetta, _, _, _ in _POWERCFG_GAMING_TWEAKS]
+
+    if sub_real:
+        applicati_w32 = []
+        for etichetta, sub_guid, setting_guid, valore in _POWERCFG_GAMING_TWEAKS:
+            if _imposta_valore_ac_win32(guid, sub_guid, setting_guid, int(valore)):
+                applicati_w32.append(etichetta)
+        if len(applicati_w32) == len(_POWERCFG_GAMING_TWEAKS):
+            _POWERCFG_OPTIMIZED_GUIDS.add(guid)
+            return applicati_w32
 
     def _run_tweak(item):
         etichetta, sub_guid, setting_guid, valore = item
@@ -1462,255 +1657,14 @@ _ANTICHEAT_MAI_TOCCARE = {
     "riotclientservices.exe", "riotclientux.exe", "riotclientuxrender.exe",
 }
 
-_NVAPI_FRL_FPS_ID = 0x10835002
-_NVAPI_IDS = {
-    "Init": 0x0150E828,
-    "CreateSession": 0x0694D52E,
-    "DestroySession": 0xDAD9CFF8,
-    "LoadSettings": 0x375DBD6B,
-    "SaveSettings": 0xFCBC7E14,
-    "GetBaseProfile": 0xDA8466A0,
-    "GetSetting": 0x73BF8338,
-    "SetSetting": 0x577DD202,
-    "DeleteProfileSetting": 0xE4A26362,
-}
-
-
-class _DEVMODEW(ctypes.Structure):
-    _fields_ = [
-        ("dmDeviceName", ctypes.c_wchar * 32),
-        ("dmSpecVersion", ctypes.c_uint16),
-        ("dmDriverVersion", ctypes.c_uint16),
-        ("dmSize", ctypes.c_uint16),
-        ("dmDriverExtra", ctypes.c_uint16),
-        ("dmFields", ctypes.c_uint32),
-        ("dmPositionX", ctypes.c_int32),
-        ("dmPositionY", ctypes.c_int32),
-        ("dmDisplayOrientation", ctypes.c_uint32),
-        ("dmDisplayFixedOutput", ctypes.c_uint32),
-        ("dmColor", ctypes.c_int16),
-        ("dmDuplex", ctypes.c_int16),
-        ("dmYResolution", ctypes.c_int16),
-        ("dmTTOption", ctypes.c_int16),
-        ("dmCollate", ctypes.c_int16),
-        ("dmFormName", ctypes.c_wchar * 32),
-        ("dmLogPixels", ctypes.c_uint16),
-        ("dmBitsPerPel", ctypes.c_uint32),
-        ("dmPelsWidth", ctypes.c_uint32),
-        ("dmPelsHeight", ctypes.c_uint32),
-        ("dmDisplayFlags", ctypes.c_uint32),
-        ("dmDisplayFrequency", ctypes.c_uint32),
-        ("dmICMMethod", ctypes.c_uint32),
-        ("dmICMIntent", ctypes.c_uint32),
-        ("dmMediaType", ctypes.c_uint32),
-        ("dmDitherType", ctypes.c_uint32),
-        ("dmReserved1", ctypes.c_uint32),
-        ("dmReserved2", ctypes.c_uint32),
-        ("dmPanningWidth", ctypes.c_uint32),
-        ("dmPanningHeight", ctypes.c_uint32),
-    ]
-
-
-class _NVDRS_BINARY_SETTING(ctypes.Structure):
-    _fields_ = [("valueLength", ctypes.c_uint32), ("valueData", ctypes.c_ubyte * 4096)]
-
-
-class _NVDRS_SETTING_UNION(ctypes.Union):
-    _fields_ = [
-        ("u32Value", ctypes.c_uint32),
-        ("binaryValue", _NVDRS_BINARY_SETTING),
-        ("wszValue", ctypes.c_uint16 * 2048),
-    ]
-
-
-class _NVDRS_SETTING(ctypes.Structure):
-    _fields_ = [
-        ("version", ctypes.c_uint32),
-        ("settingName", ctypes.c_uint16 * 2048),
-        ("settingId", ctypes.c_uint32),
-        ("settingType", ctypes.c_uint32),
-        ("settingLocation", ctypes.c_uint32),
-        ("isCurrentPredefined", ctypes.c_uint32),
-        ("isPredefinedValid", ctypes.c_uint32),
-        ("predefined", _NVDRS_SETTING_UNION),
-        ("current", _NVDRS_SETTING_UNION),
-    ]
-
-
-def info_monitor_principale() -> dict:
-    """Rileva risoluzione, refresh rate (Hz) e presenza di risoluzioni DSR/DLDSR sul monitor principale."""
-    try:
-        user32 = ctypes.windll.user32
-        dm_curr = _DEVMODEW()
-        dm_curr.dmSize = ctypes.sizeof(_DEVMODEW)
-        # ENUM_CURRENT_SETTINGS = -1
-        if not user32.EnumDisplaySettingsW(None, -1, ctypes.byref(dm_curr)):
-            return {"larghezza": 0, "altezza": 0, "refresh_hz": 0, "risoluzioni_dldsr": [], "dldsr_attivo": False}
-
-        w = int(dm_curr.dmPelsWidth)
-        h = int(dm_curr.dmPelsHeight)
-        hz = int(dm_curr.dmDisplayFrequency)
-        curr_pixels = w * h
-
-        superiori = set()
-        idx = 0
-        while idx < 512:
-            dm = _DEVMODEW()
-            dm.dmSize = ctypes.sizeof(_DEVMODEW)
-            if not user32.EnumDisplaySettingsW(None, idx, ctypes.byref(dm)):
-                break
-            mw, mh = int(dm.dmPelsWidth), int(dm.dmPelsHeight)
-            if mw * mh > curr_pixels:
-                superiori.add((mw, mh))
-            idx += 1
-
-        risoluzioni_sup = [f"{mw}x{mh}" for mw, mh in sorted(superiori)]
-        return {
-            "larghezza": w,
-            "altezza": h,
-            "refresh_hz": hz,
-            "risoluzioni_dldsr": risoluzioni_sup,
-            "dldsr_attivo": bool(risoluzioni_sup),
-        }
-    except Exception:
-        return {"larghezza": 0, "altezza": 0, "refresh_hz": 0, "risoluzioni_dldsr": [], "dldsr_attivo": False}
-
-
-_NVAPI_LOW_LATENCY_ID = 0x007BA09E   # PRERENDERLIMIT_ID: 1 = Low Latency On (1 frame)
-_NVAPI_POWER_MIZER_ID = 0x1057EB71   # PREFERRED_PSTATE_ID: 1 = Prefer Maximum Performance
-_NVAPI_DRS_CACHE_TTL_SEC = 30.0
-_NVAPI_DRS_CACHE: dict[tuple[int, ...], tuple[float, tuple[bool, dict[int, int | None]]]] = {}
-
-
 def _nvapi_drs_setting(setting_id: int, azione: str, valore: int | None = None) -> tuple[bool, int | None]:
-    """Legge ('get'), imposta ('set') o rimuove ('delete') un setting globale NVIDIA DRS via nvapi64.dll senza UAC."""
-    if azione in ("set", "delete"):
-        _NVAPI_DRS_CACHE.clear()
-    try:
-        nvapi = ctypes.WinDLL("nvapi64.dll")
-        qi = nvapi.nvapi_QueryInterface
-        qi.argtypes = [ctypes.c_uint32]
-        qi.restype = ctypes.c_void_p
-
-        ptrs = {k: qi(v) for k, v in _NVAPI_IDS.items()}
-        if not all(ptrs.values()):
-            return False, None
-
-        c_init = ctypes.CFUNCTYPE(ctypes.c_int)(ptrs["Init"])
-        c_create = ctypes.CFUNCTYPE(ctypes.c_int, ctypes.POINTER(ctypes.c_void_p))(ptrs["CreateSession"])
-        c_destroy = ctypes.CFUNCTYPE(ctypes.c_int, ctypes.c_void_p)(ptrs["DestroySession"])
-        c_load = ctypes.CFUNCTYPE(ctypes.c_int, ctypes.c_void_p)(ptrs["LoadSettings"])
-        c_save = ctypes.CFUNCTYPE(ctypes.c_int, ctypes.c_void_p)(ptrs["SaveSettings"])
-        c_base = ctypes.CFUNCTYPE(ctypes.c_int, ctypes.c_void_p, ctypes.POINTER(ctypes.c_void_p))(ptrs["GetBaseProfile"])
-        c_get = ctypes.CFUNCTYPE(ctypes.c_int, ctypes.c_void_p, ctypes.c_void_p, ctypes.c_uint32, ctypes.POINTER(_NVDRS_SETTING))(ptrs["GetSetting"])
-        c_set = ctypes.CFUNCTYPE(ctypes.c_int, ctypes.c_void_p, ctypes.c_void_p, ctypes.POINTER(_NVDRS_SETTING))(ptrs["SetSetting"])
-        c_del = ctypes.CFUNCTYPE(ctypes.c_int, ctypes.c_void_p, ctypes.c_void_p, ctypes.c_uint32)(ptrs["DeleteProfileSetting"])
-
-        if c_init() != 0:
-            return False, None
-        h_session = ctypes.c_void_p()
-        if c_create(ctypes.byref(h_session)) != 0:
-            return False, None
-        try:
-            if c_load(h_session) != 0:
-                return False, None
-            h_profile = ctypes.c_void_p()
-            if c_base(h_session, ctypes.byref(h_profile)) != 0:
-                return False, None
-
-            setting = _NVDRS_SETTING()
-            setting.version = ctypes.sizeof(_NVDRS_SETTING) | (1 << 16)
-
-            if azione == "get":
-                st = c_get(h_session, h_profile, setting_id, ctypes.byref(setting))
-                if st == 0:
-                    return True, int(setting.current.u32Value)
-                if st == -160:  # NVAPI_SETTING_NOT_FOUND
-                    return True, None
-                return False, None
-
-            if azione == "set":
-                u32_val = max(int(valore or 0), 0)
-                setting.settingId = setting_id
-                setting.settingType = 0
-                setting.current.u32Value = u32_val
-                if c_set(h_session, h_profile, ctypes.byref(setting)) != 0:
-                    return False, None
-                return c_save(h_session) == 0, u32_val
-
-            if azione == "delete":
-                st = c_del(h_session, h_profile, setting_id)
-                if st not in (0, -160):
-                    return False, None
-                return c_save(h_session) == 0, None
-
-            return False, None
-        finally:
-            c_destroy(h_session)
-    except Exception:
-        return False, None
+    """Facciata retrocompatibile per modules.nvapi_drs._nvapi_drs_setting."""
+    return _nvapi_drs._nvapi_drs_setting(setting_id, azione, valore, drs_cache=_NVAPI_DRS_CACHE)
 
 
 def _nvapi_drs_get_multi(setting_ids: tuple[int, ...]) -> tuple[bool, dict[int, int | None]]:
-    """Legge più setting globali NVIDIA DRS in una singola sessione nvapi64.dll (zero UAC)."""
-    if not setting_ids:
-        return True, {}
-    cache_key = tuple(setting_ids)
-    windll_real = getattr(ctypes.WinDLL, "__module__", "") == "ctypes"
-    if windll_real:
-        cached = _NVAPI_DRS_CACHE.get(cache_key)
-        if cached is not None and (time.monotonic() - cached[0]) < _NVAPI_DRS_CACHE_TTL_SEC:
-            ok_c, dict_c = cached[1]
-            return ok_c, dict(dict_c)
-    try:
-        nvapi = ctypes.WinDLL("nvapi64.dll")
-        qi = nvapi.nvapi_QueryInterface
-        qi.argtypes = [ctypes.c_uint32]
-        qi.restype = ctypes.c_void_p
-
-        chiavi_req = ("Init", "CreateSession", "DestroySession", "LoadSettings", "GetBaseProfile", "GetSetting")
-        ptrs = {k: qi(_NVAPI_IDS[k]) for k in chiavi_req}
-        if not all(ptrs.values()):
-            return False, {}
-
-        c_init = ctypes.CFUNCTYPE(ctypes.c_int)(ptrs["Init"])
-        c_create = ctypes.CFUNCTYPE(ctypes.c_int, ctypes.POINTER(ctypes.c_void_p))(ptrs["CreateSession"])
-        c_destroy = ctypes.CFUNCTYPE(ctypes.c_int, ctypes.c_void_p)(ptrs["DestroySession"])
-        c_load = ctypes.CFUNCTYPE(ctypes.c_int, ctypes.c_void_p)(ptrs["LoadSettings"])
-        c_base = ctypes.CFUNCTYPE(ctypes.c_int, ctypes.c_void_p, ctypes.POINTER(ctypes.c_void_p))(ptrs["GetBaseProfile"])
-        c_get = ctypes.CFUNCTYPE(
-            ctypes.c_int, ctypes.c_void_p, ctypes.c_void_p, ctypes.c_uint32, ctypes.POINTER(_NVDRS_SETTING)
-        )(ptrs["GetSetting"])
-
-        if c_init() != 0:
-            return False, {}
-        h_session = ctypes.c_void_p()
-        if c_create(ctypes.byref(h_session)) != 0:
-            return False, {}
-        try:
-            if c_load(h_session) != 0:
-                return False, {}
-            h_profile = ctypes.c_void_p()
-            if c_base(h_session, ctypes.byref(h_profile)) != 0:
-                return False, {}
-
-            risultati: dict[int, int | None] = {}
-            for sid in setting_ids:
-                setting = _NVDRS_SETTING()
-                setting.version = ctypes.sizeof(_NVDRS_SETTING) | (1 << 16)
-                st = c_get(h_session, h_profile, sid, ctypes.byref(setting))
-                if st == 0:
-                    risultati[sid] = int(setting.current.u32Value)
-                elif st == -160:  # NVAPI_SETTING_NOT_FOUND
-                    risultati[sid] = None
-            out = (bool(risultati) or len(setting_ids) == 0, risultati)
-            if windll_real:
-                _NVAPI_DRS_CACHE[cache_key] = (time.monotonic(), (out[0], dict(risultati)))
-            return out
-        finally:
-            c_destroy(h_session)
-    except Exception:
-        return False, {}
+    """Facciata retrocompatibile per modules.nvapi_drs._nvapi_drs_get_multi."""
+    return _nvapi_drs._nvapi_drs_get_multi(setting_ids, drs_cache=_NVAPI_DRS_CACHE)
 
 
 def _nvapi_drs_frl_fps(azione: str, valore: int | None = None) -> tuple[bool, int | None]:
@@ -1822,7 +1776,9 @@ def applica_fps_cap_gaming(monitor_info: dict | None = None) -> dict:
     if hz < 35:
         return {"applicato": False, "target_fps": 0, "refresh_hz": hz, "messaggio": ""}
 
-    target_fps = max(hz - FPS_CAP_MARGIN_HZ, FPS_CAP_MIN)
+    margin_hz = int(getattr(_cfg_mod, "FPS_CAP_MARGIN_HZ", FPS_CAP_MARGIN_HZ))
+    min_fps = int(getattr(_cfg_mod, "FPS_CAP_MIN", FPS_CAP_MIN))
+    target_fps = max(hz - margin_hz, min_fps)
     ok_get, prev_val = _nvapi_drs_frl_fps("get")
     if not ok_get:
         return {"applicato": False, "target_fps": target_fps, "refresh_hz": hz, "messaggio": ""}
@@ -1844,7 +1800,7 @@ def applica_fps_cap_gaming(monitor_info: dict | None = None) -> dict:
         "applicato": True,
         "target_fps": target_fps,
         "refresh_hz": hz,
-        "messaggio": f"Limite FPS NVIDIA (Max Frame Rate): {target_fps} FPS (monitor principale {res_str}, margine -{FPS_CAP_MARGIN_HZ} Hz).",
+        "messaggio": f"Limite FPS NVIDIA (Max Frame Rate): {target_fps} FPS (monitor principale {res_str}, margine -{margin_hz} Hz).",
     }
 
 
@@ -1879,25 +1835,6 @@ def disattiva_fps_cap_gaming() -> dict:
     if ok:
         return {"eseguito": True, "messaggio": "Limite FPS NVIDIA (Max Frame Rate) disattivato ○."}
     return {"eseguito": False, "messaggio": "Impossibile disattivare il Limite FPS NVIDIA (NVAPI non disponibile)."}
-
-
-def apri_pannello_nvidia() -> bool:
-    """Apre il Pannello di Controllo NVIDIA in modo sicuro (senza shell)."""
-    try:
-        subprocess.Popen(
-            ["explorer.exe", r"shell:AppsFolder\NVIDIACorp.NVIDIAControlPanel_56jybvy8sckqj!NVIDIACorp.NVIDIAControlPanel"],
-            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, creationflags=NO_WINDOW
-        )
-        return True
-    except Exception:
-        try:
-            nvcpl = r"C:\Program Files\NVIDIA Corporation\Control Panel Client\nvcplui.exe"
-            if os.path.exists(nvcpl):
-                subprocess.Popen([nvcpl], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-                return True
-        except Exception:
-            pass
-    return False
 
 
 def imposta_priorita_background_gaming(bassa: bool) -> list[str]:
@@ -1948,10 +1885,7 @@ class _TOKEN_PRIVILEGES(ctypes.Structure):
 
 def e_amministratore() -> bool:
     """Verifica se il processo corrente dispone di privilegi di Amministratore su Windows."""
-    try:
-        return bool(ctypes.windll.shell32.IsUserAnAdmin())
-    except Exception:
-        return False
+    return state_store.e_amministratore()
 
 
 def esegui_comando_elevato(
@@ -1965,22 +1899,14 @@ def esegui_comando_elevato(
 
     Restituisce (successo, usato_uac, dettaglio).
     """
-    if e_amministratore():
-        res = subprocess.run(
-            [eseguibile, *argomenti],
-            capture_output=True,
-            text=True,
-            encoding="cp850",
-            errors="ignore",
-            timeout=timeout,
-            cwd=cwd,
-            creationflags=NO_WINDOW,
-        )
-        dettaglio = (res.stderr or res.stdout or "").strip()
-        return res.returncode == 0, False, dettaglio
-
-    ret = ctypes.windll.shell32.ShellExecuteW(None, "runas", eseguibile, parametri_uac, cwd, 0)
-    return ret > 32, True, "" if ret > 32 else "annullato"
+    return state_store.esegui_comando_elevato(
+        eseguibile,
+        argomenti,
+        parametri_uac,
+        cwd=cwd,
+        timeout=timeout,
+        is_admin_fn=e_amministratore,
+    )
 
 
 def leggi_timer_resolution_ms() -> float | None:
@@ -2022,6 +1948,10 @@ def imposta_timer_resolution_gaming(attiva: bool) -> dict:
                 ctypes.windll.winmm.timeBeginPeriod(1)
             elif _TIMER_RES_ACTIVE:
                 ctypes.windll.winmm.timeEndPeriod(1)
+        except Exception:
+            pass
+        try:
+            imposta_ignore_timer_resolution_corrente(bool(attiva))
         except Exception:
             pass
 
@@ -2216,8 +2146,11 @@ def pulisci_standby_list_ram(consenti_uac: bool = True) -> dict:
         return {"eseguito": False, "messaggio": f"Errore durante la pulizia Standby List: {e}"}
 
 
+_ISLC_PURGE_COOLDOWN_SEC = 45.0
+
+
 def avvia_guardiano_islc() -> bool:
-    """Avvia il guardiano automatico stile ISLC in background (solo se Admin): svuota Standby List oltre soglia durante la Gaming Mode."""
+    """Avvia il guardiano automatico stile ISLC in background (solo se Admin): svuota Standby List oltre soglia con cooldown anti-thrash."""
     global _ISLC_STOP_EVENT, _ISLC_THREAD
     if not e_amministratore():
         return False
@@ -2227,13 +2160,18 @@ def avvia_guardiano_islc() -> bool:
     _ISLC_STOP_EVENT = stop_ev
 
     def _loop_islc():
+        ultimo_purge = 0.0
         while not stop_ev.wait(timeout=ISLC_POLL_INTERVAL_SEC):
             try:
+                now = time.monotonic()
+                if (now - ultimo_purge) < _ISLC_PURGE_COOLDOWN_SEC:
+                    continue
                 mem = leggi_memoria_standby()
                 sb = mem.get("standby_mb")
                 fr = mem.get("free_mb")
                 if sb is not None and fr is not None and sb >= ISLC_STANDBY_THRESHOLD_MB and fr <= ISLC_FREE_THRESHOLD_MB:
-                    _svuota_standby_list_in_process()
+                    if _svuota_standby_list_in_process():
+                        ultimo_purge = time.monotonic()
             except Exception:
                 pass
 
@@ -2271,8 +2209,52 @@ def _formatta_ram_liberata(byte_count: int) -> str:
     return f"{mb:.1f} MB"
 
 
+_THROTTLED_SAFE_PIDS: set[int] = set()
+
+
+def _imposta_piano_energetico(guid: str) -> None:
+    """Attiva un piano energetico Windows usando PowerSetActiveScheme in-process o powercfg come fallback."""
+    if getattr(subprocess.run, "__module__", "") == "subprocess" and _imposta_piano_attivo_win32(guid):
+        return
+    subprocess.run(
+        ["powercfg", "/setactive", guid],
+        stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=5, creationflags=NO_WINDOW
+    )
+
+
+def _throttle_safe_background_apps(bassa: bool) -> list[str]:
+    """Applica o ripristina BELOW_NORMAL + EcoQoS sui processi SAFE_TO_CLOSE quando si sceglie di non chiuderli."""
+    bloccati = PROTECTED_PROCESSES | _PROCESSI_SISTEMA_PROTETTI | _ANTICHEAT_MAI_TOCCARE
+    modificati: set[str] = set()
+    if bassa:
+        safe_set = {s.lower() for s in SAFE_TO_CLOSE}
+        for p in psutil.process_iter(["pid", "name"]):
+            try:
+                nome = p.info.get("name") or ""
+                nl = nome.lower()
+                pid = p.info.get("pid")
+                if not nome or not pid or nl in bloccati or nl not in safe_set:
+                    continue
+                p.nice(psutil.BELOW_NORMAL_PRIORITY_CLASS)
+                imposta_efficiency_mode_processo(pid, abilita=True)
+                _THROTTLED_SAFE_PIDS.add(int(pid))
+                modificati.add(nome)
+            except (psutil.NoSuchProcess, psutil.AccessDenied, OSError):
+                pass
+        return sorted(modificati)
+
+    for pid in list(_THROTTLED_SAFE_PIDS):
+        try:
+            psutil.Process(pid).nice(psutil.NORMAL_PRIORITY_CLASS)
+            imposta_efficiency_mode_processo(pid, abilita=False)
+        except (psutil.NoSuchProcess, psutil.AccessDenied, OSError):
+            pass
+    _THROTTLED_SAFE_PIDS.clear()
+    return []
+
+
 def attiva_modalita_prestazioni() -> str:
-    """Attiva il piano energetico Gaming con tuning USB/PCIe/Disk, ottimizzazioni HKCU, priorità ridotta dell'app e chiusura sicura delle app background."""
+    """Attiva il piano energetico Gaming con tuning USB/PCIe/Disk, ottimizzazioni HKCU, priorità ridotta dell'app e chiusura/throttle delle app background."""
     guid_eccellenti = _trova_o_crea_prestazioni_eccellenti()
     if guid_eccellenti:
         guid_attivo = guid_eccellenti
@@ -2292,13 +2274,11 @@ def attiva_modalita_prestazioni() -> str:
             _salva_gaming_state(stato)
 
     tuning_piano = _ottimizza_piano_gaming(guid_attivo)
-    subprocess.run(
-        ["powercfg", "/setactive", guid_attivo],
-        stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=5, creationflags=NO_WINDOW
-    )
+    _imposta_piano_energetico(guid_attivo)
 
-    ottimizzazioni_reg = applica_ottimizzazioni_registro_gaming()
+    # Salva lo snapshot originale di Game Mode / DirectXUserGlobalSettings PRIMA delle modifiche HKCU
     game_mode_msg = attiva_game_mode_windows()
+    ottimizzazioni_reg = applica_ottimizzazioni_registro_gaming()
     fps_cap = applica_fps_cap_gaming()
     nv_tuning = applica_tuning_nvidia_gaming()
     timer_res = imposta_timer_resolution_gaming(True)
@@ -2317,6 +2297,7 @@ def attiva_modalita_prestazioni() -> str:
     chiusi = set()
     terminati_procs = []
     rss_chiusi_bytes = 0
+    throttled_safe: list[str] = []
 
     if chiudi_bg:
         for p in psutil.process_iter(['name', 'memory_info']):
@@ -2336,6 +2317,8 @@ def attiva_modalita_prestazioni() -> str:
                     chiusi.add(nome)
             except (psutil.NoSuchProcess, psutil.AccessDenied):
                 pass
+    else:
+        throttled_safe = _throttle_safe_background_apps(True)
 
     if terminati_procs:
         try:
@@ -2345,6 +2328,7 @@ def attiva_modalita_prestazioni() -> str:
 
     ram_dopo = psutil.virtual_memory().used
     ram_liberata = max(max(ram_prima - ram_dopo, 0), rss_chiusi_bytes)
+    invalida_cache_stato_gaming()
 
     righe = [f"Piano '{nome_piano}' attivato."]
     if tuning_piano:
@@ -2369,6 +2353,8 @@ def attiva_modalita_prestazioni() -> str:
             f"Processi chiusi: {', '.join(sorted(chiusi)) if chiusi else 'Nessuno'} "
             f"| RAM liberata: {_formatta_ram_liberata(ram_liberata)}."
         )
+    elif throttled_safe:
+        righe.append(f"App background mantenute in EcoQoS + BELOW_NORMAL: {', '.join(throttled_safe)}.")
     if throttled:
         righe.append(f"Priorità CPU ridotta (BELOW_NORMAL): {', '.join(throttled)}.")
     if auto_boost.get("messaggio"):
@@ -2390,10 +2376,7 @@ def ripristina_modalita_bilanciata() -> str:
         target_guid = "381b4222-f694-41f0-9685-ff5bb260df2e"
         target_nome = "Bilanciato"
 
-    subprocess.run(
-        ["powercfg", "/setactive", target_guid],
-        stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=5, creationflags=NO_WINDOW
-    )
+    _imposta_piano_energetico(target_guid)
     ripristinati = ripristina_ottimizzazioni_registro_gaming()
     ripristina_game_mode_windows()
     extra_fps = ripristina_fps_cap_gaming()
@@ -2403,6 +2386,7 @@ def ripristina_modalita_bilanciata() -> str:
     ferma_guardiano_islc()
     imposta_priorita_processo_corrente(False)
     imposta_priorita_background_gaming(False)
+    _throttle_safe_background_apps(False)
     boost_rest = applica_boost_processi_gioco(False)
     extra_boost = f" {boost_rest['messaggio']}" if boost_rest.get("messaggio") else ""
 
@@ -2410,6 +2394,7 @@ def ripristina_modalita_bilanciata() -> str:
     stato.pop("prev_power_guid", None)
     stato.pop("prev_power_nome", None)
     _salva_gaming_state(stato)
+    invalida_cache_stato_gaming()
 
     extra_reg = f" Ripristinate {ripristinati} impostazioni Windows (notifiche/GameBar)." if ripristinati else ""
     return (
@@ -2789,6 +2774,7 @@ def attiva_ottimizzazione_rete() -> str:
             stato = _carica_gaming_state()
             stato["net_tuning_snapshot"] = snapshot
             _salva_gaming_state(stato)
+            invalida_cache_stato_gaming()
             n_if = len(snapshot.get("interfaces") or {})
             tag = "UAC confermato" if usato_uac else "eseguito come Admin, zero UAC"
             return (
@@ -2818,6 +2804,7 @@ def ripristina_ottimizzazione_rete() -> str:
             if "net_tuning_snapshot" in stato:
                 stato.pop("net_tuning_snapshot", None)
                 _salva_gaming_state(stato)
+            invalida_cache_stato_gaming()
             tag = "UAC confermato" if usato_uac else "eseguito come Admin, zero UAC"
             return f"Net Tuning ripristinato ai valori Windows predefiniti ({tag}) ○."
         if usato_uac:
@@ -2874,23 +2861,25 @@ def stato_ottimizzazioni_gaming(usa_cache: bool = False) -> dict:
         fps_cap = frl_val if (ok_frl and isinstance(frl_val, int) and frl_val > 0) else None
         nv_tune = stato_tuning_nvidia_gaming()
 
-    stati_svc = _stato_servizi_dettaglio(GAMING_PAUSABLE_SERVICES)
+    stati_svc = _leggi_con_cache_gaming(
+        "stati_svc", lambda: _stato_servizi_dettaglio(GAMING_PAUSABLE_SERVICES), usa_cache
+    )
     tot_svc = len(GAMING_PAUSABLE_SERVICES)
     in_pausa = [s for s, st in stati_svc.items() if st == "stopped"]
     attivi = [s for s, st in stati_svc.items() if st == "running"]
 
-    hags = _leggi_hags_attivo()
-    physx_auto = _leggi_physx_auto()
-    vbs_info = _leggi_stato_vbs_hvci()
+    hags = _leggi_con_cache_gaming("hags", _leggi_hags_attivo, usa_cache)
+    physx_auto = _leggi_con_cache_gaming("physx", _leggi_physx_auto, usa_cache)
+    vbs_info = _leggi_con_cache_gaming("vbs", _leggi_stato_vbs_hvci, usa_cache)
     vbs_on = vbs_info.get("attivo")
     lhm_sec = _leggi_con_cache_gaming("lhm_sec", stato_sicurezza_lhm, usa_cache)
     lhm_locked = bool(lhm_sec.get("protetto_firewall"))
-    net_tune = stato_ottimizzazione_rete()
+    net_tune = _leggi_con_cache_gaming("net_tune", stato_ottimizzazione_rete, usa_cache)
     net_opt = bool(net_tune.get("attivo"))
     if getattr(stato_win_gaming_tuning, "__module__", "") == "modules.win_gaming_tuning":
-        win_g = stato_win_gaming_tuning(includi_msi=False)
+        win_g = _leggi_con_cache_gaming("win_g", lambda: stato_win_gaming_tuning(includi_msi=False), usa_cache)
     else:
-        win_g = stato_win_gaming_tuning()
+        win_g = _leggi_con_cache_gaming("win_g", stato_win_gaming_tuning, usa_cache)
     win_g_opt = bool(win_g.get("attivo"))
     mon = _leggi_con_cache_gaming("monitor", info_monitor_principale, usa_cache)
     dldsr_on = bool(mon.get("dldsr_attivo", False))
@@ -3067,6 +3056,7 @@ def pausa_servizi_gaming(servizi: list[str] | None = None) -> str:
             stato["servizi_in_pausa"] = _servizi_salvati_da_riavviare()
             stato["servizi_start_type"] = start_types
             _salva_gaming_state(stato)
+            invalida_cache_stato_gaming()
             tag = "UAC confermato" if usato_uac else "eseguito come Admin, zero UAC"
             return (
                 f"Servizi messi in pausa e bloccati contro il riavvio automatico ({tag}): "
@@ -3124,6 +3114,7 @@ def riavvia_servizi_gaming(servizi: list[str] | None = None) -> str:
             else:
                 stato.pop("servizi_start_type", None)
             _salva_gaming_state(stato)
+            invalida_cache_stato_gaming()
             tag = "UAC confermato" if usato_uac else "eseguito come Admin, zero UAC"
             return f"Servizi Windows ripristinati e riavviati ({tag}): {', '.join(da_riavviare)} ○."
         if usato_uac:
@@ -3215,6 +3206,7 @@ def esegui_batch_ripristino_gaming(
             if fa_def:
                 stato.pop("defender_scan_snapshot", None)
             _salva_gaming_state(stato)
+            invalida_cache_stato_gaming()
             prefix = (
                 "Batch ripristino UAC confermato (1 solo prompt)"
                 if usato_uac
@@ -3342,6 +3334,7 @@ def esegui_batch_uac_gaming(
                 salva_stato = True
             if salva_stato:
                 _salva_gaming_state(stato)
+            invalida_cache_stato_gaming()
             prefix = (
                 "Batch UAC (User Account Control) confermato (1 solo prompt)"
                 if usato_uac
@@ -3394,6 +3387,7 @@ def abilita_hags() -> str:
     try:
         ok, usato_uac, dettaglio = esegui_comando_elevato("reg.exe", args, parametri)
         if ok:
+            invalida_cache_stato_gaming()
             tag = "UAC confermato" if usato_uac else "eseguito come Admin, zero UAC"
             return (
                 f"HAGS abilitato nel registro di Windows ({tag}). "
@@ -3425,6 +3419,7 @@ def disabilita_hags() -> str:
     try:
         ok, usato_uac, dettaglio = esegui_comando_elevato("reg.exe", args, parametri)
         if ok:
+            invalida_cache_stato_gaming()
             tag = "UAC confermato" if usato_uac else "eseguito come Admin, zero UAC"
             return (
                 f"HAGS disabilitato nel registro di Windows ({tag}). "
@@ -3583,11 +3578,12 @@ def diagnostica_pre_partita(ram_info: dict | None = None, dischi_info: dict | No
             avvisi.append(f"Ping elevato verso 1.1.1.1 ({ping['stato']}): possibile congestione di rete.")
 
     # 3. Spazio critico su C: e dischi meccanici HDD con Windows Search attivo
+    disk_crit_thr = int(getattr(_cfg_mod, "DISK_CRIT", DISK_CRIT))
     try:
         uso_c = psutil.disk_usage("C:\\")
-        if uso_c.percent >= DISK_CRIT:
+        if uso_c.percent >= disk_crit_thr:
             liberi_gb = round(uso_c.free / (1024**3), 1)
-            avvisi.append(f"Disco C: quasi pieno ({uso_c.percent}%, {liberi_gb} GB liberi): gli SSD rallentano oltre il {DISK_CRIT}%.")
+            avvisi.append(f"Disco C: quasi pieno ({uso_c.percent}%, {liberi_gb} GB liberi): gli SSD rallentano oltre il {disk_crit_thr}%.")
     except Exception:
         pass
 
@@ -3602,8 +3598,9 @@ def diagnostica_pre_partita(ram_info: dict | None = None, dischi_info: dict | No
             "mettere in pausa l'indicizzazione riduce drasticamente i picchi di disco e CPU."
         )
 
-    # 4. Temperature GPU / CPU già alte prima di iniziare
-    if "errore" not in gpu and gpu.get("temperatura_num", 0) >= GPU_TEMP_WARN:
+    # 4. Temperature GPU / CPU già alte prima di iniziare e cap CPU / Accelerazione Mouse
+    gpu_warn_thr = int(getattr(_cfg_mod, "GPU_TEMP_WARN", GPU_TEMP_WARN))
+    if "errore" not in gpu and gpu.get("temperatura_num", 0) >= gpu_warn_thr:
         avvisi.append(f"Temperatura GPU già alta prima del gioco ({gpu['temperatura_c']}).")
 
     temp_cpu_str = sensori_cpu.get("temperatura_c", "")
@@ -3615,6 +3612,19 @@ def diagnostica_pre_partita(ram_info: dict | None = None, dischi_info: dict | No
                 avvisi.append(f"Temperatura CPU già alta prima del gioco ({temp_cpu_str}).")
         except ValueError:
             pass
+
+    max_cpu_pct = leggi_max_processor_state_ac_win32()
+    if isinstance(max_cpu_pct, int) and 0 < max_cpu_pct < 100:
+        avvisi.append(
+            f"Stato massimo processore limitato al {max_cpu_pct}% (Turbo Boost CPU disattivato): "
+            "portarlo al 100% nel piano energetico migliora le prestazioni in gioco."
+        )
+
+    if leggi_accelerazione_mouse_windows() is True:
+        avvisi.append(
+            "Accelerazione mouse Windows ('Aumenta precisione puntatore') attiva: "
+            "disattivala nelle impostazioni del mouse per mira 1:1 negli FPS."
+        )
 
     # 5. RAM (Single Channel o frequenza base JEDEC / XMP spento) e launcher secondari aperti
     if ram_hw.get("modalita_canale") == "Single Channel":
@@ -3713,21 +3723,7 @@ def pulisci_file_temporanei() -> str:
 
 def _dimensione_dir_mb(percorso: str, max_file: int = 6000) -> float:
     """Calcola la dimensione approssimativa (in MB) di una cartella limitando il numero di file scansionati."""
-    tot_bytes = 0
-    contati = 0
-    try:
-        for radice, _, files in os.walk(percorso):
-            for f in files:
-                contati += 1
-                if contati > max_file:
-                    return tot_bytes / (1024 * 1024)
-                try:
-                    tot_bytes += os.path.getsize(os.path.join(radice, f))
-                except OSError:
-                    pass
-    except Exception:
-        pass
-    return tot_bytes / (1024 * 1024)
+    return _dimensione_cartella_bytes(percorso, max_file=max_file) / (1024 * 1024)
 
 
 def _cartelle_cache_mirate_c() -> list[tuple[str, str, str]]:

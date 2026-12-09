@@ -10,11 +10,11 @@ import threading
 import time
 import tkinter as tk
 from tkinter import messagebox, scrolledtext
-import webbrowser
 import psutil
 from config import settings as config
 from modules import installer, lhm_sensors, tools
 from modules.ai_agent import GeminiAgent
+from modules.settings_dialog import SettingsDialog
 from modules.tray import WindowsTrayIcon
 
 
@@ -61,16 +61,23 @@ class _RichTelemetryRow(tk.Frame):
         self._text = text
         self._fg = fg
         self._segments: list[tuple[str, str]] = [(text, fg)] if text else []
+        self._rendered_segments: list[tuple[str, str]] = []
         self._labels: list[tk.Label] = []
         self._render()
 
     def set_segments(self, segments: list[tuple[str, str]], summary_fg: str | None = None):
-        self._segments = [(t, c) for t, c in segments if t]
-        self._text = "".join(t for t, _ in self._segments)
+        new_segments = [(t, c) for t, c in segments if t]
         if summary_fg is not None:
-            self._fg = summary_fg
-        elif self._segments:
-            self._fg = self._segments[0][1]
+            new_fg = summary_fg
+        elif new_segments:
+            new_fg = new_segments[0][1]
+        else:
+            new_fg = self._fg
+        if new_segments == self._segments and new_fg == self._fg:
+            return
+        self._segments = new_segments
+        self._text = "".join(t for t, _ in self._segments)
+        self._fg = new_fg
         self._render()
 
     def _render(self):
@@ -80,8 +87,10 @@ class _RichTelemetryRow(tk.Frame):
             self._labels.append(lbl)
         while len(self._labels) > len(self._segments):
             self._labels.pop().destroy()
-        for lbl, (txt, col) in zip(self._labels, self._segments):
-            lbl.config(text=txt, fg=col)
+        for idx, (lbl, seg) in enumerate(zip(self._labels, self._segments)):
+            if idx >= len(self._rendered_segments) or self._rendered_segments[idx] != seg:
+                lbl.config(text=seg[0], fg=seg[1])
+        self._rendered_segments = list(self._segments)
 
     def config(self, **kwargs):
         if "text" in kwargs or "fg" in kwargs:
@@ -178,7 +187,11 @@ class PCAgentGUI:
             self.gaming_grid_frame.columnconfigure(_col, weight=1, uniform="gaming_badge")
         self.gaming_badges = {}
         self.gaming_badge_meta = {}
+        self._gaming_badge_rendered: dict[str, tuple[str, str, str]] = {}
         self._badge_tooltip_win = None
+        self._azioni_lock = threading.Lock()
+        self._azioni_attive: set[str] = set()
+        self._hw_info_cache: dict | None = None
         self.lbl_gaming_status = tk.Label(
             row5, text="Gaming: rilevamento stato...", bg="#141414", fg="#9e9e9e",
             font=("Consolas", 9, "bold"), anchor="w"
@@ -193,35 +206,35 @@ class PCAgentGUI:
             btn_frame, text="Top Process", bg="#2d2d30", fg="#ffffff",
             activebackground="#3e3e42", activeforeground="#ffffff",
             relief=tk.FLAT, padx=10, pady=5,
-            command=lambda: threading.Thread(target=self.azione_stato_locale, daemon=True).start()
+            command=lambda: self._avvia_azione_unica("stato", self.azione_stato_locale)
         ).pack(side=tk.LEFT, padx=4)
 
         tk.Button(
             btn_frame, text="Storage", bg="#2d2d30", fg="#ffffff",
             activebackground="#3e3e42", activeforeground="#ffffff",
             relief=tk.FLAT, padx=10, pady=5,
-            command=lambda: threading.Thread(target=self.azione_dischi_locale, daemon=True).start()
+            command=lambda: self._avvia_azione_unica("dischi", self.azione_dischi_locale)
         ).pack(side=tk.LEFT, padx=4)
 
         tk.Button(
             btn_frame, text="Ram Detail", bg="#2d2d30", fg="#ffffff",
             activebackground="#3e3e42", activeforeground="#ffffff",
             relief=tk.FLAT, padx=10, pady=5,
-            command=lambda: threading.Thread(target=self.azione_ram_locale, daemon=True).start()
+            command=lambda: self._avvia_azione_unica("ram", self.azione_ram_locale)
         ).pack(side=tk.LEFT, padx=4)
 
         tk.Button(
             btn_frame, text="StartUp App", bg="#2d2d30", fg="#ffffff",
             activebackground="#3e3e42", activeforeground="#ffffff",
             relief=tk.FLAT, padx=10, pady=5,
-            command=lambda: threading.Thread(target=self.azione_avvio_locale, daemon=True).start()
+            command=lambda: self._avvia_azione_unica("avvio", self.azione_avvio_locale)
         ).pack(side=tk.LEFT, padx=4)
 
         self.btn_gaming = tk.Button(
             btn_frame, text="Gaming Mode", bg="#2d2d30", fg="#ffffff",
             activebackground="#3e3e42", activeforeground="#ffffff",
             relief=tk.FLAT, padx=10, pady=5,
-            command=lambda: threading.Thread(target=self.azione_gaming_locale, daemon=True).start()
+            command=lambda: self._avvia_azione_unica("mode", self.azione_gaming_locale)
         )
         self.btn_gaming.pack(side=tk.LEFT, padx=4)
 
@@ -229,7 +242,7 @@ class PCAgentGUI:
             btn_frame, text="Balance Mode", bg="#2d2d30", fg="#ffffff",
             activebackground="#3e3e42", activeforeground="#ffffff",
             relief=tk.FLAT, padx=10, pady=5,
-            command=lambda: threading.Thread(target=self.azione_bilanciato_locale, daemon=True).start()
+            command=lambda: self._avvia_azione_unica("mode", self.azione_bilanciato_locale)
         )
         self.btn_bilanciato.pack(side=tk.LEFT, padx=4)
 
@@ -317,8 +330,8 @@ class PCAgentGUI:
                 tooltip="PC Agent AI — Windows Monitor & Optimizer",
                 icon_path=os.path.join(config.BASE_DIR, "doc", "assets", "icon.ico"),
                 on_show=lambda: self.root.after(0, self.mostra_da_tray),
-                on_gaming=lambda: threading.Thread(target=self.azione_gaming_locale, daemon=True).start(),
-                on_balance=lambda: threading.Thread(target=self.azione_bilanciato_locale, daemon=True).start(),
+                on_gaming=lambda: self._avvia_azione_unica("mode", self.azione_gaming_locale),
+                on_balance=lambda: self._avvia_azione_unica("mode", self.azione_bilanciato_locale),
                 on_exit=lambda: self.root.after(0, self.esci_applicazione),
             )
             self.tray.start()
@@ -330,6 +343,23 @@ class PCAgentGUI:
         psutil.cpu_percent(interval=None)
         threading.Thread(target=self._carica_info_hw, daemon=True).start()
         threading.Thread(target=self._loop_telemetria, daemon=True).start()
+
+    def _avvia_azione_unica(self, chiave: str, fn) -> bool:
+        """Avvia un'azione locale in background impedendo esecuzioni concorrenti sullo stesso gruppo."""
+        with self._azioni_lock:
+            if chiave in self._azioni_attive:
+                return False
+            self._azioni_attive.add(chiave)
+
+        def _runner():
+            try:
+                fn()
+            finally:
+                with self._azioni_lock:
+                    self._azioni_attive.discard(chiave)
+
+        threading.Thread(target=_runner, daemon=True).start()
+        return True
 
     def nascondi_in_tray(self):
         """Nasconde la finestra principale riducendola nella System Tray e comprime la RAM di PC Agent AI."""
@@ -424,15 +454,20 @@ class PCAgentGUI:
             righe = ["  |  ".join(voci[i:i + 2]) for i in range(0, len(voci), 2)]
             return "\n".join(righe)
 
+        cached_ram_valida = None
         if getattr(tools.info_banchi_ram, "__module__", "") == "modules.tools":
-            cached_ram = tools.carica_hw_cache().get("ram_info")
+            hw_cache = tools.carica_hw_cache()
+            cached_ram = hw_cache.get("ram_info")
+            ram_tot_match = hw_cache.get("ram_total_bytes") == int(psutil.virtual_memory().total)
             if isinstance(cached_ram, dict) and cached_ram.get("banchi"):
                 self.ram_info_hw = cached_ram
                 txt_cached = _formatta_banchi(cached_ram)
                 self.root.after(0, lambda t=txt_cached: self.lbl_ram_banchi.config(text=t))
+                if ram_tot_match:
+                    cached_ram_valida = cached_ram
 
         def _task_ram():
-            return tools.info_banchi_ram()
+            return cached_ram_valida if cached_ram_valida is not None else tools.info_banchi_ram()
 
         def _task_lhm():
             msgs: list[str] = []
@@ -475,13 +510,14 @@ class PCAgentGUI:
             self.root.after(0, lambda: self.lbl_footer.config(text=testo_footer))
 
             gpu_info = tools.monitora_gpu()
+            self._hw_info_cache = {
+                "windows": info.get("windows"),
+                "cpu": tools.info_cpu_nome(),
+                "gpu": gpu_info.get("gpu") if isinstance(gpu_info, dict) else None,
+            }
             self.agent = GeminiAgent(
                 confirm_callback=self._chiedi_conferma_utente,
-                hw_info={
-                    "windows": info.get("windows"),
-                    "cpu": tools.info_cpu_nome(),
-                    "gpu": gpu_info.get("gpu") if isinstance(gpu_info, dict) else None,
-                },
+                hw_info=self._hw_info_cache,
                 lazy=True,
             )
             if self.agent.errore_init:
@@ -550,8 +586,12 @@ class PCAgentGUI:
                     lbl.bind("<Leave>", lambda _e, b_id=bid, w=lbl: self._on_gaming_badge_leave(b_id, w))
                     lbl.bind("<Button-1>", lambda _e, b_id=bid: self._on_gaming_badge_click(b_id))
                     self.gaming_badges[bid] = lbl
+                    self._gaming_badge_rendered[bid] = (b["testo"], bg_col, fg_col)
                 else:
-                    lbl.config(text=b["testo"], bg=bg_col, fg=fg_col)
+                    stato_vis = (b["testo"], bg_col, fg_col)
+                    if self._gaming_badge_rendered.get(bid) != stato_vis:
+                        lbl.config(text=b["testo"], bg=bg_col, fg=fg_col)
+                        self._gaming_badge_rendered[bid] = stato_vis
         else:
             if self.lbl_gaming_status is not None:
                 self.lbl_gaming_status.grid(row=0, column=0, sticky="w", padx=4)
@@ -614,208 +654,175 @@ class PCAgentGUI:
         self._nascondi_tooltip_badge()
         threading.Thread(target=self._toggle_gaming_badge, args=(bid,), daemon=True).start()
 
-    def _toggle_gaming_badge(self, bid: str):
-        """Attiva o disattiva la singola ottimizzazione cliccata sulla barra Gaming."""
-        is_admin = tools.e_amministratore()
-        uac_refresh = False
-        msg = ""
+    def _toggle_badge_fps(self, _is_admin: bool) -> tuple[str, bool]:
+        ok_frl, frl_val = tools._nvapi_drs_frl_fps("get")
+        if ok_frl and isinstance(frl_val, int) and frl_val > 0:
+            return tools.disattiva_fps_cap_gaming().get("messaggio", ""), False
+        res = tools.applica_fps_cap_gaming()
+        return res.get("messaggio") or "Impossibile attivare il Limite FPS NVIDIA (NVAPI non disponibile).", False
 
-        if bid == "fps":
-            ok_frl, frl_val = tools._nvapi_drs_frl_fps("get")
-            if ok_frl and isinstance(frl_val, int) and frl_val > 0:
-                res = tools.disattiva_fps_cap_gaming()
-                msg = res.get("messaggio", "")
-            else:
-                res = tools.applica_fps_cap_gaming()
-                msg = res.get("messaggio") or "Impossibile attivare il Limite FPS NVIDIA (NVAPI non disponibile)."
+    def _toggle_badge_nv_tuning(self, _is_admin: bool) -> tuple[str, bool]:
+        if tools.stato_tuning_nvidia_gaming().get("attivo"):
+            return tools.disattiva_tuning_nvidia_gaming().get("messaggio", ""), False
+        res = tools.applica_tuning_nvidia_gaming()
+        return res.get("messaggio") or "Impossibile attivare il Tuning NVIDIA (NVAPI non disponibile).", False
 
-        elif bid == "nv_tuning":
-            st_nv = tools.stato_tuning_nvidia_gaming()
-            if st_nv.get("attivo"):
-                res = tools.disattiva_tuning_nvidia_gaming()
-                msg = res.get("messaggio", "")
-            else:
-                res = tools.applica_tuning_nvidia_gaming()
-                msg = res.get("messaggio") or "Impossibile attivare il Tuning NVIDIA (NVAPI non disponibile)."
+    def _toggle_badge_timer(self, _is_admin: bool) -> tuple[str, bool]:
+        if tools._TIMER_RES_ACTIVE:
+            res = tools.imposta_timer_resolution_gaming(False)
+            return (res.get("messaggio") or "Timer Resolution ripristinata ○.").strip(), False
+        res = tools.imposta_timer_resolution_gaming(True)
+        return (res.get("messaggio") or "Impossibile modificare la Timer Resolution.").strip(), False
 
-        elif bid == "timer":
-            if tools._TIMER_RES_ACTIVE:
-                res = tools.imposta_timer_resolution_gaming(False)
-                msg = (res.get("messaggio") or "Timer Resolution ripristinata ○.").strip()
-            else:
-                res = tools.imposta_timer_resolution_gaming(True)
-                msg = (res.get("messaggio") or "Impossibile modificare la Timer Resolution.").strip()
+    def _toggle_badge_standby(self, _is_admin: bool) -> tuple[str, bool]:
+        if tools.e_amministratore():
+            return tools.pulisci_standby_list_ram(consenti_uac=False).get("messaggio", ""), False
+        if self._chiedi_conferma_utente(
+            "Vuoi svuotare ora la Standby List RAM (stile ISLC) per liberare cache memoria?\n\n"
+            "Richiederà conferma UAC (User Account Control / permessi Admin)."
+        ):
+            return tools.pulisci_standby_list_ram(consenti_uac=True).get("messaggio", ""), True
+        return "Pulizia Standby List RAM annullata dall'utente.", False
 
-        elif bid == "standby":
-            if tools.e_amministratore():
-                res = tools.pulisci_standby_list_ram(consenti_uac=False)
-                msg = res.get("messaggio", "")
-            elif self._chiedi_conferma_utente(
-                "Vuoi svuotare ora la Standby List RAM (stile ISLC) per liberare cache memoria?\n\n"
+    def _toggle_badge_svc(self, is_admin: bool) -> tuple[str, bool]:
+        stato_g = tools.stato_ottimizzazioni_gaming()
+        in_pausa = stato_g.get("servizi_in_pausa", [])
+        attivi = stato_g.get("servizi_attivi", [])
+        if attivi:
+            if is_admin or self._chiedi_conferma_utente(
+                f"Vuoi mettere in pausa i servizi background Windows ({', '.join(attivi)}) "
+                "per ridurre picchi disco e CPU?\n\nRichiederà conferma UAC (User Account Control / permessi Admin)."
+            ):
+                return tools.pausa_servizi_gaming(attivi), not is_admin
+            return "Pausa servizi background annullata dall'utente.", False
+        if in_pausa:
+            if is_admin or self._chiedi_conferma_utente(
+                f"Vuoi riavviare i servizi background Windows in pausa ({', '.join(in_pausa)})?\n\n"
                 "Richiederà conferma UAC (User Account Control / permessi Admin)."
             ):
-                res = tools.pulisci_standby_list_ram(consenti_uac=True)
-                msg = res.get("messaggio", "")
-                uac_refresh = True
-            else:
-                msg = "Pulizia Standby List RAM annullata dall'utente."
+                return tools.riavvia_servizi_gaming(in_pausa), not is_admin
+            return "Riavvio servizi background annullato dall'utente.", False
+        return "Nessun servizio background gestibile rilevato.", False
 
-        elif bid == "svc":
-            stato_g = tools.stato_ottimizzazioni_gaming()
-            in_pausa = stato_g.get("servizi_in_pausa", [])
-            attivi = stato_g.get("servizi_attivi", [])
-            if attivi:
-                if is_admin or self._chiedi_conferma_utente(
-                    f"Vuoi mettere in pausa i servizi background Windows ({', '.join(attivi)}) "
-                    "per ridurre picchi disco e CPU?\n\nRichiederà conferma UAC (User Account Control / permessi Admin)."
-                ):
-                    msg = tools.pausa_servizi_gaming(attivi)
-                    uac_refresh = not is_admin
-                else:
-                    msg = "Pausa servizi background annullata dall'utente."
-            elif in_pausa:
-                if is_admin or self._chiedi_conferma_utente(
-                    f"Vuoi riavviare i servizi background Windows in pausa ({', '.join(in_pausa)})?\n\n"
-                    "Richiederà conferma UAC (User Account Control / permessi Admin)."
-                ):
-                    msg = tools.riavvia_servizi_gaming(in_pausa)
-                    uac_refresh = not is_admin
-                else:
-                    msg = "Riavvio servizi background annullato dall'utente."
-            else:
-                msg = "Nessun servizio background gestibile rilevato."
+    def _toggle_badge_hags(self, is_admin: bool) -> tuple[str, bool]:
+        hags_on = tools._leggi_hags_attivo()
+        stato_str = "ON" if hags_on is True else "OFF"
+        verbo = "disattivarlo" if hags_on is True else "attivarlo"
+        nota_uac = "" if is_admin else "conferma UAC (User Account Control) e "
+        prompt = (
+            f"HAGS (Hardware-Accelerated GPU Scheduling) è attualmente {stato_str}.\n\n"
+            f"Vuoi {verbo}? Richiederà {nota_uac}un riavvio del PC."
+        )
+        if not self._chiedi_conferma_utente(prompt):
+            azione_ann = "Disattivazione" if hags_on is True else "Attivazione"
+            return f"{azione_ann} HAGS annullata dall'utente.", False
+        msg = tools.disabilita_hags() if hags_on is True else tools.abilita_hags()
+        return msg, not is_admin
 
-        elif bid == "hags":
-            hags_on = tools._leggi_hags_attivo()
-            if hags_on is True:
-                prompt_hags_off = (
-                    "HAGS (Hardware-Accelerated GPU Scheduling) è attualmente ON.\n\n"
-                    "Vuoi disattivarlo? Richiederà un riavvio del PC."
-                    if is_admin
-                    else "HAGS (Hardware-Accelerated GPU Scheduling) è attualmente ON.\n\n"
-                    "Vuoi disattivarlo? Richiederà conferma UAC (User Account Control) e un riavvio del PC."
-                )
-                if self._chiedi_conferma_utente(prompt_hags_off):
-                    msg = tools.disabilita_hags()
-                    uac_refresh = not is_admin
-                else:
-                    msg = "Disattivazione HAGS annullata dall'utente."
-            else:
-                prompt_hags_on = (
-                    "HAGS (Hardware-Accelerated GPU Scheduling) è attualmente OFF.\n\n"
-                    "Vuoi attivarlo? Richiederà un riavvio del PC."
-                    if is_admin
-                    else "HAGS (Hardware-Accelerated GPU Scheduling) è attualmente OFF.\n\n"
-                    "Vuoi attivarlo? Richiederà conferma UAC (User Account Control) e un riavvio del PC."
-                )
-                if self._chiedi_conferma_utente(prompt_hags_on):
-                    msg = tools.abilita_hags()
-                    uac_refresh = not is_admin
-                else:
-                    msg = "Attivazione HAGS annullata dall'utente."
+    def _toggle_badge_dldsr(self, _is_admin: bool) -> tuple[str, bool]:
+        if tools.apri_pannello_nvidia():
+            return (
+                "Pannello di Controllo NVIDIA aperto: vai su 'Gestisci impostazioni 3D' > 'Fattori DSR' "
+                "per attivare o disattivare DLDSR (1.78x DL / 2.25x DL)."
+            ), False
+        return "Impossibile aprire automaticamente il Pannello di Controllo NVIDIA: aprilo dal menu Start > 'Gestisci impostazioni 3D' > 'Fattori DSR'.", False
 
-        elif bid == "dldsr":
-            if tools.apri_pannello_nvidia():
-                msg = (
-                    "Pannello di Controllo NVIDIA aperto: vai su 'Gestisci impostazioni 3D' > 'Fattori DSR' "
-                    "per attivare o disattivare DLDSR (1.78x DL / 2.25x DL)."
-                )
-            else:
-                msg = "Impossibile aprire automaticamente il Pannello di Controllo NVIDIA: aprilo dal menu Start > 'Gestisci impostazioni 3D' > 'Fattori DSR'."
+    def _toggle_badge_physx(self, _is_admin: bool) -> tuple[str, bool]:
+        if tools.apri_pannello_nvidia():
+            return (
+                "Pannello di Controllo NVIDIA aperto: vai su 'Configura Surround, PhysX' "
+                "per impostare la GPU NVIDIA dedicata o tornare su 'Selezione automatica'."
+            ), False
+        return "Impossibile aprire automaticamente il Pannello di Controllo NVIDIA: aprilo dal menu Start > 'Configura Surround, PhysX'.", False
 
-        elif bid == "physx":
-            if tools.apri_pannello_nvidia():
-                msg = (
-                    "Pannello di Controllo NVIDIA aperto: vai su 'Configura Surround, PhysX' "
-                    "per impostare la GPU NVIDIA dedicata o tornare su 'Selezione automatica'."
-                )
-            else:
-                msg = "Impossibile aprire automaticamente il Pannello di Controllo NVIDIA: aprilo dal menu Start > 'Configura Surround, PhysX'."
+    def _toggle_badge_vbs(self, _is_admin: bool) -> tuple[str, bool]:
+        if tools.apri_isolamento_core_windows():
+            return (
+                "Sicurezza di Windows > Isolamento core aperto: attiva o disattiva 'Integrità della memoria' "
+                "(richiede riavvio del PC)."
+            ), False
+        return "Impossibile aprire automaticamente Isolamento core: vai in Sicurezza di Windows > Sicurezza dispositivi > Isolamento core.", False
 
-        elif bid == "vbs":
-            if tools.apri_isolamento_core_windows():
-                msg = (
-                    "Sicurezza di Windows > Isolamento core aperto: attiva o disattiva 'Integrità della memoria' "
-                    "(richiede riavvio del PC)."
-                )
-            else:
-                msg = "Impossibile aprire automaticamente Isolamento core: vai in Sicurezza di Windows > Sicurezza dispositivi > Isolamento core."
+    def _toggle_badge_lhm(self, is_admin: bool) -> tuple[str, bool]:
+        lhm_sec = tools.stato_sicurezza_lhm()
+        if lhm_sec.get("protetto_firewall"):
+            if is_admin or self._chiedi_conferma_utente(
+                "La porta 8085 di LibreHardwareMonitor è attualmente bloccata dalla LAN via Windows Firewall.\n\n"
+                "Vuoi rimuovere la regola Firewall? Richiederà conferma UAC (User Account Control / permessi Admin)."
+            ):
+                return tools.sblocca_lhm_da_lan(), not is_admin
+            return "Rimozione regola Firewall LHM annullata dall'utente.", False
+        if is_admin or self._chiedi_conferma_utente(
+            "Creare una regola Windows Firewall (richiederà UAC — User Account Control) per bloccare l'accesso esterno (LAN) "
+            "alla porta 8085 di LibreHardwareMonitor?\n\nPC Agent AI continuerà a funzionare normalmente su localhost."
+        ):
+            return tools.blocca_lhm_da_lan(), not is_admin
+        return "Creazione regola Firewall LHM annullata dall'utente.", False
 
-        elif bid == "lhm":
-            lhm_sec = tools.stato_sicurezza_lhm()
-            if lhm_sec.get("protetto_firewall"):
-                if is_admin or self._chiedi_conferma_utente(
-                    "La porta 8085 di LibreHardwareMonitor è attualmente bloccata dalla LAN via Windows Firewall.\n\n"
-                    "Vuoi rimuovere la regola Firewall? Richiederà conferma UAC (User Account Control / permessi Admin)."
-                ):
-                    msg = tools.sblocca_lhm_da_lan()
-                    uac_refresh = not is_admin
-                else:
-                    msg = "Rimozione regola Firewall LHM annullata dall'utente."
-            else:
-                if is_admin or self._chiedi_conferma_utente(
-                    "Creare una regola Windows Firewall (richiederà UAC — User Account Control) per bloccare l'accesso esterno (LAN) "
-                    "alla porta 8085 di LibreHardwareMonitor?\n\nPC Agent AI continuerà a funzionare normalmente su localhost."
-                ):
-                    msg = tools.blocca_lhm_da_lan()
-                    uac_refresh = not is_admin
-                else:
-                    msg = "Creazione regola Firewall LHM annullata dall'utente."
+    def _toggle_badge_net(self, is_admin: bool) -> tuple[str, bool]:
+        if tools.stato_ottimizzazione_rete().get("attivo"):
+            if is_admin or self._chiedi_conferma_utente(
+                "Net Tuning (No Network Throttling + Nagle OFF + NIC Power Saving OFF) è attivo.\n\n"
+                "Vuoi ripristinare le impostazioni di rete Windows predefinite? "
+                "Richiederà conferma UAC (User Account Control / permessi Admin)."
+            ):
+                return tools.ripristina_ottimizzazione_rete(), not is_admin
+            return "Ripristino Net Tuning annullato dall'utente.", False
+        if is_admin or self._chiedi_conferma_utente(
+            "Vuoi attivare Net Tuning per stabilizzare il ping ed eliminare il Network Throttling?\n\n"
+            "- NetworkThrottlingIndex = OFF (0xFFFFFFFF)\n"
+            "- SystemResponsiveness = 0\n"
+            "- Algoritmo di Nagle OFF (TCPNoDelay + TcpAckFrequency)\n"
+            "- Risparmio energetico / EEE scheda di rete OFF\n\n"
+            "Richiederà 1 conferma UAC (User Account Control) ed è completamente reversibile."
+        ):
+            return tools.attiva_ottimizzazione_rete(), not is_admin
+        return "Attivazione Net Tuning annullata dall'utente.", False
 
-        elif bid == "net":
-            st_net = tools.stato_ottimizzazione_rete()
-            if st_net.get("attivo"):
-                if is_admin or self._chiedi_conferma_utente(
-                    "Net Tuning (No Network Throttling + Nagle OFF + NIC Power Saving OFF) è attivo.\n\n"
-                    "Vuoi ripristinare le impostazioni di rete Windows predefinite? "
-                    "Richiederà conferma UAC (User Account Control / permessi Admin)."
-                ):
-                    msg = tools.ripristina_ottimizzazione_rete()
-                    uac_refresh = not is_admin
-                else:
-                    msg = "Ripristino Net Tuning annullato dall'utente."
-            else:
-                if is_admin or self._chiedi_conferma_utente(
-                    "Vuoi attivare Net Tuning per stabilizzare il ping ed eliminare il Network Throttling?\n\n"
-                    "- NetworkThrottlingIndex = OFF (0xFFFFFFFF)\n"
-                    "- SystemResponsiveness = 0\n"
-                    "- Algoritmo di Nagle OFF (TCPNoDelay + TcpAckFrequency)\n"
-                    "- Risparmio energetico / EEE scheda di rete OFF\n\n"
-                    "Richiederà 1 conferma UAC (User Account Control) ed è completamente reversibile."
-                ):
-                    msg = tools.attiva_ottimizzazione_rete()
-                    uac_refresh = not is_admin
-                else:
-                    msg = "Attivazione Net Tuning annullata dall'utente."
+    def _toggle_badge_win_gaming(self, is_admin: bool) -> tuple[str, bool]:
+        st_wg = tools.stato_win_gaming_tuning()
+        msi_txt = st_wg.get("msi_riepilogo") or "N/D"
+        mpo_txt = "OFF (disabilitato)" if st_wg.get("mpo_disabilitato") else "ON (default Windows)"
+        if st_wg.get("attivo"):
+            if is_admin or self._chiedi_conferma_utente(
+                f"Win Gaming Tuning è attivo (MMCSS Tasks\\Games + CPU Core Parking OFF + GameDVR OFF).\n"
+                f"Stato MPO: {mpo_txt} | {msi_txt}\n\n"
+                "Vuoi ripristinare i valori Windows predefiniti? Richiederà 1 conferma UAC."
+            ):
+                return tools.ripristina_win_gaming_tuning(), not is_admin
+            return "Ripristino Win Gaming Tuning annullato dall'utente.", False
+        if is_admin or self._chiedi_conferma_utente(
+            "Vuoi attivare Win Gaming Tuning per ridurre micro-stutter e migliorare gli 1% low?\n\n"
+            "- MMCSS Tasks\\Games: GPU Priority=8, Priority=6, Scheduling/SFIO=High\n"
+            "- CPU Core Parking OFF (CPMINCORES = 100%)\n"
+            "- GameDVR / Xbox Game Bar background capture OFF\n"
+            f"- Stato attuale MPO: {mpo_txt} | {msi_txt}\n\n"
+            "Richiederà 1 conferma UAC ed è completamente reversibile."
+        ):
+            return tools.attiva_win_gaming_tuning(), not is_admin
+        return "Attivazione Win Gaming Tuning annullata dall'utente.", False
 
-        elif bid == "win_gaming":
-            st_wg = tools.stato_win_gaming_tuning()
-            msi_txt = st_wg.get("msi_riepilogo") or "N/D"
-            mpo_txt = "OFF (disabilitato)" if st_wg.get("mpo_disabilitato") else "ON (default Windows)"
-            if st_wg.get("attivo"):
-                if is_admin or self._chiedi_conferma_utente(
-                    f"Win Gaming Tuning è attivo (MMCSS Tasks\\Games + CPU Core Parking OFF + GameDVR OFF).\n"
-                    f"Stato MPO: {mpo_txt} | {msi_txt}\n\n"
-                    "Vuoi ripristinare i valori Windows predefiniti? Richiederà 1 conferma UAC."
-                ):
-                    msg = tools.ripristina_win_gaming_tuning()
-                    uac_refresh = not is_admin
-                else:
-                    msg = "Ripristino Win Gaming Tuning annullato dall'utente."
-            else:
-                if is_admin or self._chiedi_conferma_utente(
-                    "Vuoi attivare Win Gaming Tuning per ridurre micro-stutter e migliorare gli 1% low?\n\n"
-                    "- MMCSS Tasks\\Games: GPU Priority=8, Priority=6, Scheduling/SFIO=High\n"
-                    "- CPU Core Parking OFF (CPMINCORES = 100%)\n"
-                    "- GameDVR / Xbox Game Bar background capture OFF\n"
-                    f"- Stato attuale MPO: {mpo_txt} | {msi_txt}\n\n"
-                    "Richiederà 1 conferma UAC ed è completamente reversibile."
-                ):
-                    msg = tools.attiva_win_gaming_tuning()
-                    uac_refresh = not is_admin
-                else:
-                    msg = "Attivazione Win Gaming Tuning annullata dall'utente."
-
+    def _toggle_gaming_badge(self, bid: str):
+        """Attiva o disattiva la singola ottimizzazione cliccata sulla barra Gaming."""
+        handlers = {
+            "fps": self._toggle_badge_fps,
+            "nv_tuning": self._toggle_badge_nv_tuning,
+            "timer": self._toggle_badge_timer,
+            "standby": self._toggle_badge_standby,
+            "svc": self._toggle_badge_svc,
+            "hags": self._toggle_badge_hags,
+            "dldsr": self._toggle_badge_dldsr,
+            "physx": self._toggle_badge_physx,
+            "vbs": self._toggle_badge_vbs,
+            "lhm": self._toggle_badge_lhm,
+            "net": self._toggle_badge_net,
+            "win_gaming": self._toggle_badge_win_gaming,
+        }
+        handler = handlers.get(bid)
+        if handler is None:
+            return
+        msg, uac_refresh = handler(tools.e_amministratore())
+        tools.invalida_cache_stato_gaming()
         if msg:
             self.root.after(0, self.aggiungi_testo, "Sistema", f"{msg}\n")
         self._aggiorna_barra_gaming_async()
@@ -823,16 +830,18 @@ class PCAgentGUI:
             self.root.after(1500, lambda: threading.Thread(target=self._aggiorna_barra_gaming_async, daemon=True).start())
             self.root.after(4000, lambda: threading.Thread(target=self._aggiorna_barra_gaming_async, daemon=True).start())
 
-    def _chiedi_conferma_utente(self, messaggio: str) -> bool:
-        """Mostra un popup nativo sul thread GUI per confermare azioni sensibili richieste dall'AI."""
+    def _chiedi_conferma_utente(self, messaggio_o_titolo: str, messaggio: str | None = None) -> bool:
+        """Mostra un popup nativo sul thread GUI per confermare azioni sensibili (supporta 1 o 2 argomenti)."""
+        titolo = "Conferma azione — PC Agent AI" if messaggio is None else messaggio_o_titolo
+        corpo = messaggio_o_titolo if messaggio is None else messaggio
         if threading.current_thread() is threading.main_thread():
-            return messagebox.askyesno("Conferma azione — PC Agent AI", messaggio, parent=self.root)
+            return messagebox.askyesno(titolo, corpo, parent=self.root)
         risultato = {"ok": False}
         done = threading.Event()
 
         def _apri_dialog():
             try:
-                risultato["ok"] = messagebox.askyesno("Conferma azione — PC Agent AI", messaggio, parent=self.root)
+                risultato["ok"] = messagebox.askyesno(titolo, corpo, parent=self.root)
             finally:
                 done.set()
 
@@ -862,6 +871,19 @@ class PCAgentGUI:
         if mappa_reale:
             mappa_info = tools.mappa_info_dischi_fisici(lettere=lettere_correnti, usa_cache=True)
             self.dischi_info_hw = dict(mappa_info)
+            hw_cache_disk = tools.carica_hw_cache()
+            cached_boot = hw_cache_disk.get("boot_time")
+            try:
+                curr_boot = int(psutil.boot_time())
+            except Exception:
+                curr_boot = None
+            cache_dischi_valida = (
+                bool(mappa_info)
+                and all(l in mappa_info for l in lettere_correnti)
+                and cached_boot is not None
+                and curr_boot is not None
+                and cached_boot == curr_boot
+            )
 
             def _refresh_dischi_bg():
                 nuovi_info = tools.mappa_info_dischi_fisici(usa_cache=False)
@@ -869,7 +891,8 @@ class PCAgentGUI:
                     self.dischi_info_hw = nuovi_info
                     self._telemetry_wake.set()
 
-            threading.Thread(target=_refresh_dischi_bg, daemon=True).start()
+            if not cache_dischi_valida:
+                threading.Thread(target=_refresh_dischi_bg, daemon=True).start()
         else:
             mappa_info = tools.mappa_info_dischi_fisici()
             self.dischi_info_hw = mappa_info
@@ -883,12 +906,24 @@ class PCAgentGUI:
         disk_usage_cache: dict = {}
         salute_dischi_cache: dict = {}
         rete_cache: dict | None = None
+        ultimo_boost_min = 0.0
         ciclo = 0
 
         while True:
-            self._telemetry_wake.wait(timeout=0 if ciclo == 0 else self._telemetry_interval)
+            attesa = 0 if ciclo == 0 else (5.0 if self._window_minimized else self._telemetry_interval)
+            self._telemetry_wake.wait(timeout=attesa)
             self._telemetry_wake.clear()
             if self._window_minimized:
+                if self._in_gaming_mode and bool(getattr(config, "GAMING_AUTO_GAME_BOOST", True)):
+                    now_min = time.monotonic()
+                    if (now_min - ultimo_boost_min) >= 15.0:
+                        ultimo_boost_min = now_min
+                        try:
+                            res_boost = tools.applica_boost_processi_gioco(True)
+                            if res_boost.get("nuovi") and res_boost.get("messaggio"):
+                                self.root.after(0, self.aggiungi_testo, "Sistema", f"{res_boost['messaggio']}\n")
+                        except Exception:
+                            pass
                 continue
             ciclo += 1
             aggiorna_lenti = (ciclo == 1 or ciclo % 10 == 0)
@@ -1214,12 +1249,16 @@ class PCAgentGUI:
                     gb_w = s["data_written_gb"]
                     dettagli.append(f"Scritture: {gb_w / 1024:.1f} TB" if gb_w >= 1024 else f"Scritture: {gb_w:.0f} GB")
                 righe.append("    " + " | ".join(dettagli))
-        analisi_c = tools.analizza_spazio_disco("C:")
+        cache_c = tools.analizza_cache_pulibili_c()
+        if getattr(tools.analizza_spazio_disco, "__module__", "") == "modules.tools":
+            pre_mb = {c["percorso"]: c["mb"] for c in cache_c.get("cartelle", []) if "percorso" in c and "mb" in c}
+            analisi_c = tools.analizza_spazio_disco("C:", cache_mb=pre_mb)
+        else:
+            analisi_c = tools.analizza_spazio_disco("C:")
         if analisi_c["cartelle_analizzate"]:
             righe.append("Principali cartelle/cache su C::")
             for c in analisi_c["cartelle_analizzate"]:
                 righe.append(f"  - {c['cartella']}: {c['mb']} MB ({c['percorso']})")
-        cache_c = tools.analizza_cache_pulibili_c()
         if cache_c.get("cartelle"):
             righe.append(f"Cache pulibili in sicurezza su C: (totale ~{cache_c['totale_mb']} MB):")
             for item in cache_c["cartelle"]:
@@ -1599,6 +1638,8 @@ class PCAgentGUI:
 
     # --- CHAT AI ---
 
+    _STREAM_FLUSH_INTERVAL = 0.04
+
     def invia_messaggio(self):
         testo = self.entry.get().strip()
         if not testo:
@@ -1606,9 +1647,21 @@ class PCAgentGUI:
         self.entry.delete(0, tk.END)
 
         self.aggiungi_testo("Tu", testo)
-        self.aggiungi_testo("Agent", "Elaborazione in corso...")
+        self.chat_area.config(state=tk.NORMAL)
+        self.chat_area.tag_remove("stream_placeholder", "1.0", tk.END)
+        start_idx = self.chat_area.index("end-1c")
+        self.chat_area.insert(tk.END, "Agent: ", ("agent", "stream_placeholder"))
+        self.chat_area.insert(tk.END, "Elaborazione in corso...\n", "stream_placeholder")
+        self.chat_area.tag_add("stream_placeholder", start_idx, self.chat_area.index("end-1c"))
+        self.chat_area.see(tk.END)
+        self.chat_area.config(state=tk.DISABLED)
         self.send_btn.config(state=tk.DISABLED)
         threading.Thread(target=self._chiama_gemini, args=(testo,), daemon=True).start()
+
+    def _rimuovi_placeholder_stream(self):
+        ranges = self.chat_area.tag_ranges("stream_placeholder")
+        if ranges:
+            self.chat_area.delete(ranges[0], ranges[1])
 
     def _chiama_gemini(self, testo):
         def avvisa_retry(msg):
@@ -1623,17 +1676,32 @@ class PCAgentGUI:
 
         if isinstance(self.agent, GeminiAgent):
             stream_avviato = {"ok": False}
+            buf: list[str] = []
+            ultimo_flush = [time.monotonic()]
+
+            def _flush_buf(force: bool = False):
+                if not buf:
+                    return
+                now_f = time.monotonic()
+                if not force and (now_f - ultimo_flush[0]) < self._STREAM_FLUSH_INTERVAL:
+                    return
+                blocco = "".join(buf)
+                buf.clear()
+                ultimo_flush[0] = now_f
+                if not stream_avviato["ok"]:
+                    stream_avviato["ok"] = True
+                    self.root.after(0, self._inizia_risposta_stream, blocco)
+                else:
+                    self.root.after(0, self._accoda_chunk_stream, blocco)
 
             def on_chunk(delta: str):
                 if not delta:
                     return
-                if not stream_avviato["ok"]:
-                    stream_avviato["ok"] = True
-                    self.root.after(0, self._inizia_risposta_stream, delta)
-                else:
-                    self.root.after(0, self._accoda_chunk_stream, delta)
+                buf.append(delta)
+                _flush_buf(force=not stream_avviato["ok"])
 
             risposta = self.agent.invia_stream(testo, on_chunk=on_chunk, on_retry=avvisa_retry)
+            _flush_buf(force=True)
             if stream_avviato["ok"]:
                 self.root.after(0, self._termina_risposta_stream)
             else:
@@ -1644,6 +1712,7 @@ class PCAgentGUI:
 
     def _inizia_risposta_stream(self, primo_chunk: str):
         self.chat_area.config(state=tk.NORMAL)
+        self._rimuovi_placeholder_stream()
         self.chat_area.insert(tk.END, "Agent: ", "agent")
         self.chat_area.insert(tk.END, primo_chunk)
         self.chat_area.see(tk.END)
@@ -1664,294 +1733,11 @@ class PCAgentGUI:
         self.send_btn.config(state=tk.NORMAL)
 
     def _mostra_risposta(self, testo_risposta):
+        self.chat_area.config(state=tk.NORMAL)
+        self._rimuovi_placeholder_stream()
+        self.chat_area.config(state=tk.DISABLED)
         self.aggiungi_testo("Agent", testo_risposta)
         self.send_btn.config(state=tk.NORMAL)
-
-
-class SettingsDialog(tk.Toplevel):
-    """Finestra di configurazione per GEMINI_API_KEY e soglie/parametri applicativi."""
-
-    _CAMPI_GRIGLIA = [
-        ("CPU_WARN", "CPU Warn (°C)"),
-        ("CPU_CRIT", "CPU Crit (°C)"),
-        ("GPU_TEMP_WARN", "GPU Warn (°C)"),
-        ("GPU_TEMP_CRIT", "GPU Crit (°C)"),
-        ("DISK_WARN", "Disk Warn (%)"),
-        ("DISK_CRIT", "Disk Crit (%)"),
-        ("PING_WARN_MS", "Ping Warn (ms)"),
-        ("PING_CRIT_MS", "Ping Crit (ms)"),
-        ("TELEMETRY_INTERVAL_NORMAL", "Telemetria Normal (s)"),
-        ("TELEMETRY_INTERVAL_GAMING", "Telemetria Gaming (s)"),
-        ("FPS_CAP_MARGIN_HZ", "FPS Cap Margin (Hz)"),
-        ("FPS_CAP_MIN", "FPS Cap Min (FPS)"),
-        ("RAM_CRIT", "RAM Crit (%)"),
-        ("PSU_WATTAGE", "PSU Nominale (W)"),
-    ]
-
-    def __init__(self, parent, on_saved=None):
-        super().__init__(parent)
-        self.on_saved = on_saved
-        self._mostra_key = False
-        self.entries: dict[str, tk.Entry] = {}
-
-        self.title("Settings — PC Agent AI")
-        self.configure(bg="#1e1e1e")
-        self.transient(parent)
-
-        icon_path = os.path.join(config.BASE_DIR, "doc", "assets", "icon.ico")
-        if os.path.isfile(icon_path):
-            try:
-                self.iconbitmap(icon_path)
-            except Exception:
-                pass
-
-        self._costruisci_ui()
-        self.update_idletasks()
-        req_w = max(500, self.winfo_reqwidth())
-        req_h = self.winfo_reqheight()
-        self.geometry(f"{req_w}x{req_h}")
-        self.minsize(470, req_h)
-
-    def _costruisci_ui(self):
-        # Barra bottoni inferiore ancorata in basso
-        footer = tk.Frame(self, bg="#252526", padx=12, pady=5)
-        footer.pack(side=tk.BOTTOM, fill=tk.X)
-
-        self.btn_cancel = tk.Button(
-            footer, text="Cancel", width=10, bg="#3a3a3d", fg="#ffffff",
-            activebackground="#4c4c50", activeforeground="#ffffff",
-            relief=tk.FLAT, pady=3, command=self.destroy
-        )
-        self.btn_cancel.pack(side=tk.RIGHT, padx=(8, 0))
-
-        self.btn_save = tk.Button(
-            footer, text="Save", width=11, bg="#007acc", fg="#ffffff",
-            activebackground="#005a9e", activeforeground="#ffffff",
-            relief=tk.FLAT, pady=3, command=self.salva
-        )
-        self.btn_save.pack(side=tk.RIGHT)
-
-        self.btn_reset = tk.Button(
-            footer, text="Reset Default", width=13, bg="#2d2d30", fg="#e0e0e0",
-            activebackground="#3e3e42", activeforeground="#ffffff",
-            relief=tk.FLAT, pady=3, command=self.ripristina_default
-        )
-        self.btn_reset.pack(side=tk.LEFT)
-
-        body = tk.Frame(self, bg="#1e1e1e", padx=12)
-        body.pack(fill=tk.BOTH, expand=True, pady=(8, 12))
-
-        # --- Sezione Gemini AI ---
-        sec_ai = tk.LabelFrame(
-            body, text=" Google Gemini AI (config\\.env) ",
-            bg="#252526", fg="#4fc3f7", font=("Segoe UI", 9, "bold"),
-            padx=10, pady=7, bd=1, relief=tk.SOLID
-        )
-        sec_ai.pack(fill=tk.X, pady=(0, 8))
-
-        stato_key = config.stato_gemini_api_key()
-        testo_stato = (
-            f"Stato chiave: Configurata ({stato_key['mascherata']})"
-            if stato_key["configurata"]
-            else "Stato chiave: Non configurata"
-        )
-        colore_stato = "#4ec9b0" if stato_key["configurata"] else "#ffb74d"
-        self.lbl_key_status = tk.Label(
-            sec_ai, text=testo_stato, bg="#252526", fg=colore_stato,
-            font=("Consolas", 9, "bold"), anchor="w"
-        )
-        self.lbl_key_status.pack(fill=tk.X, pady=(0, 4))
-
-        key_row = tk.Frame(sec_ai, bg="#252526")
-        key_row.pack(fill=tk.X, pady=(0, 3))
-        tk.Label(
-            key_row, text="GEMINI_API_KEY:", width=15, anchor="w",
-            bg="#252526", fg="#e0e0e0", font=("Segoe UI", 9)
-        ).pack(side=tk.LEFT)
-
-        self.entry_api_key = tk.Entry(
-            key_row, bg="#141414", fg="#ffffff", insertbackground="#ffffff",
-            font=("Consolas", 9), relief=tk.FLAT, show="•"
-        )
-        self.entry_api_key.pack(side=tk.LEFT, fill=tk.X, expand=True, ipady=3, padx=(0, 5))
-
-        self.btn_toggle_key = tk.Button(
-            key_row, text="👁", width=3, bg="#3a3a3d", fg="#e0e0e0",
-            activebackground="#4c4c50", activeforeground="#ffffff",
-            font=("Segoe UI Symbol", 10), relief=tk.FLAT, cursor="hand2",
-            command=self._toggle_api_key
-        )
-        self.btn_toggle_key.pack(side=tk.RIGHT)
-
-        hint_row = tk.Frame(sec_ai, bg="#252526")
-        hint_row.pack(fill=tk.X, pady=(0, 6))
-        tk.Label(
-            hint_row,
-            text="Lascia vuoto per mantenere la chiave attuale. Ottienila su ",
-            bg="#252526", fg="#9e9e9e", font=("Segoe UI", 8), anchor="w"
-        ).pack(side=tk.LEFT)
-        self.lbl_api_link = tk.Label(
-            hint_row,
-            text="aistudio.google.com/apikey",
-            bg="#252526", fg="#4fc3f7", font=("Segoe UI", 8, "underline"),
-            cursor="hand2"
-        )
-        self.lbl_api_link.pack(side=tk.LEFT)
-        self.lbl_api_link.bind("<Button-1>", lambda _e: self._apri_aistudio())
-        self.lbl_api_link.bind("<Enter>", lambda _e: self.lbl_api_link.config(fg="#81d4fa"))
-        self.lbl_api_link.bind("<Leave>", lambda _e: self.lbl_api_link.config(fg="#4fc3f7"))
-
-        mod_row = tk.Frame(sec_ai, bg="#252526")
-        mod_row.pack(fill=tk.X)
-        tk.Label(
-            mod_row, text="Modello Gemini:", width=15, anchor="w",
-            bg="#252526", fg="#e0e0e0", font=("Segoe UI", 9)
-        ).pack(side=tk.LEFT)
-        ent_mod = tk.Entry(
-            mod_row, bg="#141414", fg="#ffffff", insertbackground="#ffffff",
-            font=("Consolas", 9), relief=tk.FLAT
-        )
-        ent_mod.insert(0, str(config.GEMINI_MODEL))
-        ent_mod.pack(side=tk.LEFT, fill=tk.X, expand=True, ipady=3)
-        self.entries["GEMINI_MODEL"] = ent_mod
-
-        # --- Sezione Soglie Telemetria & Gaming ---
-        sec_thr = tk.LabelFrame(
-            body, text=" Soglie Telemetria & Gaming (config\\user_settings.json) ",
-            bg="#252526", fg="#81c784", font=("Segoe UI", 9, "bold"),
-            padx=10, pady=7, bd=1, relief=tk.SOLID
-        )
-        sec_thr.pack(fill=tk.X)
-
-        grid_frame = tk.Frame(sec_thr, bg="#252526")
-        grid_frame.pack(fill=tk.X)
-        grid_frame.columnconfigure(1, weight=1)
-        grid_frame.columnconfigure(3, weight=1)
-
-        for idx, (chiave, etichetta) in enumerate(self._CAMPI_GRIGLIA):
-            r, col_pair = divmod(idx, 2)
-            base_c = col_pair * 2
-            tk.Label(
-                grid_frame, text=etichetta, bg="#252526", fg="#dcdcdc",
-                font=("Segoe UI", 9), anchor="w"
-            ).grid(row=r, column=base_c, sticky="w", padx=(0, 6), pady=2)
-
-            ent = tk.Entry(
-                grid_frame, width=8, bg="#141414", fg="#ffffff",
-                insertbackground="#ffffff", font=("Consolas", 9), relief=tk.FLAT
-            )
-            ent.insert(0, str(getattr(config, chiave)))
-            ent.grid(row=r, column=base_c + 1, sticky="ew", padx=(0, 12 if col_pair == 0 else 0), pady=2, ipady=2)
-            self.entries[chiave] = ent
-
-        self.var_start_minimized = tk.BooleanVar(value=bool(getattr(config, "START_MINIMIZED", False)))
-        self.bool_vars: dict[str, tk.BooleanVar] = {"START_MINIMIZED": self.var_start_minimized}
-        tk.Checkbutton(
-            sec_thr,
-            text="Avvia minimizzato nella System Tray (icona accanto all'orologio)",
-            variable=self.var_start_minimized,
-            bg="#252526", fg="#dcdcdc", selectcolor="#141414",
-            activebackground="#252526", activeforeground="#ffffff",
-            font=("Segoe UI", 9), anchor="w",
-        ).pack(fill=tk.X, pady=(6, 0))
-
-        # --- Sezione Profilo Gaming Mode ---
-        sec_gaming = tk.LabelFrame(
-            body, text=" Profilo Gaming Mode ",
-            bg="#252526", fg="#ffb74d", font=("Segoe UI", 9, "bold"),
-            padx=10, pady=6, bd=1, relief=tk.SOLID
-        )
-        sec_gaming.pack(fill=tk.X, pady=(8, 0))
-
-        gaming_opts = (
-            ("GAMING_INCLUDE_SERVICES", "Pausa servizi background"),
-            ("GAMING_INCLUDE_NET_TUNING", "Net Tuning (anti-jitter)"),
-            ("GAMING_INCLUDE_WIN_TUNING", "Win Gaming Tuning (MMCSS / 0x26)"),
-            ("GAMING_INCLUDE_DEFENDER_CAP", "Defender Scan Cap 20% (idle)"),
-            ("GAMING_CLOSE_BACKGROUND_APPS", "Chiudi browser / overlay"),
-            ("GAMING_AUTO_GAME_BOOST", "Auto-Game Boost (CPU HIGH)"),
-        )
-        gaming_grid = tk.Frame(sec_gaming, bg="#252526")
-        gaming_grid.pack(fill=tk.X)
-        gaming_grid.columnconfigure(0, weight=1)
-        gaming_grid.columnconfigure(1, weight=1)
-        for idx, (chiave, testo_chk) in enumerate(gaming_opts):
-            r, c = divmod(idx, 2)
-            var = tk.BooleanVar(value=bool(getattr(config, chiave, False)))
-            self.bool_vars[chiave] = var
-            tk.Checkbutton(
-                gaming_grid,
-                text=testo_chk,
-                variable=var,
-                bg="#252526", fg="#dcdcdc", selectcolor="#141414",
-                activebackground="#252526", activeforeground="#ffffff",
-                font=("Segoe UI", 9), anchor="w",
-            ).grid(row=r, column=c, sticky="w", padx=(0, 8), pady=1)
-
-        self.lbl_errore = tk.Label(
-            body, text="", bg="#1e1e1e", fg="#ff5252",
-            font=("Segoe UI", 8), anchor="w"
-        )
-
-    def _mostra_messaggio(self, testo: str, colore: str):
-        self.lbl_errore.config(text=testo, fg=colore)
-        if not self.lbl_errore.winfo_ismapped():
-            self.lbl_errore.pack(fill=tk.X, pady=(6, 0))
-            self.update_idletasks()
-            req_h = self.winfo_reqheight()
-            if self.winfo_height() < req_h:
-                self.geometry(f"{max(500, self.winfo_width())}x{req_h}")
-
-    def _toggle_api_key(self):
-        self._mostra_key = not self._mostra_key
-        self.entry_api_key.config(show="" if self._mostra_key else "•")
-        self.btn_toggle_key.config(
-            bg="#007acc" if self._mostra_key else "#3a3a3d",
-            fg="#ffffff" if self._mostra_key else "#e0e0e0",
-        )
-
-    def _apri_aistudio(self):
-        """Apre la pagina ufficiale di Google AI Studio nel browser predefinito."""
-        webbrowser.open_new_tab("https://aistudio.google.com/apikey")
-
-    def ripristina_default(self):
-        for chiave, ent in self.entries.items():
-            default_val = config.USER_SETTINGS_SCHEMA[chiave]["default"]
-            ent.delete(0, tk.END)
-            ent.insert(0, str(default_val))
-        for chiave, var in self.bool_vars.items():
-            var.set(bool(config.USER_SETTINGS_SCHEMA[chiave]["default"]))
-        self._mostra_messaggio("Valori predefiniti caricati (clicca Save per applicare).", "#ffb74d")
-
-    def salva(self):
-        modello_precedente = config.GEMINI_MODEL
-        valori = {chiave: ent.get().strip() for chiave, ent in self.entries.items()}
-        for chiave, var in self.bool_vars.items():
-            valori[chiave] = bool(var.get())
-
-        ok_s, msg_s = config.salva_user_settings(valori)
-        if not ok_s:
-            self._mostra_messaggio(msg_s, "#ff5252")
-            return
-
-        nuova_key = self.entry_api_key.get().strip()
-        key_aggiornata = False
-        if nuova_key:
-            ok_k, msg_k = config.salva_gemini_api_key(nuova_key)
-            if not ok_k:
-                self._mostra_messaggio(msg_k, "#ff5252")
-                return
-            key_aggiornata = True
-
-        ricarica_agent = key_aggiornata or (config.GEMINI_MODEL != modello_precedente)
-        parti = ["Impostazioni salvate"]
-        if key_aggiornata:
-            parti.append("GEMINI_API_KEY aggiornata in config\\.env")
-        messaggio = " — ".join(parti) + "."
-
-        if self.on_saved:
-            self.on_saved(ricarica_agent, messaggio)
-        self.destroy()
 
 
 if __name__ == "__main__":

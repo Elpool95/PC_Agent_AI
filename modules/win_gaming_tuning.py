@@ -4,8 +4,8 @@
 """Ottimizzazioni avanzate Windows Gaming (MMCSS Tasks\\Games, CPU Core Parking, GameDVR, MPO, MSI Mode)."""
 
 import ctypes
+from ctypes import wintypes
 import gc
-import json
 import os
 import re
 import subprocess
@@ -14,6 +14,7 @@ import winreg
 import psutil
 
 from config.settings import GAMING_STATE_FILE, KNOWN_GAME_PROCESSES, NO_WINDOW, PROTECTED_PROCESSES
+from modules import state_store
 
 _MMCSS_GAMES_SUBKEY = r"SOFTWARE\Microsoft\Windows NT\CurrentVersion\Multimedia\SystemProfile\Tasks\Games"
 _PRIORITY_CONTROL_SUBKEY = r"SYSTEM\CurrentControlSet\Control\PriorityControl"
@@ -66,26 +67,18 @@ _WORKING_SET_SKIP_PROCS = frozenset({
 
 
 def _carica_stato_file(path: str | None = None) -> dict:
-    target = path or GAMING_STATE_FILE
-    try:
-        if os.path.isfile(target):
-            with open(target, "r", encoding="utf-8") as f:
-                data = json.load(f)
-                if isinstance(data, dict):
-                    return data
-    except Exception:
-        pass
-    return {}
+    return state_store.carica_json_file(path or GAMING_STATE_FILE)
 
 
 def _salva_stato_file(stato: dict, path: str | None = None) -> None:
-    target = path or GAMING_STATE_FILE
-    try:
-        os.makedirs(os.path.dirname(target), exist_ok=True)
-        with open(target, "w", encoding="utf-8") as f:
-            json.dump(stato, f, indent=2, ensure_ascii=False)
-    except Exception:
-        pass
+    state_store.salva_json_file(path or GAMING_STATE_FILE, stato)
+
+
+def _imposta_firme_ctypes(fn, argtypes: list, restype) -> None:
+    """Imposta argtypes/restype solo su puntatori ctypes reali (mai sui MagicMock nei test) per sicurezza 64-bit."""
+    if type(fn).__module__ == "ctypes":
+        fn.argtypes = argtypes
+        fn.restype = restype
 
 
 def _leggi_reg_valore(hive, subkey: str, nome: str):
@@ -114,15 +107,22 @@ class _Win32GUID(ctypes.Structure):
 
 _GUID_SUB_PROCESSOR = _Win32GUID.from_str("54533251-82be-4824-96c1-47b60b740d00")
 _GUID_CPMINCORES = _Win32GUID.from_str("0cc5b647-c1df-4637-891a-dec35c318583")
+_GUID_PROCTHROTTLEMAX = _Win32GUID.from_str("bc5038f7-23e0-4960-96da-33abaf5935ec")
 
 
-def _leggi_core_parking_ac_win32() -> int | None:
-    """Legge CPMINCORES AC in-process via powrprof.dll (zero subprocess)."""
+def _leggi_power_ac_index_win32(setting_guid: _Win32GUID) -> int | None:
+    """Legge un indice di impostazione alimentazione AC via powrprof.dll (zero subprocess)."""
     if os.name != "nt":
         return None
     p_scheme = ctypes.POINTER(_Win32GUID)()
     try:
         powrprof = ctypes.WinDLL("powrprof.dll")
+        _imposta_firme_ctypes(powrprof.PowerGetActiveScheme, [ctypes.c_void_p, ctypes.POINTER(ctypes.POINTER(_Win32GUID))], wintypes.DWORD)
+        _imposta_firme_ctypes(
+            powrprof.PowerReadACValueIndex,
+            [ctypes.c_void_p, ctypes.POINTER(_Win32GUID), ctypes.POINTER(_Win32GUID), ctypes.POINTER(_Win32GUID), ctypes.POINTER(ctypes.c_uint32)],
+            wintypes.DWORD,
+        )
         if powrprof.PowerGetActiveScheme(None, ctypes.byref(p_scheme)) != 0 or not p_scheme:
             return None
         val = ctypes.c_uint32(0)
@@ -130,7 +130,7 @@ def _leggi_core_parking_ac_win32() -> int | None:
             None,
             p_scheme,
             ctypes.byref(_GUID_SUB_PROCESSOR),
-            ctypes.byref(_GUID_CPMINCORES),
+            ctypes.byref(setting_guid),
             ctypes.byref(val),
         )
         if rc == 0:
@@ -140,9 +140,36 @@ def _leggi_core_parking_ac_win32() -> int | None:
     finally:
         if p_scheme:
             try:
-                ctypes.WinDLL("kernel32.dll").LocalFree(p_scheme)
+                k32 = ctypes.WinDLL("kernel32.dll")
+                _imposta_firme_ctypes(k32.LocalFree, [ctypes.c_void_p], ctypes.c_void_p)
+                k32.LocalFree(p_scheme)
             except Exception:
                 pass
+    return None
+
+
+def _leggi_core_parking_ac_win32() -> int | None:
+    """Legge CPMINCORES AC in-process via powrprof.dll (zero subprocess)."""
+    return _leggi_power_ac_index_win32(_GUID_CPMINCORES)
+
+
+def leggi_max_processor_state_ac_win32() -> int | None:
+    """Legge PROCTHROTTLEMAX AC (0-100%) in-process via powrprof.dll per rilevare cap CPU/Turbo Boost."""
+    return _leggi_power_ac_index_win32(_GUID_PROCTHROTTLEMAX)
+
+
+def leggi_accelerazione_mouse_windows() -> bool | None:
+    """Verifica se 'Aumenta precisione puntatore' (accelerazione mouse Windows) è attivo via SPI_GETMOUSE."""
+    if os.name != "nt":
+        return None
+    try:
+        user32 = ctypes.windll.user32
+        _imposta_firme_ctypes(user32.SystemParametersInfoW, [wintypes.UINT, wintypes.UINT, ctypes.c_void_p, wintypes.UINT], wintypes.BOOL)
+        params = (ctypes.c_int * 3)()
+        if user32.SystemParametersInfoW(0x0003, 0, ctypes.byref(params), 0):
+            return bool(params[2] != 0)
+    except Exception:
+        pass
     return None
 
 
@@ -364,14 +391,23 @@ def _prepara_comandi_win_gaming(attiva: bool, disabilita_mpo: bool = False) -> t
         else:
             mm = stato_mmcss_games_e_core_parking()
             dm = stato_gamedvr_e_mpo()
+            reg_snap = stato.get("reg_snapshot") if isinstance(stato.get("reg_snapshot"), dict) else {}
+            orig_dvr = dm["gamedvr_enabled"]
+            orig_app_cap = dm["app_capture_enabled"]
+            snap_dvr = reg_snap.get(f"{_GAME_CONFIG_STORE_SUBKEY}|GameDVR_Enabled")
+            if isinstance(snap_dvr, list) and len(snap_dvr) == 2:
+                orig_dvr = snap_dvr[1] if snap_dvr[0] else None
+            snap_cap = reg_snap.get(f"{_GAMEDVR_SUBKEY}|AppCaptureEnabled")
+            if isinstance(snap_cap, list) and len(snap_cap) == 2:
+                orig_app_cap = snap_cap[1] if snap_cap[0] else None
             snapshot = {
                 "GPU Priority": mm["gpu_priority"],
                 "Priority": mm["priority"],
                 "Scheduling Category": mm["scheduling_category"],
                 "SFIO Priority": mm["sfio_priority"],
                 "cpmincores_ac": mm["cpmincores_ac"],
-                "GameDVR_Enabled": dm["gamedvr_enabled"],
-                "AppCaptureEnabled": dm["app_capture_enabled"],
+                "GameDVR_Enabled": orig_dvr,
+                "AppCaptureEnabled": orig_app_cap,
                 "OverlayTestMode": dm["overlay_test_mode"],
                 "Win32PrioritySeparation": _leggi_reg_valore(
                     winreg.HKEY_LOCAL_MACHINE, _PRIORITY_CONTROL_SUBKEY, "Win32PrioritySeparation"
@@ -433,10 +469,7 @@ def _prepara_comandi_win_gaming(attiva: bool, disabilita_mpo: bool = False) -> t
 
 def _e_amministratore() -> bool:
     """Verifica se il processo corrente dispone di privilegi di Amministratore su Windows."""
-    try:
-        return bool(ctypes.windll.shell32.IsUserAnAdmin())
-    except Exception:
-        return False
+    return state_store.e_amministratore()
 
 
 def _esegui_ps_elevato(
@@ -447,22 +480,14 @@ def _esegui_ps_elevato(
     """Esegue comandi PowerShell elevati: diretto via subprocess (zero UAC) se Admin, altrimenti via UAC runas."""
     ps_cmd = "; ".join(comandi)
     parametri_uac = f'-NoProfile -WindowStyle Hidden -Command "{ps_cmd}"'
-    if _e_amministratore():
-        res = subprocess.run(
-            ["powershell.exe", "-NoProfile", "-WindowStyle", "Hidden", "-Command", ps_cmd],
-            capture_output=True,
-            text=True,
-            encoding="cp850",
-            errors="ignore",
-            timeout=timeout,
-            cwd=cwd,
-            creationflags=NO_WINDOW,
-        )
-        dettaglio = (res.stderr or res.stdout or "").strip()
-        return res.returncode == 0, False, dettaglio
-
-    ret = ctypes.windll.shell32.ShellExecuteW(None, "runas", "powershell.exe", parametri_uac, cwd, 0)
-    return ret > 32, True, "" if ret > 32 else "annullato"
+    return state_store.esegui_comando_elevato(
+        "powershell.exe",
+        ["-NoProfile", "-WindowStyle", "Hidden", "-Command", ps_cmd],
+        parametri_uac,
+        cwd=cwd,
+        timeout=timeout,
+        is_admin_fn=_e_amministratore,
+    )
 
 
 def attiva_win_gaming_tuning(disabilita_mpo: bool = False) -> str:
@@ -733,6 +758,9 @@ def imposta_efficiency_mode_processo(pid: int, abilita: bool = True) -> bool:
     PROCESS_POWER_THROTTLING_EXECUTION_SPEED = 0x1
     try:
         kernel32 = ctypes.windll.kernel32
+        _imposta_firme_ctypes(kernel32.OpenProcess, [wintypes.DWORD, wintypes.BOOL, wintypes.DWORD], wintypes.HANDLE)
+        _imposta_firme_ctypes(kernel32.SetProcessInformation, [wintypes.HANDLE, ctypes.c_int, ctypes.c_void_p, wintypes.DWORD], wintypes.BOOL)
+        _imposta_firme_ctypes(kernel32.CloseHandle, [wintypes.HANDLE], wintypes.BOOL)
         handle = kernel32.OpenProcess(PROCESS_SET_INFORMATION, False, int(pid))
         if not handle:
             return False
@@ -756,6 +784,35 @@ def imposta_efficiency_mode_processo(pid: int, abilita: bool = True) -> bool:
         return False
 
 
+def imposta_ignore_timer_resolution_corrente(abilita: bool = True) -> bool:
+    """Impedisce a Windows 11 (21H2+) di ignorare NtSetTimerResolution quando l'app è in System Tray."""
+    if os.name != "nt":
+        return False
+    PROCESS_POWER_THROTTLING = 4
+    PROCESS_POWER_THROTTLING_CURRENT_VERSION = 1
+    PROCESS_POWER_THROTTLING_IGNORE_TIMER_RESOLUTION = 0x4
+    try:
+        kernel32 = ctypes.windll.kernel32
+        _imposta_firme_ctypes(kernel32.GetCurrentProcess, [], wintypes.HANDLE)
+        _imposta_firme_ctypes(kernel32.SetProcessInformation, [wintypes.HANDLE, ctypes.c_int, ctypes.c_void_p, wintypes.DWORD], wintypes.BOOL)
+        handle = kernel32.GetCurrentProcess()
+        state = _PROCESS_POWER_THROTTLING_STATE(
+            Version=PROCESS_POWER_THROTTLING_CURRENT_VERSION,
+            ControlMask=PROCESS_POWER_THROTTLING_IGNORE_TIMER_RESOLUTION,
+            StateMask=0 if abilita else PROCESS_POWER_THROTTLING_IGNORE_TIMER_RESOLUTION,
+        )
+        return bool(
+            kernel32.SetProcessInformation(
+                handle,
+                PROCESS_POWER_THROTTLING,
+                ctypes.byref(state),
+                ctypes.sizeof(state),
+            )
+        )
+    except Exception:
+        return False
+
+
 def riduci_working_set_corrente() -> bool:
     """Esegue gc.collect() e comprime il Working Set RAM del processo corrente (PC Agent AI) quando minimizzato o in tray."""
     gc.collect()
@@ -764,6 +821,8 @@ def riduci_working_set_corrente() -> bool:
     try:
         kernel32 = ctypes.windll.kernel32
         psapi = ctypes.windll.psapi
+        _imposta_firme_ctypes(kernel32.GetCurrentProcess, [], wintypes.HANDLE)
+        _imposta_firme_ctypes(psapi.EmptyWorkingSet, [wintypes.HANDLE], wintypes.BOOL)
         handle = kernel32.GetCurrentProcess()
         return bool(psapi.EmptyWorkingSet(handle))
     except Exception:
@@ -776,6 +835,8 @@ def _pid_finestra_attiva() -> int:
         return 0
     try:
         user32 = ctypes.windll.user32
+        _imposta_firme_ctypes(user32.GetForegroundWindow, [], wintypes.HWND)
+        _imposta_firme_ctypes(user32.GetWindowThreadProcessId, [wintypes.HWND, ctypes.POINTER(wintypes.DWORD)], wintypes.DWORD)
         hwnd = user32.GetForegroundWindow()
         if not hwnd:
             return 0
@@ -800,6 +861,9 @@ def riduci_working_set_background(min_rss_mb: int = 25) -> dict:
     try:
         kernel32 = ctypes.windll.kernel32
         psapi = ctypes.windll.psapi
+        _imposta_firme_ctypes(kernel32.OpenProcess, [wintypes.DWORD, wintypes.BOOL, wintypes.DWORD], wintypes.HANDLE)
+        _imposta_firme_ctypes(kernel32.CloseHandle, [wintypes.HANDLE], wintypes.BOOL)
+        _imposta_firme_ctypes(psapi.EmptyWorkingSet, [wintypes.HANDLE], wintypes.BOOL)
     except Exception as exc:
         return {"processi_ottimizzati": 0, "mb_recuperati": 0.0, "messaggio": f"API Win32 non disponibili: {exc}"}
 

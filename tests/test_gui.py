@@ -973,5 +973,85 @@ def test_gui_non_admin_chiede_bonifica_lhm_uac(gui_app):
     assert "Bonifica LHM avviata con UAC" in log_txt
 
 
+def test_gui_ottimizzazioni_diff_streaming_placeholder_e_azione_unica(gui_app):
+    from modules.agent_win11 import SettingsDialog as ReexportedSettings
+    from modules.settings_dialog import SettingsDialog as DirectSettings
+
+    assert ReexportedSettings is DirectSettings
+    app, root, _ = gui_app
+
+    # 1. _chiedi_conferma_utente con 2 argomenti (titolo + messaggio)
+    with patch("modules.agent_win11.messagebox.askyesno", return_value=True) as m_box:
+        assert app._chiedi_conferma_utente("Titolo Test", "Corpo Test") is True
+        m_box.assert_called_once()
+        assert m_box.call_args[0] == ("Titolo Test", "Corpo Test")
+
+    # 2. _RichTelemetryRow diff skip (nessuna chiamata inutile se testo/colore identici)
+    app.lbl_cpu.set_segments([("CPU: 10%", "#81c784")], summary_fg="#81c784")
+    with patch.object(app.lbl_cpu, "_render") as m_render:
+        app.lbl_cpu.set_segments([("CPU: 10%", "#81c784")], summary_fg="#81c784")
+        m_render.assert_not_called()
+
+    # 3. Rimozione placeholder streaming ("Elaborazione in corso...") all'arrivo della risposta
+    app.pulisci_console()
+    app.entry.insert(0, "ciao")
+    with patch("threading.Thread"):
+        app.invia_messaggio()
+    assert "Elaborazione in corso..." in app.chat_area.get("1.0", tk.END)
+    app._inizia_risposta_stream("Ecco ")
+    app._accoda_chunk_stream("fatto")
+    app._termina_risposta_stream()
+    chat_txt = app.chat_area.get("1.0", tk.END)
+    assert "Elaborazione in corso..." not in chat_txt
+    assert "Agent: Ecco fatto" in chat_txt
+
+    # 4. Guardia anti doppio-click su azioni locali + esecuzione runner
+    with app._azioni_lock:
+        app._azioni_attive.add("mode")
+    assert app._avvia_azione_unica("mode", lambda: None) is False
+    with app._azioni_lock:
+        app._azioni_attive.discard("mode")
+    eseguito = []
+    with patch("threading.Thread", side_effect=lambda target, daemon=True: type("T", (), {"start": lambda self: target()})()):
+        assert app._avvia_azione_unica("test_op", lambda: eseguito.append(1)) is True
+    assert eseguito == [1]
+    assert "test_op" not in app._azioni_attive
+
+    # 5. Streaming coalescing in _chiama_gemini + placeholder cleanup
+    from modules.ai_agent import GeminiAgent as RealGeminiAgent
+    fake_stream_agent = MagicMock(spec=RealGeminiAgent)
+
+    def _fake_stream(txt, on_chunk=None, on_retry=None):
+        on_chunk("Uno ")
+        on_chunk("Due")
+        return "Uno Due"
+
+    fake_stream_agent.invia_stream.side_effect = _fake_stream
+    app.agent = fake_stream_agent
+    app.pulisci_console()
+    app._chiama_gemini("domanda stream")
+    root.update()
+    assert "Agent: Uno Due" in app.chat_area.get("1.0", tk.END)
+    app.agent = None
+
+    # 6. Badge helpers (dldsr, physx, vbs, lhm, hags)
+    with patch("modules.tools.apri_pannello_nvidia", return_value=True), \
+         patch("modules.tools.apri_isolamento_core_windows", return_value=True), \
+         patch("modules.tools.stato_sicurezza_lhm", return_value={"protetto_firewall": False}), \
+         patch("modules.tools.blocca_lhm_da_lan", return_value="LHM Bloccato"), \
+         patch("modules.tools._leggi_hags_attivo", return_value=False), \
+         patch("modules.tools.abilita_hags", return_value="HAGS ON"), \
+         patch("modules.tools.e_amministratore", return_value=True), \
+         patch.object(app, "_chiedi_conferma_utente", return_value=True), \
+         patch.object(app, "_aggiorna_barra_gaming_async"):
+        for b in ("dldsr", "physx", "vbs", "lhm", "hags"):
+            app._toggle_gaming_badge(b)
+        root.update()
+    txt_b = app.chat_area.get("1.0", tk.END)
+    assert "LHM Bloccato" in txt_b and "HAGS ON" in txt_b
+
+
+
+
 
 

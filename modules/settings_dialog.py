@@ -1,0 +1,303 @@
+# Copyright (c) 2026 Elpool95
+# SPDX-License-Identifier: MIT
+
+"""Finestra di configurazione SettingsDialog per GEMINI_API_KEY e soglie/profilo applicativo."""
+
+import os
+import tkinter as tk
+import webbrowser
+
+from config import settings as config
+
+_BG_DARK = "#1e1e1e"
+_BG_PANEL = "#252526"
+_BG_INPUT = "#141414"
+
+
+class SettingsDialog(tk.Toplevel):
+    """Finestra di configurazione per GEMINI_API_KEY e soglie/parametri applicativi."""
+
+    _CAMPI_GRIGLIA = [
+        ("CPU_WARN", "CPU Warn (°C)"),
+        ("CPU_CRIT", "CPU Crit (°C)"),
+        ("GPU_TEMP_WARN", "GPU Warn (°C)"),
+        ("GPU_TEMP_CRIT", "GPU Crit (°C)"),
+        ("DISK_WARN", "Disk Warn (%)"),
+        ("DISK_CRIT", "Disk Crit (%)"),
+        ("PING_WARN_MS", "Ping Warn (ms)"),
+        ("PING_CRIT_MS", "Ping Crit (ms)"),
+        ("TELEMETRY_INTERVAL_NORMAL", "Telemetria Normal (s)"),
+        ("TELEMETRY_INTERVAL_GAMING", "Telemetria Gaming (s)"),
+        ("FPS_CAP_MARGIN_HZ", "FPS Cap Margin (Hz)"),
+        ("FPS_CAP_MIN", "FPS Cap Min (FPS)"),
+        ("RAM_CRIT", "RAM Crit (%)"),
+        ("PSU_WATTAGE", "PSU Nominale (W)"),
+    ]
+
+    def __init__(self, parent, on_saved=None):
+        super().__init__(parent)
+        self.on_saved = on_saved
+        self._mostra_key = False
+        self.entries: dict[str, tk.Entry] = {}
+
+        self.title("Settings — PC Agent AI")
+        self.configure(bg=_BG_DARK)
+        self.transient(parent)
+
+        icon_path = os.path.join(config.BASE_DIR, "doc", "assets", "icon.ico")
+        if os.path.isfile(icon_path):
+            try:
+                self.iconbitmap(icon_path)
+            except Exception:
+                pass
+
+        self._costruisci_ui()
+        self.update_idletasks()
+        req_w = max(500, self.winfo_reqwidth())
+        req_h = self.winfo_reqheight()
+        self.geometry(f"{req_w}x{req_h}")
+        self.minsize(470, req_h)
+
+    def _costruisci_ui(self):
+        footer = tk.Frame(self, bg=_BG_PANEL, padx=12, pady=5)
+        footer.pack(side=tk.BOTTOM, fill=tk.X)
+
+        self.btn_cancel = tk.Button(
+            footer, text="Cancel", width=10, bg="#3a3a3d", fg="#ffffff",
+            activebackground="#4c4c50", activeforeground="#ffffff",
+            relief=tk.FLAT, pady=3, command=self.destroy
+        )
+        self.btn_cancel.pack(side=tk.RIGHT, padx=(8, 0))
+
+        self.btn_save = tk.Button(
+            footer, text="Save", width=11, bg="#007acc", fg="#ffffff",
+            activebackground="#005a9e", activeforeground="#ffffff",
+            relief=tk.FLAT, pady=3, command=self.salva
+        )
+        self.btn_save.pack(side=tk.RIGHT)
+
+        self.btn_reset = tk.Button(
+            footer, text="Reset Default", width=13, bg="#2d2d30", fg="#e0e0e0",
+            activebackground="#3e3e42", activeforeground="#ffffff",
+            relief=tk.FLAT, pady=3, command=self.ripristina_default
+        )
+        self.btn_reset.pack(side=tk.LEFT)
+
+        body = tk.Frame(self, bg=_BG_DARK, padx=12)
+        body.pack(fill=tk.BOTH, expand=True, pady=(8, 12))
+
+        self._costruisci_sezione_ai(body)
+        self._costruisci_sezione_soglie(body)
+        self._costruisci_sezione_gaming(body)
+
+        self.lbl_errore = tk.Label(
+            body, text="", bg=_BG_DARK, fg="#ff5252",
+            font=("Segoe UI", 8), anchor="w"
+        )
+
+    def _costruisci_sezione_ai(self, body: tk.Frame) -> None:
+        sec_ai = tk.LabelFrame(
+            body, text=" Google Gemini AI (config\\.env) ",
+            bg=_BG_PANEL, fg="#4fc3f7", font=("Segoe UI", 9, "bold"),
+            padx=10, pady=7, bd=1, relief=tk.SOLID
+        )
+        sec_ai.pack(fill=tk.X, pady=(0, 8))
+
+        stato_key = config.stato_gemini_api_key()
+        testo_stato = (
+            f"Stato chiave: Configurata ({stato_key['mascherata']})"
+            if stato_key["configurata"]
+            else "Stato chiave: Non configurata"
+        )
+        colore_stato = "#4ec9b0" if stato_key["configurata"] else "#ffb74d"
+        self.lbl_key_status = tk.Label(
+            sec_ai, text=testo_stato, bg=_BG_PANEL, fg=colore_stato,
+            font=("Consolas", 9, "bold"), anchor="w"
+        )
+        self.lbl_key_status.pack(fill=tk.X, pady=(0, 4))
+
+        key_row = tk.Frame(sec_ai, bg=_BG_PANEL)
+        key_row.pack(fill=tk.X, pady=(0, 3))
+        tk.Label(
+            key_row, text="GEMINI_API_KEY:", width=15, anchor="w",
+            bg=_BG_PANEL, fg="#e0e0e0", font=("Segoe UI", 9)
+        ).pack(side=tk.LEFT)
+
+        self.entry_api_key = tk.Entry(
+            key_row, bg=_BG_INPUT, fg="#ffffff", insertbackground="#ffffff",
+            font=("Consolas", 9), relief=tk.FLAT, show="•"
+        )
+        self.entry_api_key.pack(side=tk.LEFT, fill=tk.X, expand=True, ipady=3, padx=(0, 5))
+
+        self.btn_toggle_key = tk.Button(
+            key_row, text="👁", width=3, bg="#3a3a3d", fg="#e0e0e0",
+            activebackground="#4c4c50", activeforeground="#ffffff",
+            font=("Segoe UI Symbol", 10), relief=tk.FLAT, cursor="hand2",
+            command=self._toggle_api_key
+        )
+        self.btn_toggle_key.pack(side=tk.RIGHT)
+
+        hint_row = tk.Frame(sec_ai, bg=_BG_PANEL)
+        hint_row.pack(fill=tk.X, pady=(0, 6))
+        tk.Label(
+            hint_row,
+            text="Lascia vuoto per mantenere la chiave attuale. Ottienila su ",
+            bg=_BG_PANEL, fg="#9e9e9e", font=("Segoe UI", 8), anchor="w"
+        ).pack(side=tk.LEFT)
+        self.lbl_api_link = tk.Label(
+            hint_row,
+            text="aistudio.google.com/apikey",
+            bg=_BG_PANEL, fg="#4fc3f7", font=("Segoe UI", 8, "underline"),
+            cursor="hand2"
+        )
+        self.lbl_api_link.pack(side=tk.LEFT)
+        self.lbl_api_link.bind("<Button-1>", lambda _e: self._apri_aistudio())
+        self.lbl_api_link.bind("<Enter>", lambda _e: self.lbl_api_link.config(fg="#81d4fa"))
+        self.lbl_api_link.bind("<Leave>", lambda _e: self.lbl_api_link.config(fg="#4fc3f7"))
+
+        mod_row = tk.Frame(sec_ai, bg=_BG_PANEL)
+        mod_row.pack(fill=tk.X)
+        tk.Label(
+            mod_row, text="Modello Gemini:", width=15, anchor="w",
+            bg=_BG_PANEL, fg="#e0e0e0", font=("Segoe UI", 9)
+        ).pack(side=tk.LEFT)
+        ent_mod = tk.Entry(
+            mod_row, bg=_BG_INPUT, fg="#ffffff", insertbackground="#ffffff",
+            font=("Consolas", 9), relief=tk.FLAT
+        )
+        ent_mod.insert(0, str(config.GEMINI_MODEL))
+        ent_mod.pack(side=tk.LEFT, fill=tk.X, expand=True, ipady=3)
+        self.entries["GEMINI_MODEL"] = ent_mod
+
+    def _costruisci_sezione_soglie(self, body: tk.Frame) -> None:
+        sec_thr = tk.LabelFrame(
+            body, text=" Soglie Telemetria & Gaming (config\\user_settings.json) ",
+            bg=_BG_PANEL, fg="#81c784", font=("Segoe UI", 9, "bold"),
+            padx=10, pady=7, bd=1, relief=tk.SOLID
+        )
+        sec_thr.pack(fill=tk.X)
+
+        grid_frame = tk.Frame(sec_thr, bg=_BG_PANEL)
+        grid_frame.pack(fill=tk.X)
+        grid_frame.columnconfigure(1, weight=1)
+        grid_frame.columnconfigure(3, weight=1)
+
+        for idx, (chiave, etichetta) in enumerate(self._CAMPI_GRIGLIA):
+            r, col_pair = divmod(idx, 2)
+            base_c = col_pair * 2
+            tk.Label(
+                grid_frame, text=etichetta, bg=_BG_PANEL, fg="#dcdcdc",
+                font=("Segoe UI", 9), anchor="w"
+            ).grid(row=r, column=base_c, sticky="w", padx=(0, 6), pady=2)
+
+            ent = tk.Entry(
+                grid_frame, width=8, bg=_BG_INPUT, fg="#ffffff",
+                insertbackground="#ffffff", font=("Consolas", 9), relief=tk.FLAT
+            )
+            ent.insert(0, str(getattr(config, chiave)))
+            ent.grid(row=r, column=base_c + 1, sticky="ew", padx=(0, 12 if col_pair == 0 else 0), pady=2, ipady=2)
+            self.entries[chiave] = ent
+
+        self.var_start_minimized = tk.BooleanVar(value=bool(getattr(config, "START_MINIMIZED", False)))
+        self.bool_vars: dict[str, tk.BooleanVar] = {"START_MINIMIZED": self.var_start_minimized}
+        tk.Checkbutton(
+            sec_thr,
+            text="Avvia minimizzato nella System Tray (icona accanto all'orologio)",
+            variable=self.var_start_minimized,
+            bg=_BG_PANEL, fg="#dcdcdc", selectcolor=_BG_INPUT,
+            activebackground=_BG_PANEL, activeforeground="#ffffff",
+            font=("Segoe UI", 9), anchor="w",
+        ).pack(fill=tk.X, pady=(6, 0))
+
+    def _costruisci_sezione_gaming(self, body: tk.Frame) -> None:
+        sec_gaming = tk.LabelFrame(
+            body, text=" Profilo Gaming Mode ",
+            bg=_BG_PANEL, fg="#ffb74d", font=("Segoe UI", 9, "bold"),
+            padx=10, pady=6, bd=1, relief=tk.SOLID
+        )
+        sec_gaming.pack(fill=tk.X, pady=(8, 0))
+
+        gaming_opts = (
+            ("GAMING_INCLUDE_SERVICES", "Pausa servizi background"),
+            ("GAMING_INCLUDE_NET_TUNING", "Net Tuning (anti-jitter)"),
+            ("GAMING_INCLUDE_WIN_TUNING", "Win Gaming Tuning (MMCSS / 0x26)"),
+            ("GAMING_INCLUDE_DEFENDER_CAP", "Defender Scan Cap 20% (idle)"),
+            ("GAMING_CLOSE_BACKGROUND_APPS", "Chiudi browser / overlay"),
+            ("GAMING_AUTO_GAME_BOOST", "Auto-Game Boost (CPU HIGH)"),
+        )
+        gaming_grid = tk.Frame(sec_gaming, bg=_BG_PANEL)
+        gaming_grid.pack(fill=tk.X)
+        gaming_grid.columnconfigure(0, weight=1)
+        gaming_grid.columnconfigure(1, weight=1)
+        for idx, (chiave, testo_chk) in enumerate(gaming_opts):
+            r, c = divmod(idx, 2)
+            var = tk.BooleanVar(value=bool(getattr(config, chiave, False)))
+            self.bool_vars[chiave] = var
+            tk.Checkbutton(
+                gaming_grid,
+                text=testo_chk,
+                variable=var,
+                bg=_BG_PANEL, fg="#dcdcdc", selectcolor=_BG_INPUT,
+                activebackground=_BG_PANEL, activeforeground="#ffffff",
+                font=("Segoe UI", 9), anchor="w",
+            ).grid(row=r, column=c, sticky="w", padx=(0, 8), pady=1)
+
+    def _mostra_messaggio(self, testo: str, colore: str):
+        self.lbl_errore.config(text=testo, fg=colore)
+        if not self.lbl_errore.winfo_ismapped():
+            self.lbl_errore.pack(fill=tk.X, pady=(6, 0))
+            self.update_idletasks()
+            req_h = self.winfo_reqheight()
+            if self.winfo_height() < req_h:
+                self.geometry(f"{max(500, self.winfo_width())}x{req_h}")
+
+    def _toggle_api_key(self):
+        self._mostra_key = not self._mostra_key
+        self.entry_api_key.config(show="" if self._mostra_key else "•")
+        self.btn_toggle_key.config(
+            bg="#007acc" if self._mostra_key else "#3a3a3d",
+            fg="#ffffff" if self._mostra_key else "#e0e0e0",
+        )
+
+    def _apri_aistudio(self):
+        """Apre la pagina ufficiale di Google AI Studio nel browser predefinito."""
+        webbrowser.open_new_tab("https://aistudio.google.com/apikey")
+
+    def ripristina_default(self):
+        for chiave, ent in self.entries.items():
+            default_val = config.USER_SETTINGS_SCHEMA[chiave]["default"]
+            ent.delete(0, tk.END)
+            ent.insert(0, str(default_val))
+        for chiave, var in self.bool_vars.items():
+            var.set(bool(config.USER_SETTINGS_SCHEMA[chiave]["default"]))
+        self._mostra_messaggio("Valori predefiniti caricati (clicca Save per applicare).", "#ffb74d")
+
+    def salva(self):
+        modello_precedente = config.GEMINI_MODEL
+        valori = {chiave: ent.get().strip() for chiave, ent in self.entries.items()}
+        for chiave, var in self.bool_vars.items():
+            valori[chiave] = bool(var.get())
+
+        ok_s, msg_s = config.salva_user_settings(valori)
+        if not ok_s:
+            self._mostra_messaggio(msg_s, "#ff5252")
+            return
+
+        nuova_key = self.entry_api_key.get().strip()
+        key_aggiornata = False
+        if nuova_key:
+            ok_k, msg_k = config.salva_gemini_api_key(nuova_key)
+            if not ok_k:
+                self._mostra_messaggio(msg_k, "#ff5252")
+                return
+            key_aggiornata = True
+
+        ricarica_agent = key_aggiornata or (config.GEMINI_MODEL != modello_precedente)
+        parti = ["Impostazioni salvate"]
+        if key_aggiornata:
+            parti.append("GEMINI_API_KEY aggiornata in config\\.env")
+        messaggio = " — ".join(parti) + "."
+
+        if self.on_saved:
+            self.on_saved(ricarica_agent, messaggio)
+        self.destroy()

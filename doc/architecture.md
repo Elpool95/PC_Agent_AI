@@ -27,13 +27,16 @@ PC_Agent_AI/
 │   └── testing-and-skills.md
 ├── modules/
 │   ├── __init__.py
-│   ├── agent_win11.py          # GUI Tkinter (PCAgentGUI, _RichTelemetryRow, SettingsDialog)
-│   ├── ai_agent.py             # Client Google Gemini + HITL + fallback modelli
+│   ├── agent_win11.py          # GUI Tkinter (PCAgentGUI, _RichTelemetryRow)
+│   ├── ai_agent.py             # Client Google Gemini (lazy-init on-demand, 30 tool consolidati, HITL, fallback modelli)
 │   ├── installer.py            # Installer grafico/CLI (.venv, dipendenze, LHM, icona Desktop)
 │   ├── lhm_sensors.py          # Client HTTP Keep-Alive e parser single-pass sensori LibreHardwareMonitor
-│   ├── tools.py                # Facciata telemetria (NVML, LHM, IcmpSendEcho), dischi, rete, NVAPI, powercfg, servizi BG, TRIM, cache, firewall
+│   ├── nvapi_drs.py            # Interfaccia in-process NVAPI DRS, rilevamento monitor/DLDSR e Pannello NVIDIA
+│   ├── settings_dialog.py      # Finestra modale SettingsDialog (API key + soglie + profilo Gaming Mode)
+│   ├── state_store.py          # Persistenza JSON atomica/thread-safe e helper privilegi/elevazione UAC
+│   ├── tools.py                # Facciata telemetria (NVML, powrprof.dll, LHM, IcmpSendEcho), dischi, rete, servizi BG, TRIM, cache, firewall
 │   ├── tray.py                 # Icona nativa Windows System Tray (Shell_NotifyIconW, zero dipendenze)
-│   └── win_gaming_tuning.py    # Ottimizzazioni Windows Gaming (MMCSS Tasks\Games, CPU Core Parking, GameDVR, MPO, MSI Mode GPU/NIC)
+│   └── win_gaming_tuning.py    # Ottimizzazioni Windows Gaming (MMCSS Tasks\Games, Core Parking, GameDVR, MPO, MSI Mode, EcoQoS, Win11 Timer)
 ├── reports/                    # Report JUnit XML e log runtime (ignorati da Git)
 ├── tests/                      # Suite di test unitari, sicurezza e GUI
 │   ├── test_ai_agent.py
@@ -55,25 +58,24 @@ PC_Agent_AI/
 
 - Carica automaticamente `GEMINI_API_KEY` da `.env` o `config/.env` senza dipendenze esterne.
 - Definisce `GEMINI_MODEL` (`gemini-3.8-flash`), la catena `GEMINI_FALLBACK_MODELS` (`gemini-3.7-flash`, `gemini-3.5-flash-lite`, `gemini-3.1-flash-lite`) e `GEMINI_TIMEOUT_MS`.
-- Centralizza le soglie di allerta (`CPU_WARN=70`, `CPU_CRIT=90`, `GPU_TEMP_WARN=70`, `GPU_TEMP_CRIT=90`, `RAM_CRIT=85`, `DISK_WARN=50`, `DISK_CRIT=65`, `DISK_TEMP_WARN/CRIT` differenziate HDD/SSD, `PING_WARN_MS=100`, `PING_CRIT_MS=150`), `GAMING_PAUSABLE_SERVICES` (12 servizi background), `SAFE_TO_CLOSE`, `PROTECTED_PROCESSES` e `NO_WINDOW`.
+- Centralizza le soglie di allerta (`CPU_WARN=70`, `CPU_CRIT=90`, `GPU_TEMP_WARN=70`, `GPU_TEMP_CRIT=90`, `RAM_CRIT=85`, `DISK_WARN=50`, `DISK_CRIT=65`, `DISK_TEMP_WARN/CRIT` differenziate HDD/SSD, `PING_WARN_MS=100`, `PING_CRIT_MS=150`), `GAMING_PAUSABLE_SERVICES` (13 servizi background), `SAFE_TO_CLOSE`, `PROTECTED_PROCESSES` e `NO_WINDOW`.
 
 ### 2. Telemetria & Strumenti (`modules/tools.py`)
 
 - **CPU & Ventole**: utilizzo via `psutil`; temperatura, consumo `W` e ventole scheda madre (`RPM`) via LibreHardwareMonitor (`http://localhost:8085/data.json`).
 - **RAM**: utilizzo e paging via `psutil`; dettaglio banchi fisici, frequenza `MHz`, voltaggio, tipo DDR e modalità canale (`Dual Channel` / `Single Channel`) via WMI (`Win32_PhysicalMemory`).
 - **Dischi**: rilevamento dinamico di tutte le unità montate, mappatura `PhysicalDriveX`, velocità `R/W MB/s` e analisi cache principali su `C:`.
-- **GPU NVIDIA**: utilizzo `%`, temperatura `°C`, VRAM, Watt, Fan `%` e Core Clock `MHz` via `nvidia-smi`.
-- **Rete**: interfaccia attiva, link speed, IP locale, traffico `↓ / ↑` e latenza `Ping` verso `1.1.1.1`.
-- **Sistema & Controllo**: rilevamento versione Windows 11 e driver GPU, piano energetico attivo (`powercfg`), gestione app all'avvio (`HKCU\Run`), pulizia `TEMP`, chiusura sicura processi e protezione porta `8085` via Windows Firewall.
+- **GPU NVIDIA**: utilizzo `%`, temperatura `°C`, VRAM, Watt, Fan `%`, Core Clock `MHz` e versione driver via NVML `nvidia-ml-py` in-process (con cache statica e fallback `nvidia-smi`).
+- **Rete**: interfaccia attiva, link speed, IP locale, traffico `↓ / ↑` e latenza `Ping` ICMP nativo (`IcmpSendEcho` via `iphlpapi.dll` con handle persistente).
+- **Sistema & Controllo**: rilevamento versione Windows 11 e driver GPU, piano energetico attivo via `powrprof.dll` (fallback `powercfg`), gestione app all'avvio (`HKCU\Run`), pulizia `TEMP`, chiusura/throttle sicuri processi e protezione porta `8085` via Windows Firewall.
 
 ### 3. Agent AI (`modules/ai_agent.py`)
 
-- Costruisce il prompt di sistema dinamicamente rilevando CPU, core, RAM, GPU e versione Windows a runtime.
-- Gestisce il fallback automatico su errori `503`, `504`, `429` e `404` preservando la cronologia chat.
-- Applica conferma obbligatoria lato codice (Human-in-the-Loop) su tutti i tool che modificano lo stato del sistema.
+- Costruisce il prompt di sistema dinamicamente dall'hardware rilevato (`_hw_info_cache`) con **lazy-init reale** (nessun import `google-genai` all'avvio finché non si invia un messaggio).
+- Espone **30 tool consolidati**, gestisce il fallback automatico su errori `503`/`504`/`429`/`404` (limitando la cronologia ricreata) e applica conferma obbligatoria HITL su tutti i tool mutativi.
 
-### 4. Interfaccia Grafica (`modules/agent_win11.py`)
+### 4. Interfaccia Grafica (`modules/agent_win11.py` + `modules/settings_dialog.py`)
 
-- Finestra `850x670` (minima `780x580`) con `footer_frame` e `input_frame` ancorati in basso (`side=tk.BOTTOM`) così da restare sempre visibili.
-- Griglia dinamica per i dischi con colore indipendente per singola partizione (`#ff5252` critico, `#ffb74d` warning, `#ce93d8` normale) e colorazione automatica basata su soglie per temperature CPU/GPU/dischi e latenza Ping.
-- Inizializzazione non bloccante di `GeminiAgent` in background: l'app resta pienamente usabile anche offline.
+- Finestra `850x695` (minima `780x600`) con `footer_frame` e `input_frame` ancorati in basso (`side=tk.BOTTOM`) così da restare sempre visibili.
+- Griglia dinamica per i dischi con diffing UI su `_RichTelemetryRow` e badge Gaming per evitare ridisegni superflui, oltre a guardia anti doppio-click e chunk coalescing sullo streaming AI.
+- Inizializzazione non bloccante di `GeminiAgent` e telemetria Eco/Auto-Game Boost attiva anche quando minimizzata nella System Tray.

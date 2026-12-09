@@ -4,7 +4,7 @@
 
 # Elpool Agent PC (PC Agent AI)
 
-**Versione corrente:** `v1.2.0` *(Semantic Versioning `MAJOR.MINOR.PATCH` — aggiornata a ogni patch, minor o major release; fonte unica in `config/settings.py` → `APP_VERSION`)*
+**Versione corrente:** `v1.3.0` *(Semantic Versioning `MAJOR.MINOR.PATCH` — aggiornata a ogni patch, minor o major release; fonte unica in `config/settings.py` → `APP_VERSION`)*
 
 Assistente desktop leggero per **Windows 10/11** nato con lo scopo di **ottimizzare al massimo la Gaming Mode e la telemetria hardware soprattutto su PC con componenti datati o configurazioni sbilanciate** (es. CPU di vecchia generazione / 4-core abbinate a GPU moderne, dischi SATA/HDD con molte ore di utilizzo), affiancato da un chatbot AI basato su **Google Gemini** con esecuzione sicura di strumenti locali.
 
@@ -33,9 +33,9 @@ Su PC con componenti non più recentissimi ogni singolo ciclo di CPU, picco di I
   - `Gaming Mode` / `Balance`:
     - Attiva il piano *Prestazioni eccellenti* con tuning `powercfg` (USB Suspend OFF, PCIe Power Mgmt OFF, Disk Standby OFF, CPU Core Unpark 100%).
     - Applica ottimizzazioni Windows HKCU senza UAC (Game Mode ON, Game DVR OFF, Notifiche Toast / Non Disturbare / Suoni Notifiche OFF, Trasparenze DWM / Animazioni UI OFF, VRR & Windowed Opt ON).
-    - **Ottimizzazione nativa stile ISLC**: imposta la **Timer Resolution di Windows a `0.50 ms`** (zero UAC, ripristinata su `Balance`), monitora la **Standby List RAM** via PDH, propone lo svuotamento (`MemoryPurgeStandbyList`) quando è elevata con poca RAM libera e, se l'app è avviata come Amministratore, attiva il guardiano automatico in background durante il gioco.
+    - **Ottimizzazione nativa stile ISLC**: imposta la **Timer Resolution di Windows a `0.50 ms`** (zero UAC, con protezione `PROCESS_POWER_THROTTLING_IGNORE_TIMER_RESOLUTION` su Windows 11 anche quando l'app è in System Tray, ripristinata su `Balance`), monitora la **Standby List RAM** via PDH, propone lo svuotamento (`MemoryPurgeStandbyList`) quando è elevata con poca RAM libera e, se l'app è avviata come Amministratore, attiva il guardiano automatico in background con cooldown anti-thrash durante il gioco.
     - Imposta automaticamente via `NVAPI DRS` (zero UAC) il **Limite FPS NVIDIA (`Max Frame Rate`)** in base al monitor principale (`Hz - 3`), **Low Latency Mode (`ON`)** e **Power Management (`Prefer Maximum Performance`)**, ripristinando tutto fedelmente su `Balance`.
-    - Chiude in sicurezza browser, app background non protette e overlay superflui (`GameBar`, `Overwolf`, `NVIDIA Share/Overlay`, `Medal`), abbassa a `BELOW_NORMAL` la priorità di app e launcher secondari tenuti aperti (es. Discord, SteamWebHelper, Epic, EA App, Ubisoft, Battle.net, GOG, Xbox) e di PC Agent AI stesso, pulisce i file temporanei e propone la pausa con **blocco anti-riavvio** (`start= disabled` + snapshot del tipo di avvio originale) di **12 servizi background Windows** (`WSearch`, `SysMain`, `DiagTrack`, `UsoSvc`, `DPS`, `PcaSvc`, `Spooler`, `WpnService`, `TrkWks`, `lfsvc`, `BDESVC`, `WerSvc`). Quando in Gaming Mode vengono approvate più azioni elevate (Servizi BG, HAGS, Standby RAM), vengono accorpate in **un unico prompt UAC (User Account Control)**.
+    - Chiude in sicurezza (oppure mette in **EcoQoS + `BELOW_NORMAL`** se disabilitato da Settings) browser, app background non protette e overlay superflui (`GameBar`, `Overwolf`, `NVIDIA Share/Overlay`, `Medal`), attiva l'**Auto-Game Boost (`HIGH` + `EcoQoS OFF`)** anche a finestra ridotta in tray, abbassa a `BELOW_NORMAL` la priorità di app e launcher secondari tenuti aperti (es. Discord, SteamWebHelper, Epic, EA App, Ubisoft, Battle.net, GOG, Xbox) e di PC Agent AI stesso, pulisce i file temporanei e propone la pausa con **blocco anti-riavvio** (`start= disabled` + snapshot del tipo di avvio originale) di **13 servizi background Windows** (`WSearch`, `SysMain`, `DiagTrack`, `UsoSvc`, `DPS`, `PcaSvc`, `Spooler`, `WpnService`, `TrkWks`, `lfsvc`, `BDESVC`, `WerSvc`, `BITS`). Quando in Gaming Mode vengono approvate più azioni elevate (Servizi BG, HAGS, Standby RAM, Net Tuning, Win Gaming Tuning, Defender Cap), vengono accorpate in **un unico prompt UAC (User Account Control)**.
   - **System Tray & Avvio minimizzato**: riduce l'app accanto all'orologio di Windows (menu rapido *Mostra / Gaming Mode / Balance Mode / Esci*) mantenendo attivi i worker/guardiano ISLC; configurabile da `Settings` (`Avvia minimizzato nella System Tray`) o da CLI con `--minimized`.
     - Esegue un **Check-up pre-partita** su HAGS, VRR, PhysX (percorso DCH), **VBS / Integrità della memoria (Isolamento core)** (segnalando l'impatto sulle prestazioni gaming e la nota anti-cheat, con apertura guidata in Sicurezza di Windows), DLDSR su sistemi CPU-bound, dischi HDD con indicizzazione attiva, launcher secondari, rete/ping, spazio dischi, temperature e RAM, con feedback esplicito in console su ogni scelta.
   - `Start App`: elenca le applicazioni all'avvio automatico di Windows.
@@ -43,8 +43,8 @@ Su PC con componenti non più recentissimi ogni singolo ciclo di CPU, picco di I
   - `LHM Lock` (badge): verifica l'esposizione sulla LAN della porta `8085` di LibreHardwareMonitor e la blocca/sblocca via Windows Firewall (UAC — *User Account Control*) mantenendo attivo `localhost`.
   - `Settings` (⚙): apre una finestra dedicata direttamente dalla GUI per inserire/aggiornare la `GEMINI_API_KEY` (salvata in `config/.env` con campo mascherato e riconnessione live dell'Agent AI), cambiare il modello Gemini e personalizzare tutte le soglie allineate per coppia (CPU/GPU/Disk/Ping/Telemetria/FPS Cap/RAM in `config/user_settings.json`, con `Reset Default`).
 - **Chatbot AI (Google Gemini)**:
-  - Risposte in **streaming in tempo reale** (`send_message_stream`) con rilevamento dinamico dell'hardware (e cache `hw_info` all'avvio).
-  - Può interrogare tutti i sensori (inclusa la salute S.M.A.R.T. dei dischi e lo stato MSI Mode GPU/NIC), eseguire diagnostica lag/stutter, avviare il **TRIM SSD** (`defrag /L`), gestire **Net Tuning**, **Win Gaming Tuning** / **MPO** e **RAM & Windows Lite** (Widget OFF, App UWP background OFF, Search Highlights OFF, Edge Preload OFF, riduzione Working Set RAM senza chiudere app), analizzare processi/storage, disabilitare app all'avvio e terminare processi bloccati in modo sicuro (chiedendo sempre conferma esplicita HITL e bloccando processi di sistema/protetti).
+  - Risposte in **streaming in tempo reale** (`send_message_stream` con chunk coalescing e lazy-init reale on-demand per risparmiare ~40–55 MB RAM a riposo) con rilevamento dinamico dell'hardware (e cache `hw_info` all'avvio).
+  - Espone **30 tool ottimizzati e consolidati** per interrogare tutti i sensori (inclusa salute S.M.A.R.T. dei dischi e stato MSI Mode GPU/NIC), eseguire diagnostica lag/stutter, avviare il **TRIM SSD** (`defrag /L`), gestire **Net Tuning**, **Win Gaming Tuning** / **MPO**, **Game Mode Windows**, **RAM & Windows Lite** (Widget OFF, App UWP background OFF, Search Highlights OFF, Edge Preload OFF, riduzione Working Set RAM) e **Defender Scan Cap**, analizzare processi/storage, disabilitare app all'avvio e terminare processi bloccati in modo sicuro (chiedendo sempre conferma esplicita HITL e bloccando processi di sistema/protetti).
   - Fallback automatico tra modelli Gemini in caso di sovraccarico dei server (`503`/`429`).
 
 ## Requisiti
@@ -53,7 +53,7 @@ Su PC con componenti non più recentissimi ogni singolo ciclo di CPU, picco di I
 - **Python 3.10+** (con `Add Python to PATH` abilitato)
 - **Chiave API Gemini** (gratuita su [Google AI Studio](https://aistudio.google.com/apikey)) — *opzionale: senza chiave la telemetria e i pulsanti locali funzionano comunque*
 - *(Opzionale)* **[LibreHardwareMonitor](https://github.com/LibreHardwareMonitor/LibreHardwareMonitor)** con Web Server attivo su `http://localhost:8085` per leggere temperatura CPU, Watt CPU e ventole scheda madre
-- *(Opzionale)* GPU **NVIDIA** con driver installati per la telemetria GPU (`nvidia-smi`)
+- *(Opzionale)* GPU **NVIDIA** con driver installati per la telemetria GPU (via NVML `nvidia-ml-py` in-process con fallback `nvidia-smi`)
 
 ## Installazione rapida
 
@@ -87,7 +87,7 @@ Puoi modificare soglie di allerta, modelli Gemini, app chiudibili in `Gaming Mod
 ## Struttura del progetto
 
 - `config/` — configurazioni, soglie e `pytest.ini` (`settings.py`, `.env.example`)
-- `modules/` — moduli applicativi (`agent_win11.py`, `ai_agent.py`, `lhm_sensors.py`, `tools.py`, `win_gaming_tuning.py`, `installer.py`, `tray.py`)
+- `modules/` — moduli applicativi (`agent_win11.py`, `ai_agent.py`, `installer.py`, `lhm_sensors.py`, `nvapi_drs.py`, `settings_dialog.py`, `state_store.py`, `tools.py`, `tray.py`, `win_gaming_tuning.py`)
 - `tests/` — suite di test unitari, sicurezza e usabilità GUI
 - `doc/` — documentazione tecnica completa (`architecture.md`, `security.md`, `testing-and-skills.md`, `licenses.md`, `changelog.md`)
 - `reports/` — report di Quality Gate e sicurezza (`quality-security-report.md`), log runtime e JUnit XML locali (`*.log`, `*.xml` ignorati da Git)

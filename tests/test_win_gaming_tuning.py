@@ -424,6 +424,21 @@ def test_auto_game_boost_sicuro_esclude_anticheat():
     assert wgt._BOOSTED_GAME_PIDS == {}
 
 
+def test_win11_timer_ignore_procthrottlemax_e_mouse_accel():
+    with patch("ctypes.windll.kernel32.GetCurrentProcess", return_value=888), \
+         patch("ctypes.windll.kernel32.SetProcessInformation", return_value=1) as m_set:
+        assert wgt.imposta_ignore_timer_resolution_corrente(True) is True
+        assert wgt.imposta_ignore_timer_resolution_corrente(False) is True
+        assert m_set.call_count == 2
+
+    max_cpu = wgt.leggi_max_processor_state_ac_win32()
+    assert max_cpu is None or (isinstance(max_cpu, int) and 0 <= max_cpu <= 100)
+
+    mouse_acc = wgt.leggi_accelerazione_mouse_windows()
+    assert mouse_acc is None or isinstance(mouse_acc, bool)
+
+
+
 
 
 

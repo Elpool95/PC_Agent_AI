@@ -2,7 +2,6 @@
 # SPDX-License-Identifier: MIT
 
 import importlib
-import os
 import psutil
 import config.settings as settings
 from modules import tools
@@ -37,6 +36,8 @@ types = _LazyModuleProxy("google.genai.types")
 
 
 class GeminiAgent:
+    _MAX_HISTORY_ITEMS = 40
+
     def __init__(self, confirm_callback=None, hw_info: dict | None = None, lazy: bool = False):
         self.client = None
         self.chat = None
@@ -45,7 +46,7 @@ class GeminiAgent:
         self.confirm_callback = confirm_callback
         self._hw_info = dict(hw_info) if isinstance(hw_info, dict) else {}
         self._config_chat = None
-        if not (lazy and not os.environ.get("GEMINI_API_KEY", "").strip()):
+        if not lazy:
             self._inizializza(settings.GEMINI_MODEL)
 
     def _richiedi_conferma(self, descrizione: str) -> bool:
@@ -57,174 +58,181 @@ class GeminiAgent:
         except Exception:
             return False
 
+    def _esegui_con_hitl(self, descrizione: str, fn, *args, **kwargs):
+        if not self._richiedi_conferma(descrizione):
+            return "Operazione annullata dall'utente."
+        return fn(*args, **kwargs)
+
     def _costruisci_tools(self) -> list:
         def disabilita_app_avvio(nome_app: str) -> str:
             """Rimuove un'app dall'avvio automatico dell'utente corrente (HKCU Run) previa conferma utente."""
-            if not self._richiedi_conferma(f"Rimuovere '{nome_app}' dalle app all'avvio automatico?"):
-                return "Operazione annullata dall'utente."
-            return tools.disabilita_app_avvio(nome_app)
+            return self._esegui_con_hitl(
+                f"Rimuovere '{nome_app}' dalle app all'avvio automatico?",
+                tools.disabilita_app_avvio,
+                nome_app,
+            )
 
         def termina_processo(target: str) -> str:
             """Termina in modo sicuro un processo dato PID o nome esatto previa conferma utente."""
-            if not self._richiedi_conferma(f"Terminare il processo '{target}'?"):
-                return "Operazione annullata dall'utente."
-            return tools.termina_processo(target)
+            return self._esegui_con_hitl(
+                f"Terminare il processo '{target}'?",
+                tools.termina_processo,
+                target,
+            )
 
         def attiva_modalita_prestazioni() -> str:
             """Attiva il piano Prestazioni Eccellenti e chiude app non protette previa conferma utente."""
-            if not self._richiedi_conferma("Attivare la Modalità Prestazioni e chiudere le app non essenziali?"):
-                return "Operazione annullata dall'utente."
-            return tools.attiva_modalita_prestazioni()
-
-        def pulisci_file_temporanei() -> str:
-            """Elimina i file temporanei non in uso da TEMP previa conferma utente."""
-            if not self._richiedi_conferma("Eliminare i file temporanei non in uso dalla cartella TEMP?"):
-                return "Operazione annullata dall'utente."
-            return tools.pulisci_file_temporanei()
-
-        def pulisci_cache_mirata_c() -> str:
-            """Pulisce in modo sicuro le cache pesanti su C: (DirectX Shader Cache, NVIDIA DX/GLCache, Temp) previa conferma utente."""
-            if not self._richiedi_conferma(
-                "Eseguire la pulizia mirata delle cache sicure su C: (DirectX Shader Cache, NVIDIA DX/GLCache, Temp)?"
-            ):
-                return "Operazione annullata dall'utente."
-            return tools.pulisci_cache_mirata_c()["messaggio"]
+            return self._esegui_con_hitl(
+                "Attivare la Modalità Prestazioni e chiudere le app non essenziali?",
+                tools.attiva_modalita_prestazioni,
+            )
 
         def blocca_lhm_da_lan() -> str:
             """Crea una regola Windows Firewall per bloccare la porta 8085 di LHM dalla LAN previa conferma utente."""
-            if not self._richiedi_conferma("Creare una regola Windows Firewall (richiederà UAC — User Account Control) per bloccare l'accesso esterno alla porta 8085 di LibreHardwareMonitor?"):
-                return "Operazione annullata dall'utente."
-            return tools.blocca_lhm_da_lan()
+            return self._esegui_con_hitl(
+                "Creare una regola Windows Firewall (richiederà UAC — User Account Control) per bloccare l'accesso esterno alla porta 8085 di LibreHardwareMonitor?",
+                tools.blocca_lhm_da_lan,
+            )
 
         def esegui_trim_ssd(lettera: str = "C") -> str:
             """Esegue il comando TRIM (ReTrim) su un'unità SSD Windows (es. 'C') previa conferma utente (può richiedere UAC)."""
             lettera_disp = str(lettera or "").strip().rstrip(":\\").upper() or "?"
-            if not self._richiedi_conferma(
-                f"Eseguire il comando TRIM (ReTrim SSD) sull'unità {lettera_disp}:? (Può richiedere conferma UAC)"
-            ):
-                return "Operazione annullata dall'utente."
-            return tools.esegui_trim_ssd(lettera)
+            return self._esegui_con_hitl(
+                f"Eseguire il comando TRIM (ReTrim SSD) sull'unità {lettera_disp}:? (Può richiedere conferma UAC)",
+                tools.esegui_trim_ssd,
+                lettera,
+            )
 
-        def attiva_ottimizzazione_rete() -> str:
-            """Attiva Net Tuning (No Network Throttling, SystemResponsiveness=0, Nagle OFF, NIC EEE/Power Saving OFF) previa conferma utente (1 UAC)."""
-            if not self._richiedi_conferma(
-                "Attivare Net Tuning (NetworkThrottlingIndex OFF, Nagle OFF, risparmio energetico/EEE scheda di rete OFF)?\n"
-                "Richiederà 1 conferma UAC (User Account Control) ed è completamente reversibile."
-            ):
-                return "Operazione annullata dall'utente."
-            return tools.attiva_ottimizzazione_rete()
+        def gestisci_cache_e_temp(azione: str = "analizza") -> str | dict:
+            """Analizza o pulisce cache sicure su C: e file temporanei. azione: 'analizza', 'pulisci_cache_c' o 'pulisci_temp'."""
+            act = str(azione or "analizza").strip().lower()
+            if act == "pulisci_cache_c":
+                if not self._richiedi_conferma(
+                    "Eseguire la pulizia mirata delle cache sicure su C: (DirectX Shader Cache, NVIDIA DX/GLCache, Temp)?"
+                ):
+                    return "Operazione annullata dall'utente."
+                return tools.pulisci_cache_mirata_c()["messaggio"]
+            if act == "pulisci_temp":
+                return self._esegui_con_hitl(
+                    "Eliminare i file temporanei non in uso dalla cartella TEMP?",
+                    tools.pulisci_file_temporanei,
+                )
+            return tools.analizza_cache_pulibili_c()
 
-        def ripristina_ottimizzazione_rete() -> str:
-            """Ripristina le impostazioni di rete Windows predefinite salvate prima del Net Tuning previa conferma utente (1 UAC)."""
-            if not self._richiedi_conferma(
-                "Ripristinare le impostazioni di rete Windows predefinite (Net Tuning OFF)?\n"
-                "Richiederà 1 conferma UAC (User Account Control)."
-            ):
-                return "Operazione annullata dall'utente."
-            return tools.ripristina_ottimizzazione_rete()
+        def gestisci_rete_gaming(azione: str = "stato") -> str | dict:
+            """Gestisce Net Tuning (No Network Throttling, Nagle OFF, NIC EEE OFF). azione: 'stato', 'attiva' o 'ripristina'."""
+            act = str(azione or "stato").strip().lower()
+            if act == "attiva":
+                return self._esegui_con_hitl(
+                    "Attivare Net Tuning (NetworkThrottlingIndex OFF, Nagle OFF, risparmio energetico/EEE scheda di rete OFF)?\n"
+                    "Richiederà 1 conferma UAC (User Account Control) ed è completamente reversibile.",
+                    tools.attiva_ottimizzazione_rete,
+                )
+            if act == "ripristina":
+                return self._esegui_con_hitl(
+                    "Ripristinare le impostazioni di rete Windows predefinite (Net Tuning OFF)?\n"
+                    "Richiederà 1 conferma UAC (User Account Control).",
+                    tools.ripristina_ottimizzazione_rete,
+                )
+            return tools.stato_ottimizzazione_rete()
 
-        def attiva_win_gaming_tuning(disabilita_mpo: bool = False) -> str:
-            """Attiva MMCSS Tasks\\Games (GPU=8, Priority=6, High), CPU Core Parking OFF (100%) e GameDVR OFF previa conferma utente (1 UAC)."""
-            extra_mpo = " + MPO OFF (riavvio PC)" if disabilita_mpo else ""
-            if not self._richiedi_conferma(
-                f"Attivare Win Gaming Tuning (MMCSS Tasks\\Games, CPU Core Parking OFF, GameDVR OFF{extra_mpo})?\n"
-                "Richiederà 1 conferma UAC ed è completamente reversibile."
-            ):
-                return "Operazione annullata dall'utente."
-            return tools.attiva_win_gaming_tuning(disabilita_mpo=disabilita_mpo)
+        def gestisci_win_gaming_tuning(azione: str = "stato", disabilita_mpo: bool = False) -> str | dict:
+            """Gestisce MMCSS Tasks\\Games, CPU Core Parking OFF, GameDVR OFF e MPO. azione: 'stato', 'attiva', 'ripristina', 'mpo_off', 'mpo_on'."""
+            act = str(azione or "stato").strip().lower()
+            if act == "attiva":
+                extra_mpo = " + MPO OFF (riavvio PC)" if disabilita_mpo else ""
+                return self._esegui_con_hitl(
+                    f"Attivare Win Gaming Tuning (MMCSS Tasks\\Games, CPU Core Parking OFF, GameDVR OFF{extra_mpo})?\n"
+                    "Richiederà 1 conferma UAC ed è completamente reversibile.",
+                    tools.attiva_win_gaming_tuning,
+                    disabilita_mpo=disabilita_mpo,
+                )
+            if act == "ripristina":
+                return self._esegui_con_hitl(
+                    "Ripristinare Win Gaming Tuning (MMCSS Games, CPU Core Parking, GameDVR, MPO) ai default Windows?\n"
+                    "Richiederà 1 conferma UAC.",
+                    tools.ripristina_win_gaming_tuning,
+                )
+            if act in ("mpo_off", "mpo_on"):
+                dis_mpo = act == "mpo_off"
+                verbo = "Disabilitare" if dis_mpo else "Riabilitare"
+                return self._esegui_con_hitl(
+                    f"{verbo} MPO (Multi-Plane Overlay) in Windows? Richiederà 1 conferma UAC e un riavvio del PC.",
+                    tools.toggle_mpo_windows,
+                    disabilita=dis_mpo,
+                )
+            return tools.stato_win_gaming_tuning()
 
-        def ripristina_win_gaming_tuning() -> str:
-            """Ripristina MMCSS Tasks\\Games, CPU Core Parking, GameDVR e MPO ai valori Windows originali previa conferma utente (1 UAC)."""
-            if not self._richiedi_conferma(
-                "Ripristinare Win Gaming Tuning (MMCSS Games, CPU Core Parking, GameDVR, MPO) ai default Windows?\n"
-                "Richiederà 1 conferma UAC."
-            ):
-                return "Operazione annullata dall'utente."
-            return tools.ripristina_win_gaming_tuning()
+        def gestisci_ram_windows_lite(azione: str = "stato", includi_policy_sistema: bool = True) -> str | dict:
+            """Gestisce RAM & Windows Lite e compressione Working Set. azione: 'stato', 'attiva', 'ripristina' o 'working_set'."""
+            act = str(azione or "stato").strip().lower()
+            if act == "attiva":
+                nota_uac = " (richiederà 1 conferma UAC per le Policy HKLM)" if includi_policy_sistema else " (zero UAC)"
+                return self._esegui_con_hitl(
+                    f"Attivare RAM & Windows Lite (Widget OFF, App UWP in background OFF, Search Highlights OFF, Edge Preload OFF)?{nota_uac}",
+                    tools.attiva_ram_windows_lite,
+                    includi_policy_sistema=includi_policy_sistema,
+                )
+            if act == "ripristina":
+                return self._esegui_con_hitl(
+                    "Ripristinare RAM & Windows Lite (Widget, App UWP background, Search Highlights, Edge) ai valori Windows originali?",
+                    tools.ripristina_ram_windows_lite,
+                )
+            if act == "working_set":
+                if not self._richiedi_conferma(
+                    "Ridurre il Working Set RAM dei processi background non protetti per liberare RAM fisica (senza chiudere app)?"
+                ):
+                    return "Operazione annullata dall'utente."
+                return tools.riduci_working_set_background()["messaggio"]
+            return tools.stato_ram_windows_lite()
 
-        def toggle_mpo_windows(disabilita: bool = True) -> str:
-            """Disabilita o riabilita MPO (Multi-Plane Overlay) in HKLM\\Dwm previa conferma utente (1 UAC, richiede riavvio)."""
-            azione = "Disabilitare" if disabilita else "Riabilitare"
-            if not self._richiedi_conferma(
-                f"{azione} MPO (Multi-Plane Overlay) in Windows? Richiederà 1 conferma UAC e un riavvio del PC."
-            ):
-                return "Operazione annullata dall'utente."
-            return tools.toggle_mpo_windows(disabilita=disabilita)
+        def gestisci_game_mode_windows(azione: str = "stato") -> str | dict:
+            """Gestisce Windows Game Mode e Optimizations for Windowed Games in HKCU (zero UAC). azione: 'stato', 'attiva' o 'ripristina'."""
+            act = str(azione or "stato").strip().lower()
+            if act == "attiva":
+                return self._esegui_con_hitl(
+                    "Attivare Windows Game Mode (AutoGameModeEnabled=1) e Optimizations for Windowed Games (SwapEffectUpgradeEnable=1)?",
+                    tools.attiva_game_mode_windows,
+                )
+            if act == "ripristina":
+                return self._esegui_con_hitl(
+                    "Ripristinare Windows Game Mode e Optimizations for Windowed Games allo stato originale?",
+                    tools.ripristina_game_mode_windows,
+                )
+            return tools.stato_game_mode_windows()
 
-        def attiva_ram_windows_lite(includi_policy_sistema: bool = True) -> str:
-            """Attiva RAM & Windows Lite (Widget OFF, App UWP background OFF, Search Highlights OFF, Edge Preload OFF) previa conferma utente."""
-            nota_uac = " (richiederà 1 conferma UAC per le Policy HKLM)" if includi_policy_sistema else " (zero UAC)"
-            if not self._richiedi_conferma(
-                f"Attivare RAM & Windows Lite (Widget OFF, App UWP in background OFF, Search Highlights OFF, Edge Preload OFF)?{nota_uac}"
-            ):
-                return "Operazione annullata dall'utente."
-            return tools.attiva_ram_windows_lite(includi_policy_sistema=includi_policy_sistema)
+        def gestisci_componenti_background_uwp(azione: str = "stato") -> str | dict:
+            """Gestisce autorizzazioni background UWP (Phone Link, Widget, Bing, ecc.) in HKCU (zero UAC). azione: 'stato', 'disattiva' o 'ripristina'."""
+            act = str(azione or "stato").strip().lower()
+            if act == "disattiva":
+                return self._esegui_con_hitl(
+                    "Impostare su 'Mai' le autorizzazioni in background dei componenti non essenziali "
+                    "(Phone Link, CrossDevice, Widget, Bing, Edge Game Assist, Feedback Hub, ecc.)? Zero UAC e 100% reversibile.",
+                    tools.imposta_componenti_background_mai,
+                )
+            if act == "ripristina":
+                return self._esegui_con_hitl(
+                    "Ripristinare le autorizzazioni in background originali dei componenti UWP modificati?",
+                    tools.ripristina_componenti_background_uwp,
+                )
+            return tools.stato_componenti_background_uwp()
 
-        def ripristina_ram_windows_lite() -> str:
-            """Ripristina Widget, App UWP background, Search Highlights e Policy Edge/Dsh ai valori predefiniti previa conferma utente."""
-            if not self._richiedi_conferma(
-                "Ripristinare RAM & Windows Lite (Widget, App UWP background, Search Highlights, Edge) ai valori Windows originali?"
-            ):
-                return "Operazione annullata dall'utente."
-            return tools.ripristina_ram_windows_lite()
-
-        def riduci_working_set_background() -> str:
-            """Riduce il Working Set RAM (EmptyWorkingSet) dei processi background non protetti senza chiudere app, previa conferma utente."""
-            if not self._richiedi_conferma(
-                "Ridurre il Working Set RAM dei processi background non protetti per liberare RAM fisica (senza chiudere app)?"
-            ):
-                return "Operazione annullata dall'utente."
-            return tools.riduci_working_set_background()["messaggio"]
-
-        def attiva_game_mode_windows() -> str:
-            """Attiva Windows Game Mode e Optimizations for Windowed Games in HKCU (zero UAC, reversibile) previa conferma utente."""
-            if not self._richiedi_conferma(
-                "Attivare Windows Game Mode (AutoGameModeEnabled=1) e Optimizations for Windowed Games (SwapEffectUpgradeEnable=1)?"
-            ):
-                return "Operazione annullata dall'utente."
-            return tools.attiva_game_mode_windows()
-
-        def ripristina_game_mode_windows() -> str:
-            """Ripristina Windows Game Mode e Optimizations for Windowed Games allo stato precedente previa conferma utente."""
-            if not self._richiedi_conferma(
-                "Ripristinare Windows Game Mode e Optimizations for Windowed Games allo stato originale?"
-            ):
-                return "Operazione annullata dall'utente."
-            return tools.ripristina_game_mode_windows()
-
-        def imposta_componenti_background_mai() -> str:
-            """Imposta su 'Mai' in background (HKCU, zero UAC, reversibile) i componenti UWP non essenziali (Phone Link, CrossDevice, Widget, Bing, ecc.) previa conferma utente."""
-            if not self._richiedi_conferma(
-                "Impostare su 'Mai' le autorizzazioni in background dei componenti non essenziali "
-                "(Phone Link, CrossDevice, Widget, Bing, Edge Game Assist, Feedback Hub, ecc.)? Zero UAC e 100% reversibile."
-            ):
-                return "Operazione annullata dall'utente."
-            return tools.imposta_componenti_background_mai()
-
-        def ripristina_componenti_background_uwp() -> str:
-            """Ripristina le autorizzazioni in background dei componenti UWP allo stato originale previa conferma utente."""
-            if not self._richiedi_conferma(
-                "Ripristinare le autorizzazioni in background originali dei componenti UWP modificati?"
-            ):
-                return "Operazione annullata dall'utente."
-            return tools.ripristina_componenti_background_uwp()
-
-        def attiva_defender_scan_tuning(max_cpu_pct: int = 20) -> str:
-            """Limita la CPU delle scansioni Windows Defender (10-50%, default 20%) e abilita scansioni solo in idle (1 UAC, protezione sempre attiva) previa conferma utente."""
-            if not self._richiedi_conferma(
-                f"Ottimizzare le scansioni Windows Defender (CPU max {max_cpu_pct}%, scansioni solo a PC inattivo, protezione in tempo reale sempre attiva)?\n"
-                "Richiederà 1 conferma UAC ed è completamente reversibile."
-            ):
-                return "Operazione annullata dall'utente."
-            return tools.attiva_defender_scan_tuning(max_cpu_pct=max_cpu_pct)
-
-        def ripristina_defender_scan_tuning() -> str:
-            """Ripristina i parametri di scansione Windows Defender ai valori originali (1 UAC) previa conferma utente."""
-            if not self._richiedi_conferma(
-                "Ripristinare i parametri di scansione Windows Defender ai valori originali (richiederà 1 conferma UAC)?"
-            ):
-                return "Operazione annullata dall'utente."
-            return tools.ripristina_defender_scan_tuning()
+        def gestisci_defender_scan_tuning(azione: str = "stato", max_cpu_pct: int = 20) -> str | dict:
+            """Gestisce limite CPU scansioni Windows Defender (10-50%, solo idle, 1 UAC). azione: 'stato', 'attiva' o 'ripristina'."""
+            act = str(azione or "stato").strip().lower()
+            if act == "attiva":
+                return self._esegui_con_hitl(
+                    f"Ottimizzare le scansioni Windows Defender (CPU max {max_cpu_pct}%, scansioni solo a PC inattivo, protezione in tempo reale sempre attiva)?\n"
+                    "Richiederà 1 conferma UAC ed è completamente reversibile.",
+                    tools.attiva_defender_scan_tuning,
+                    max_cpu_pct=max_cpu_pct,
+                )
+            if act == "ripristina":
+                return self._esegui_con_hitl(
+                    "Ripristinare i parametri di scansione Windows Defender ai valori originali (richiederà 1 conferma UAC)?",
+                    tools.ripristina_defender_scan_tuning,
+                )
+            return tools.stato_defender_scan_tuning()
 
         return [
             tools.analizza_sistema,
@@ -233,20 +241,13 @@ class GeminiAgent:
             tools.monitora_archiviazione,
             tools.stato_salute_dischi,
             tools.analizza_spazio_disco,
-            tools.analizza_cache_pulibili_c,
             tools.info_banchi_ram,
             tools.info_rete_attiva,
             tools.misura_ping,
             tools.diagnostica_latenza_rete,
             tools.analizza_processi_rete,
             tools.stato_ottimizzazioni_gaming,
-            tools.stato_ottimizzazione_rete,
-            tools.stato_win_gaming_tuning,
             tools.stato_msi_mode_dispositivi,
-            tools.stato_ram_windows_lite,
-            tools.stato_game_mode_windows,
-            tools.stato_componenti_background_uwp,
-            tools.stato_defender_scan_tuning,
             tools.info_versioni_sistema,
             tools.piano_energetico_attivo,
             tools.stato_sicurezza_lhm,
@@ -255,24 +256,15 @@ class GeminiAgent:
             termina_processo,
             attiva_modalita_prestazioni,
             tools.ripristina_modalita_bilanciata,
-            pulisci_file_temporanei,
-            pulisci_cache_mirata_c,
             blocca_lhm_da_lan,
             esegui_trim_ssd,
-            attiva_ottimizzazione_rete,
-            ripristina_ottimizzazione_rete,
-            attiva_win_gaming_tuning,
-            ripristina_win_gaming_tuning,
-            toggle_mpo_windows,
-            attiva_ram_windows_lite,
-            ripristina_ram_windows_lite,
-            riduci_working_set_background,
-            attiva_game_mode_windows,
-            ripristina_game_mode_windows,
-            imposta_componenti_background_mai,
-            ripristina_componenti_background_uwp,
-            attiva_defender_scan_tuning,
-            ripristina_defender_scan_tuning,
+            gestisci_cache_e_temp,
+            gestisci_rete_gaming,
+            gestisci_win_gaming_tuning,
+            gestisci_ram_windows_lite,
+            gestisci_game_mode_windows,
+            gestisci_componenti_background_uwp,
+            gestisci_defender_scan_tuning,
         ]
 
     def _costruisci_config(self):
@@ -286,15 +278,14 @@ class GeminiAgent:
             f"Sei un Agent AI di ottimizzazione per {win_ver} su un PC con {cpu_nome} ({cpu_core} core), "
             f"{ram_gb} GB di RAM e {gpu_nome}. Rispondi in italiano in modo conciso e pratico. "
             "Usa gli strumenti disponibili per analizzare CPU/RAM/banchi RAM/ventole, monitorare la GPU, "
-            "controllare dischi, spazio occupato ed eseguire TRIM sugli SSD, verificare rete, ping, jitter, processi che usano la rete, "
-            "stato aggregato gaming (stato_ottimizzazioni_gaming), Net Tuning, Windows Game Mode / Windowed Optimizations e Win Gaming Tuning "
-            "(MMCSS Tasks\\Games, CPU Core Parking, GameDVR, MPO, MSI Mode GPU/NIC). "
-            "Quando l'utente segnala lag o ping alto, usa diagnostica_latenza_rete, analizza_processi_rete e stato_ottimizzazione_rete; "
-            "quando segnala stutter/micro-stutter, usa stato_win_gaming_tuning, stato_game_mode_windows e stato_msi_mode_dispositivi. "
-            "Controlla versioni di Windows/driver, gestisci app all'avvio, termina processi bloccati in modo sicuro, attiva la modalità prestazioni, "
-            "pulisci file temporanei o ripristina il piano bilanciato. Non chiudere né suggerire mai di "
-            "disabilitare i processi protetti configurati (es. Riot Vanguard, Riot Client, Discord, Steam). "
-            "Prima di disabilitare un'app all'avvio, terminare un processo, eseguire TRIM, modificare Net Tuning, Game Mode o Win Gaming/MPO, chiedi sempre conferma esplicita all'utente."
+            "controllare dischi, salute S.M.A.R.T., cache/temp (gestisci_cache_e_temp) ed eseguire TRIM sugli SSD, "
+            "verificare rete, ping, jitter, processi che usano la rete, stato aggregato gaming (stato_ottimizzazioni_gaming), "
+            "Net Tuning (gestisci_rete_gaming), Game Mode Windows (gestisci_game_mode_windows), Win Gaming/MPO (gestisci_win_gaming_tuning), "
+            "RAM & Windows Lite / Working Set (gestisci_ram_windows_lite), componenti UWP (gestisci_componenti_background_uwp) e Defender (gestisci_defender_scan_tuning). "
+            "Quando l'utente segnala lag o ping alto, usa diagnostica_latenza_rete, analizza_processi_rete e gestisci_rete_gaming('stato'); "
+            "quando segnala stutter/micro-stutter, usa gestisci_win_gaming_tuning('stato'), gestisci_game_mode_windows('stato') e stato_msi_mode_dispositivi. "
+            "Non chiudere né suggerire mai di disabilitare i processi protetti configurati (es. Riot Vanguard, Riot Client, Discord, Steam). "
+            "Prima di applicare azioni mutative, chiedi sempre conferma esplicita all'utente."
         )
         return types.GenerateContentConfig(
             system_instruction=istruzioni,
@@ -342,6 +333,8 @@ class GeminiAgent:
                     on_retry(f"Server occupato su {self.modello_corrente}, passaggio a {modello}...")
                 try:
                     cronologia = self.chat.get_history() if self.chat else None
+                    if isinstance(cronologia, list) and len(cronologia) > self._MAX_HISTORY_ITEMS:
+                        cronologia = cronologia[-self._MAX_HISTORY_ITEMS:]
                 except Exception:
                     cronologia = None
                 self._inizializza(modello, history=cronologia)

@@ -603,6 +603,8 @@ def test_diagnostica_pre_partita_ok_e_avvisi():
          patch("psutil.disk_usage", return_value=SimpleNamespace(percent=50.0, free=200 * 1024**3)), \
          patch("modules.tools.monitora_gpu", return_value={"temperatura_num": 40, "temperatura_c": "40°C", "gpu": "NVIDIA GeForce RTX 3070", "vram_totale_mb": "8192"}), \
          patch("modules.tools.leggi_sensori_cpu", return_value={"temperatura_c": "42,0 °C"}), \
+         patch("modules.tools.leggi_max_processor_state_ac_win32", return_value=100), \
+         patch("modules.tools.leggi_accelerazione_mouse_windows", return_value=False), \
          patch("modules.tools.info_monitor_principale", return_value=mon_dldsr_ok):
         res_ok = tools.diagnostica_pre_partita(ram_ok, dischi_ssd)
     assert res_ok["ok"] is True
@@ -625,6 +627,8 @@ def test_diagnostica_pre_partita_ok_e_avvisi():
          patch("psutil.disk_usage", return_value=SimpleNamespace(percent=95.0, free=10 * 1024**3)), \
          patch("modules.tools.monitora_gpu", return_value={"temperatura_num": 78, "temperatura_c": "78°C", "gpu": "NVIDIA GeForce RTX 3070", "vram_totale_mb": "8192"}), \
          patch("modules.tools.leggi_sensori_cpu", return_value={"temperatura_c": "80,5 °C"}), \
+         patch("modules.tools.leggi_max_processor_state_ac_win32", return_value=100), \
+         patch("modules.tools.leggi_accelerazione_mouse_windows", return_value=False), \
          patch("modules.tools.info_monitor_principale", return_value=mon_dldsr_ok):
         res_warn = tools.diagnostica_pre_partita(ram_slow, dischi_hdd)
     assert res_warn["ok"] is False
@@ -1699,6 +1703,139 @@ def test_stima_consumo_psu_calcolo_soglie_e_dedup_dischi():
     assert cfg.valida_e_normalizza_settings({"PSU_WATTAGE": 2500})[0] is False
     ok_psu, puliti_psu, _ = cfg.valida_e_normalizza_settings({"PSU_WATTAGE": 750})
     assert ok_psu is True and puliti_psu["PSU_WATTAGE"] == 750
+
+
+def test_state_store_nvml_driver_powrprof_e_diagnostica_extra(tmp_path):
+    from modules import lhm_sensors, state_store
+
+    # 1. state_store atomico: salva, carica, rimuove se vuoto
+    sf = str(tmp_path / "sub" / "state.json")
+    assert state_store.carica_json_file(sf) == {}
+    state_store.salva_json_file(sf, {"a": 1})
+    assert state_store.carica_json_file(sf) == {"a": 1}
+    state_store.salva_json_file(sf, {}, rimuovi_se_vuoto=True)
+    assert not os.path.exists(sf)
+
+    # 2. NVML driver version in-process & static cache
+    fake_nvml = MagicMock()
+    fake_nvml.nvmlDeviceGetHandleByIndex.return_value = "h0"
+    fake_nvml.nvmlSystemGetDriverVersion.return_value = b"572.16"
+    tools._chiudi_nvml()
+    with patch.dict("sys.modules", {"pynvml": fake_nvml}):
+        assert tools._leggi_driver_gpu_nvml() == "572.16"
+        info_v = tools.info_versioni_sistema()
+        assert info_v["driver_gpu"] == "572.16"
+    tools._chiudi_nvml()
+
+    # 3. Live settings propagation su applica_fps_cap_gaming
+    import config.settings as cfg
+    with patch("modules.tools.GAMING_STATE_FILE", sf), \
+         patch.object(cfg, "FPS_CAP_MARGIN_HZ", 5), \
+         patch.object(cfg, "FPS_CAP_MIN", 30), \
+         patch("modules.tools._nvapi_drs_frl_fps", side_effect=[(True, None), (True, 139)]):
+        res_fps = tools.applica_fps_cap_gaming({"larghezza": 1920, "altezza": 1080, "refresh_hz": 144})
+    assert res_fps["target_fps"] == 139
+
+    # 4. Snapshot ordering: Game Mode salvato PRIMA delle modifiche HKCU
+    state_ord = str(tmp_path / "order_state.json")
+    call_seq = []
+    with patch("modules.tools.GAMING_STATE_FILE", state_ord), \
+         patch("modules.tools._trova_o_crea_prestazioni_eccellenti", return_value="11111111-1111-1111-1111-111111111111"), \
+         patch("modules.tools._ottimizza_piano_gaming", return_value=[]), \
+         patch("modules.tools._imposta_piano_energetico"), \
+         patch("modules.tools.attiva_game_mode_windows", side_effect=lambda: call_seq.append("gm") or "ok"), \
+         patch("modules.tools.applica_ottimizzazioni_registro_gaming", side_effect=lambda: call_seq.append("reg") or []), \
+         patch("modules.tools.applica_fps_cap_gaming", return_value={"applicato": False}), \
+         patch("modules.tools.applica_tuning_nvidia_gaming", return_value={"applicato": False}), \
+         patch("modules.tools.imposta_timer_resolution_gaming", return_value={"messaggio": ""}), \
+         patch("modules.tools.avvia_guardiano_islc", return_value=False), \
+         patch("modules.tools.imposta_priorita_processo_corrente", return_value=True), \
+         patch("modules.tools.imposta_priorita_background_gaming", return_value=[]), \
+         patch("modules.tools.applica_boost_processi_gioco", return_value={"messaggio": ""}), \
+         patch.object(cfg, "GAMING_CLOSE_BACKGROUND_APPS", False), \
+         patch("psutil.process_iter", return_value=[]):
+        tools.attiva_modalita_prestazioni()
+    assert call_seq == ["gm", "reg"]
+
+    # 5. Diagnostica pre-partita segnala cap CPU < 100% e accelerazione mouse
+    mon_ok = {"larghezza": 2560, "altezza": 1080, "refresh_hz": 75, "risoluzioni_dldsr": ["3413x1440"], "dldsr_attivo": True}
+    ram_ok = {"banchi": [{"gb": 8}, {"gb": 8}], "modalita_canale": "Dual Channel", "tipo": "DDR4", "frequenza_mhz": 3200}
+    with patch("modules.tools._leggi_hags_attivo", return_value=True), \
+         patch("modules.tools._leggi_vrr_attivo", return_value=True), \
+         patch("modules.tools._leggi_physx_auto", return_value=False), \
+         patch("modules.tools._leggi_stato_vbs_hvci", return_value={"vbs_attivo": False, "hvci_attivo": False, "attivo": False}), \
+         patch("modules.tools._launcher_opzionali_attivi", return_value=[]), \
+         patch("modules.tools.leggi_memoria_standby", return_value={"standby_mb": 400, "free_mb": 4000}), \
+         patch("modules.tools.info_rete_attiva", return_value={"nome": "Ethernet", "ip": "192.168.1.2", "link_mbps": 1000}), \
+         patch("modules.tools.misura_ping", return_value={"ms": 14, "stato": "14 ms"}), \
+         patch("psutil.disk_usage", return_value=SimpleNamespace(percent=50.0, free=200 * 1024**3)), \
+         patch("modules.tools.monitora_gpu", return_value={"temperatura_num": 40, "temperatura_c": "40°C", "gpu": "NVIDIA GeForce RTX 3070", "vram_totale_mb": "8192"}), \
+         patch("modules.tools.leggi_sensori_cpu", return_value={"temperatura_c": "42,0 °C"}), \
+         patch("modules.tools.leggi_max_processor_state_ac_win32", return_value=99), \
+         patch("modules.tools.leggi_accelerazione_mouse_windows", return_value=True), \
+         patch("modules.tools.info_monitor_principale", return_value=mon_ok):
+        res_adv = tools.diagnostica_pre_partita(ram_ok, {"C": {"tipo": "SSD", "bus": "NVMe"}})
+    assert "99%" in res_adv["testo"]
+    assert "Accelerazione mouse" in res_adv["testo"]
+
+    # 6. LHM preserva cache dischi su errore HTTP transitorio + powrprof smoke test
+    lhm_res = lhm_sensors.leggi_sensori_lhm(
+        includi_dischi=False,
+        scarica_fn=MagicMock(side_effect=OSError("transient")),
+        dischi_cache={"samsung": {"temp_num": 38}},
+    )
+    assert lhm_res["dischi_lhm"] == {"samsung": {"temp_num": 38}}
+    assert tools._leggi_piano_attivo_win32() is not None
+    assert tools.analizza_spazio_disco("C:", cache_mb={})["unita"] == "C:"
+
+    # 7. Native ICMP handle persistente + _ping_multiplo nativo + cleanup
+    import struct
+    reply_ok = struct.pack("<III", 0x01010101, 0, 11) + b"\x00" * 116
+    fake_iphlp = MagicMock()
+    fake_iphlp.IcmpCreateFile.return_value = 555
+
+    def _fake_icmp_send(handle, ip, payload, plen, opt, buf, blen, timeout):
+        buf.raw = reply_ok
+        return 1
+
+    fake_iphlp.IcmpSendEcho.side_effect = _fake_icmp_send
+    tools._chiudi_icmp_handle()
+    with patch("ctypes.windll.iphlpapi", fake_iphlp), \
+         patch("socket.gethostbyname", return_value="1.1.1.1"):
+        p_res = tools._ping_icmp_in_process("1.1.1.1")
+        pm_nat = tools._ping_multiplo("1.1.1.1", count=3)
+    assert p_res == {"host": "1.1.1.1", "ms": 11, "stato": "11 ms"}
+    assert pm_nat["stato"] == "OK"
+    assert pm_nat["campioni_ms"] == [11, 11, 11]
+    assert pm_nat["jitter_ms"] == 0.0
+    tools._chiudi_icmp_handle()
+
+    # 8. _throttle_safe_background_apps ON e OFF
+    p_chrome = MagicMock()
+    p_chrome.info = {"pid": 4321, "name": "chrome.exe"}
+    tools._THROTTLED_SAFE_PIDS.clear()
+    with patch("psutil.process_iter", return_value=[p_chrome]), \
+         patch("modules.tools.imposta_efficiency_mode_processo", return_value=True) as m_eco_bg:
+        th = tools._throttle_safe_background_apps(True)
+    assert th == ["chrome.exe"]
+    assert 4321 in tools._THROTTLED_SAFE_PIDS
+    m_eco_bg.assert_called_with(4321, abilita=True)
+    with patch("psutil.Process", return_value=p_chrome), \
+         patch("modules.tools.imposta_efficiency_mode_processo", return_value=True) as m_eco_off:
+        tools._throttle_safe_background_apps(False)
+    assert tools._THROTTLED_SAFE_PIDS == set()
+    m_eco_off.assert_called_with(4321, abilita=False)
+
+    # 9. _imposta_valore_ac_win32 / _imposta_piano_attivo_win32 con mock WinDLL
+    fake_powr = MagicMock()
+    fake_powr.PowerWriteACValueIndex.return_value = 0
+    fake_powr.PowerSetActiveScheme.return_value = 0
+    with patch("ctypes.WinDLL", return_value=fake_powr):
+        g = "11111111-1111-1111-1111-111111111111"
+        assert tools._imposta_valore_ac_win32(g, g, g, 100) is True
+        assert tools._imposta_piano_attivo_win32(g) is True
+
+
 
 
 

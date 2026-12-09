@@ -15,7 +15,7 @@ USER_SETTINGS_FILE = os.path.join(CONFIG_DIR, "user_settings.json")
 ENV_FILE = os.path.join(CONFIG_DIR, ".env")
 
 # Versione corrente dell'applicazione (Semantic Versioning: MAJOR.MINOR.PATCH)
-APP_VERSION = "1.2.0"
+APP_VERSION = "1.3.0"
 
 # Carica eventuali variabili da un file .env locale (root o config/.env) senza dipendenze esterne
 for _env_path in (
