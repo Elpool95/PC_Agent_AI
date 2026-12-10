@@ -1937,7 +1937,7 @@ _SINGLE_INSTANCE_MUTEX_NAME = "Local\\PC_Agent_AI_SingleInstance_Mutex"
 _SINGLE_INSTANCE_HANDLE = None
 
 
-def acquisisci_istanza_singola(nome_mutex: str = _SINGLE_INSTANCE_MUTEX_NAME) -> bool:
+def acquisisci_istanza_singola(nome_mutex: str | None = None) -> bool:
     """Acquisisce un mutex Windows nominale per impedire avvii multipli; False se un'istanza è già attiva."""
     global _SINGLE_INSTANCE_HANDLE
     if os.name != "nt":
@@ -1947,7 +1947,8 @@ def acquisisci_istanza_singola(nome_mutex: str = _SINGLE_INSTANCE_MUTEX_NAME) ->
     try:
         kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
         ctypes.set_last_error(0)
-        handle = kernel32.CreateMutexW(None, False, str(nome_mutex))
+        target_mutex = _SINGLE_INSTANCE_MUTEX_NAME if nome_mutex is None else str(nome_mutex)
+        handle = kernel32.CreateMutexW(None, False, target_mutex)
         err = ctypes.get_last_error()
         if not handle:
             return True
