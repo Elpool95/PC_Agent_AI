@@ -946,6 +946,39 @@ class PCAgentGUI:
             return tools.attiva_win_gaming_tuning(), not is_admin
         return "Attivazione Win Gaming Tuning annullata dall'utente.", False
 
+    def _toggle_badge_ports(self, is_admin: bool) -> tuple[str, bool]:
+        scan = tools.scansiona_porte_inutilizzate()
+        if scan.get("testo"):
+            self._log_sistema(scan["testo"] + "\n")
+        sicuri = scan.get("sicuri_attivi") or []
+        if sicuri:
+            elenco = "\n".join(f"- {d['nome']} ({d['categoria']})" for d in sicuri)
+            nota_priv = (
+                "Verrà eseguito con privilegi Admin (zero UAC)."
+                if is_admin
+                else "Richiederà 1 conferma UAC (User Account Control)."
+            )
+            if self._chiedi_conferma_utente(
+                f"Trovate {len(sicuri)} porte/controller inutilizzati disabilitabili in sicurezza:\n\n"
+                f"{elenco}\n\n"
+                f"{nota_priv} Tutte le modifiche sono 100% reversibili."
+            ):
+                return tools.disabilita_porte_inutilizzate(), not is_admin
+            return "Disabilitazione porte HW annullata dall'utente.", False
+
+        gestiti = scan.get("disabilitati_gestiti") or []
+        if gestiti:
+            elenco = "\n".join(f"- {d['nome']} ({d['instance_id']})" for d in gestiti)
+            if is_admin or self._chiedi_conferma_utente(
+                f"Sono disabilitati {len(gestiti)} dispositivi hardware gestiti:\n\n"
+                f"{elenco}\n\n"
+                "Vuoi riabilitarli (ripristino 1-click)? Richiederà 1 conferma UAC."
+            ):
+                return tools.ripristina_porte_inutilizzate(), not is_admin
+            return "Ripristino porte HW annullato dall'utente.", False
+
+        return "Nessuna porta o controller sicuro inutilizzato da disabilitare su questa scheda madre ●.", False
+
     def _toggle_gaming_badge(self, bid: str):
         """Attiva o disattiva la singola ottimizzazione cliccata sulla barra Gaming."""
         handlers = {
@@ -961,6 +994,7 @@ class PCAgentGUI:
             "lhm": self._toggle_badge_lhm,
             "net": self._toggle_badge_net,
             "win_gaming": self._toggle_badge_win_gaming,
+            "ports": self._toggle_badge_ports,
         }
         handler = handlers.get(bid)
         if handler is None:

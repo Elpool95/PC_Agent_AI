@@ -29,6 +29,7 @@ from config.settings import (
     ISLC_FREE_THRESHOLD_MB, ISLC_POLL_INTERVAL_SEC,
     PING_WARN_MS, GAMING_CLOSE_BACKGROUND_APPS, GAMING_AUTO_GAME_BOOST,
 )
+from modules import hardware_ports as _hardware_ports
 from modules import islc_memory as _islc_memory
 from modules import net_tuning as _net_tuning
 from modules import nvapi_drs as _nvapi_drs
@@ -1908,6 +1909,11 @@ GAMING_BADGE_TOOLTIPS: dict[str, str] = {
         "imposta GPU Priority=8, Priority=6, Scheduling/SFIO High, CPMINCORES=100% e disabilita il capture GameDVR.\n"
         "Clicca per attivare o ripristinare i default Windows (richiede 1 UAC — User Account Control)."
     ),
+    "ports": (
+        "Scanner & Ottimizzatore Porte Scheda Madre: rileva porte seriali/parallele legacy (COM/LPT), "
+        "Microsoft Kernel Debug NIC, NVIDIA Virtual Audio e periferiche PCIe/chipset.\n"
+        "Clicca per eseguire la scansione dettagliata e disabilitare/ripristinare in sicurezza i target inutilizzati."
+    ),
 }
 
 
@@ -1954,6 +1960,35 @@ def ripristina_ottimizzazione_rete() -> str:
         exec_elevated_fn=esegui_comando_elevato,
         load_state_fn=_carica_gaming_state,
         save_state_fn=_salva_gaming_state,
+        invalidate_cache_fn=invalida_cache_stato_gaming,
+    )
+
+
+def stato_porte_inutilizzate_rapido() -> dict:
+    """Facciata per il rilevamento veloce zero-subprocess delle porte/controller inutilizzati."""
+    return _hardware_ports.stato_porte_inutilizzate_rapido()
+
+
+def scansiona_porte_inutilizzate() -> dict:
+    """Facciata per la scansione approfondita delle porte e dei controller della scheda madre."""
+    return _hardware_ports.scansiona_porte_inutilizzate()
+
+
+def disabilita_porte_inutilizzate(
+    instance_ids: list[str] | None = None,
+    includi_opzionali: bool = False,
+) -> str:
+    """Disabilita in sicurezza e in modo reversibile le porte/controller inutilizzati della scheda madre."""
+    return _hardware_ports.disabilita_porte_inutilizzate(
+        instance_ids=instance_ids,
+        includi_opzionali=includi_opzionali,
+        invalidate_cache_fn=invalida_cache_stato_gaming,
+    )
+
+
+def ripristina_porte_inutilizzate() -> str:
+    """Riabilita tutte le porte/controller precedentemente disabilitati con ripristino 1-click."""
+    return _hardware_ports.ripristina_porte_inutilizzate(
         invalidate_cache_fn=invalida_cache_stato_gaming,
     )
 
@@ -2025,6 +2060,10 @@ def stato_ottimizzazioni_gaming(usa_cache: bool = False) -> dict:
     else:
         win_g = _leggi_con_cache_gaming("win_g", stato_win_gaming_tuning, usa_cache)
     win_g_opt = bool(win_g.get("attivo"))
+    ports_st = _leggi_con_cache_gaming("ports", stato_porte_inutilizzate_rapido, usa_cache)
+    ports_opt = bool(ports_st.get("attivo", True))
+    n_ports_att = int(ports_st.get("totale_attivi", 0))
+    n_ports_gest = int(ports_st.get("totale_gestiti", 0))
     mon = _leggi_con_cache_gaming("monitor", info_monitor_principale, usa_cache)
     dldsr_on = bool(mon.get("dldsr_attivo", False))
     dldsr_res = mon.get("risoluzioni_dldsr", [])
@@ -2094,6 +2133,11 @@ def stato_ottimizzazioni_gaming(usa_cache: bool = False) -> dict:
         standby_txt = "Standby: N/D"
         standby_on = False
 
+    if ports_opt:
+        ports_txt = f"Porte HW: OPT ({n_ports_gest}) ●" if n_ports_gest > 0 else "Porte HW: OPT ●"
+    else:
+        ports_txt = f"Porte HW: {n_ports_att} attive ○"
+
     def _badge(bid: str, testo: str, attivo: bool) -> dict:
         if attivo:
             return {
@@ -2120,6 +2164,7 @@ def stato_ottimizzazioni_gaming(usa_cache: bool = False) -> dict:
         _badge("nv_tuning", nv_tune_txt, bool(nv_tune.get("attivo"))),
         _badge("net", net_txt, net_opt),
         _badge("win_gaming", win_g_txt, win_g_opt),
+        _badge("ports", ports_txt, ports_opt),
     ]
 
     attivi_count = sum([
@@ -2157,10 +2202,12 @@ def stato_ottimizzazioni_gaming(usa_cache: bool = False) -> dict:
         "net_nagle_off": bool(net_tune.get("nagle_off")),
         "win_gaming_attivo": win_g_opt,
         "win_gaming_stato": win_g,
+        "ports_opt": ports_opt,
+        "ports_stato": ports_st,
         "dldsr_attivo": dldsr_on,
         "risoluzioni_dldsr": dldsr_res,
         "badges": badges,
-        "testo_barra": f"Gaming: {fps_txt} | {timer_txt} | {standby_txt} | {svc_txt} | {hags_txt} | {dldsr_txt} | {physx_txt} | {vbs_txt} | {lhm_txt} | {nv_tune_txt} | {net_txt} | {win_g_txt}",
+        "testo_barra": f"Gaming: {fps_txt} | {timer_txt} | {standby_txt} | {svc_txt} | {hags_txt} | {dldsr_txt} | {physx_txt} | {vbs_txt} | {lhm_txt} | {nv_tune_txt} | {net_txt} | {win_g_txt} | {ports_txt}",
         "colore": colore,
     }
 

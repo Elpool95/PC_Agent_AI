@@ -813,6 +813,52 @@ def test_badge_win_gaming_toggle_e_streaming_chat(gui_app):
     assert str(app.send_btn.cget("state")) == "normal"
 
 
+def test_badge_ports_toggle(gui_app):
+    app, _root, _ = gui_app
+    scan_attive = {
+        "ok": True,
+        "sicuri_attivi": [{"instance_id": r"ACPI\PNP0501\0", "nome": "COM1", "categoria": "Porta seriale COM"}],
+        "disabilitati_gestiti": [],
+        "testo": "Scansione OK: COM1 attivo",
+    }
+    with patch("modules.tools.scansiona_porte_inutilizzate", return_value=scan_attive), \
+         patch.object(app, "_chiedi_conferma_utente", return_value=True), \
+         patch("modules.tools.disabilita_porte_inutilizzate", return_value="Porte disabilitate ●.") as m_dis, \
+         patch.object(app, "_aggiorna_barra_gaming_async"):
+        app._toggle_gaming_badge("ports")
+    m_dis.assert_called_once()
+
+    # Annullamento su target attivi
+    with patch("modules.tools.scansiona_porte_inutilizzate", return_value=scan_attive), \
+         patch.object(app, "_chiedi_conferma_utente", return_value=False), \
+         patch("modules.tools.disabilita_porte_inutilizzate") as m_dis_no, \
+         patch.object(app, "_aggiorna_barra_gaming_async"):
+        app._toggle_gaming_badge("ports")
+    m_dis_no.assert_not_called()
+
+    # Ripristino da badge quando esistono solo disabilitati_gestiti
+    scan_gestiti = {
+        "ok": True,
+        "sicuri_attivi": [],
+        "disabilitati_gestiti": [{"instance_id": r"ACPI\PNP0501\0", "nome": "COM1"}],
+        "testo": "Scansione OK: 1 gestito",
+    }
+    with patch("modules.tools.scansiona_porte_inutilizzate", return_value=scan_gestiti), \
+         patch.object(app, "_chiedi_conferma_utente", return_value=True), \
+         patch("modules.tools.ripristina_porte_inutilizzate", return_value="Porte ripristinate ○.") as m_res, \
+         patch.object(app, "_aggiorna_barra_gaming_async"):
+        app._toggle_gaming_badge("ports")
+    m_res.assert_called_once()
+
+    # Nessun target attivo né gestito
+    scan_pulito = {"ok": True, "sicuri_attivi": [], "disabilitati_gestiti": [], "testo": "Pulito"}
+    with patch("modules.tools.scansiona_porte_inutilizzate", return_value=scan_pulito), \
+         patch.object(app, "_aggiorna_barra_gaming_async"):
+        msg_idle, uac_idle = app._toggle_badge_ports(True)
+    assert "nessuna porta" in msg_idle.lower()
+    assert uac_idle is False
+
+
 def test_gui_admin_zero_uac_e_bonifica_lhm(gui_app):
     app, root, _ = gui_app
 

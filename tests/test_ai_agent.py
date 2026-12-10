@@ -98,15 +98,20 @@ def test_gemini_agent_hitl_confirmation_blocks_and_allows():
             "attiva_ram_windows_lite", "ripristina_ram_windows_lite", "riduci_working_set_background",
             "imposta_componenti_background_mai", "ripristina_componenti_background_uwp",
             "attiva_defender_scan_tuning", "ripristina_defender_scan_tuning",
+            "disabilita_porte_inutilizzate", "ripristina_porte_inutilizzate",
         ]
         with ExitStack() as stack:
             mocks = {n: stack.enter_context(patch(f"modules.tools.{n}")) for n in patch_names}
             m_net_st = stack.enter_context(patch("modules.tools.stato_ottimizzazione_rete", return_value={"attivo": True}))
+            m_ports_scan = stack.enter_context(patch("modules.tools.scansiona_porte_inutilizzate", return_value={"ok": True, "sicuri_attivi": []}))
             assert "diagnostica_latenza_rete" in tools_map
             assert "analizza_processi_rete" in tools_map
             assert "gestisci_rete_gaming" in tools_map
+            assert "gestisci_porte_inutilizzate" in tools_map
             assert tools_map["gestisci_rete_gaming"]("stato") == {"attivo": True}
+            assert tools_map["gestisci_porte_inutilizzate"]("scansiona") == {"ok": True, "sicuri_attivi": []}
             m_net_st.assert_called_once()
+            m_ports_scan.assert_called_once()
             assert "annullata" in tools_map["termina_processo"]("notepad.exe").lower()
             assert "annullata" in tools_map["disabilita_app_avvio"]("SomeApp").lower()
             assert "annullata" in tools_map["attiva_modalita_prestazioni"]().lower()
@@ -126,6 +131,8 @@ def test_gemini_agent_hitl_confirmation_blocks_and_allows():
             assert "annullata" in tools_map["gestisci_componenti_background_uwp"]("ripristina").lower()
             assert "annullata" in tools_map["gestisci_defender_scan_tuning"]("attiva").lower()
             assert "annullata" in tools_map["gestisci_defender_scan_tuning"]("ripristina").lower()
+            assert "annullata" in tools_map["gestisci_porte_inutilizzate"]("disabilita").lower()
+            assert "annullata" in tools_map["gestisci_porte_inutilizzate"]("ripristina").lower()
             for m in mocks.values():
                 m.assert_not_called()
 
@@ -144,7 +151,9 @@ def test_gemini_agent_hitl_confirmation_blocks_and_allows():
              patch("modules.tools.attiva_win_gaming_tuning", return_value="OK_WG_ON") as m_wg_on2, \
              patch("modules.tools.toggle_mpo_windows", return_value="OK_MPO") as m_mpo2, \
              patch("modules.tools.riduci_working_set_background", return_value={"messaggio": "OK_WS"}) as m_ws2, \
-             patch("modules.tools.attiva_defender_scan_tuning", return_value="OK_DEF") as m_def2:
+             patch("modules.tools.attiva_defender_scan_tuning", return_value="OK_DEF") as m_def2, \
+             patch("modules.tools.disabilita_porte_inutilizzate", return_value="OK_PORTS_DIS") as m_pdis2, \
+             patch("modules.tools.ripristina_porte_inutilizzate", return_value="OK_PORTS_RES") as m_pres2:
             assert tools_allow["termina_processo"]("notepad.exe") == "OK_KILL"
             assert tools_allow["disabilita_app_avvio"]("SomeApp") == "OK_DIS"
             assert tools_allow["attiva_modalita_prestazioni"]() == "OK_PERF"
@@ -159,6 +168,8 @@ def test_gemini_agent_hitl_confirmation_blocks_and_allows():
             assert tools_allow["gestisci_win_gaming_tuning"]("mpo_off") == "OK_MPO"
             assert tools_allow["gestisci_ram_windows_lite"]("working_set") == "OK_WS"
             assert tools_allow["gestisci_defender_scan_tuning"]("attiva", max_cpu_pct=25) == "OK_DEF"
+            assert tools_allow["gestisci_porte_inutilizzate"]("disabilita", includi_opzionali=True) == "OK_PORTS_DIS"
+            assert tools_allow["gestisci_porte_inutilizzate"]("ripristina") == "OK_PORTS_RES"
             m_kill2.assert_called_once_with("notepad.exe")
             m_dis2.assert_called_once_with("SomeApp")
             m_perf2.assert_called_once()
@@ -173,6 +184,8 @@ def test_gemini_agent_hitl_confirmation_blocks_and_allows():
             m_mpo2.assert_called_once_with(disabilita=True)
             m_ws2.assert_called_once()
             m_def2.assert_called_once_with(max_cpu_pct=25)
+            m_pdis2.assert_called_once_with(includi_opzionali=True)
+            m_pres2.assert_called_once()
 
 
 def test_gemini_agent_stream_fallback_e_nuovi_tool():
@@ -202,7 +215,7 @@ def test_gemini_agent_stream_fallback_e_nuovi_tool():
 
         # Verifica nuovi tool consolidati e wrapper HITL Game Mode
         tools_map = {getattr(fn, "__name__", ""): fn for fn in ag._config_chat.tools}
-        assert len(ag._config_chat.tools) == 30
+        assert len(ag._config_chat.tools) == 31
         assert "stato_ottimizzazioni_gaming" in tools_map
         assert "gestisci_game_mode_windows" in tools_map
         with patch("modules.tools.stato_game_mode_windows", return_value={"attivo": False}) as m_gm_st, \

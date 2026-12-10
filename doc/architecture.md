@@ -28,7 +28,8 @@ PC_Agent_AI/
 ├── modules/
 │   ├── __init__.py
 │   ├── agent_win11.py          # GUI Tkinter (PCAgentGUI, _RichTelemetryRow)
-│   ├── ai_agent.py             # Client Google Gemini (lazy-init on-demand, 30 tool consolidati, HITL, fallback modelli)
+│   ├── ai_agent.py             # Client Google Gemini (lazy-init on-demand, 31 tool consolidati, HITL, fallback modelli)
+│   ├── hardware_ports.py       # Scanner scheda madre PnP e disabilitazione/ripristino porte e controller inutilizzati
 │   ├── installer.py            # Installer grafico/CLI (.venv, dipendenze, LHM, icona Desktop, check/download Python)
 │   ├── islc_memory.py          # Timer Resolution 0.50 ms, PDH Standby List, MemoryPurge e guardiano ISLC
 │   ├── lhm_sensors.py          # Client HTTP Keep-Alive e parser single-pass sensori LibreHardwareMonitor
@@ -44,6 +45,7 @@ PC_Agent_AI/
 ├── tests/                      # Suite di test unitari, sicurezza e GUI
 │   ├── test_ai_agent.py
 │   ├── test_gui.py
+│   ├── test_hardware_ports.py
 │   ├── test_installer.py
 │   ├── test_skills_evaluator.py
 │   ├── test_tools.py

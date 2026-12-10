@@ -902,6 +902,7 @@ def test_stato_ottimizzazioni_gaming():
          patch("modules.tools.stato_win_gaming_tuning", return_value={"attivo": True, "parziale": True}), \
          patch("modules.tools.leggi_timer_resolution_ms", return_value=0.5), \
          patch("modules.tools.leggi_memoria_standby", return_value={"standby_mb": 420, "free_mb": 4096}), \
+         patch("modules.tools.stato_porte_inutilizzate_rapido", return_value={"sicuri_attivi": [], "disabilitati_gestiti": [{"instance_id": "ACPI\\PNP0501\\0"}], "totale_attivi": 0, "totale_gestiti": 1, "attivo": True}), \
          patch("modules.tools.info_monitor_principale", return_value={"dldsr_attivo": True, "risoluzioni_dldsr": ["3413x1440"]}):
         st_on = tools.stato_ottimizzazioni_gaming()
     assert "FPS Cap 72 ●" in st_on["testo_barra"]
@@ -916,7 +917,8 @@ def test_stato_ottimizzazioni_gaming():
     assert "NV Tuning: LL+MaxP ●" in st_on["testo_barra"]
     assert "Net Tuning: OPT ●" in st_on["testo_barra"]
     assert "Win Gaming: OPT ●" in st_on["testo_barra"]
-    assert len(st_on["badges"]) == 12
+    assert "Porte HW: OPT (1) ●" in st_on["testo_barra"]
+    assert len(st_on["badges"]) == 13
     assert st_on["colore"] == "#81c784"
     for b in st_on["badges"]:
         assert b["attivo"] is True
@@ -937,6 +939,7 @@ def test_stato_ottimizzazioni_gaming():
          patch("modules.tools.stato_win_gaming_tuning", return_value={"attivo": False, "parziale": False}), \
          patch("modules.tools.leggi_timer_resolution_ms", return_value=15.63), \
          patch("modules.tools.leggi_memoria_standby", return_value={"standby_mb": 2048, "free_mb": 200}), \
+         patch("modules.tools.stato_porte_inutilizzate_rapido", return_value={"sicuri_attivi": [{"instance_id": "ACPI\\PNP0501\\0"}, {"instance_id": "ROOT\\KDNIC\\0000"}], "disabilitati_gestiti": [], "totale_attivi": 2, "totale_gestiti": 0, "attivo": False}), \
          patch("modules.tools.info_monitor_principale", return_value={"dldsr_attivo": False, "risoluzioni_dldsr": []}):
         st_off = tools.stato_ottimizzazioni_gaming()
     assert "FPS Cap OFF ○" in st_off["testo_barra"]
@@ -951,7 +954,8 @@ def test_stato_ottimizzazioni_gaming():
     assert "NV Tuning: OFF ○" in st_off["testo_barra"]
     assert "Net Tuning: STD ○" in st_off["testo_barra"]
     assert "Win Gaming: STD ○" in st_off["testo_barra"]
-    assert len(st_off["badges"]) == 12
+    assert "Porte HW: 2 attive ○" in st_off["testo_barra"]
+    assert len(st_off["badges"]) == 13
     assert st_off["colore"] == "#9e9e9e"
     for b in st_off["badges"]:
         assert b["attivo"] is False

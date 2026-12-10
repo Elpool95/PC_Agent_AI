@@ -49,6 +49,13 @@ class GeminiAgent:
         if not lazy:
             self._inizializza(settings.GEMINI_MODEL)
 
+    @staticmethod
+    def _nota_uac() -> str:
+        """Restituisce l'indicazione UAC coerente con i privilegi correnti del processo."""
+        if tools.e_amministratore():
+            return "Verrà eseguito con privilegi Admin (zero UAC)."
+        return "Richiederà 1 conferma UAC (User Account Control)."
+
     def _richiedi_conferma(self, descrizione: str) -> bool:
         """Richiede conferma esplicita lato codice (Human-in-the-Loop) se un callback è configurato."""
         if self.confirm_callback is None:
@@ -90,15 +97,15 @@ class GeminiAgent:
         def blocca_lhm_da_lan() -> str:
             """Crea una regola Windows Firewall per bloccare la porta 8085 di LHM dalla LAN previa conferma utente."""
             return self._esegui_con_hitl(
-                "Creare una regola Windows Firewall (richiederà UAC — User Account Control) per bloccare l'accesso esterno alla porta 8085 di LibreHardwareMonitor?",
+                f"Creare una regola Windows Firewall per bloccare l'accesso esterno alla porta 8085 di LibreHardwareMonitor?\n{self._nota_uac()}",
                 tools.blocca_lhm_da_lan,
             )
 
         def esegui_trim_ssd(lettera: str = "C") -> str:
-            """Esegue il comando TRIM (ReTrim) su un'unità SSD Windows (es. 'C') previa conferma utente (può richiedere UAC)."""
+            """Esegue il comando TRIM (ReTrim) su un'unità SSD Windows (es. 'C') previa conferma utente."""
             lettera_disp = str(lettera or "").strip().rstrip(":\\").upper() or "?"
             return self._esegui_con_hitl(
-                f"Eseguire il comando TRIM (ReTrim SSD) sull'unità {lettera_disp}:? (Può richiedere conferma UAC)",
+                f"Eseguire il comando TRIM (ReTrim SSD) sull'unità {lettera_disp}:?\n{self._nota_uac()}",
                 tools.esegui_trim_ssd,
                 lettera,
             )
@@ -125,13 +132,13 @@ class GeminiAgent:
             if act == "attiva":
                 return self._esegui_con_hitl(
                     "Attivare Net Tuning (NetworkThrottlingIndex OFF, Nagle OFF, risparmio energetico/EEE scheda di rete OFF)?\n"
-                    "Richiederà 1 conferma UAC (User Account Control) ed è completamente reversibile.",
+                    f"{self._nota_uac()} Modifica completamente reversibile.",
                     tools.attiva_ottimizzazione_rete,
                 )
             if act == "ripristina":
                 return self._esegui_con_hitl(
                     "Ripristinare le impostazioni di rete Windows predefinite (Net Tuning OFF)?\n"
-                    "Richiederà 1 conferma UAC (User Account Control).",
+                    f"{self._nota_uac()}",
                     tools.ripristina_ottimizzazione_rete,
                 )
             return tools.stato_ottimizzazione_rete()
@@ -143,21 +150,21 @@ class GeminiAgent:
                 extra_mpo = " + MPO OFF (riavvio PC)" if disabilita_mpo else ""
                 return self._esegui_con_hitl(
                     f"Attivare Win Gaming Tuning (MMCSS Tasks\\Games, CPU Core Parking OFF, GameDVR OFF{extra_mpo})?\n"
-                    "Richiederà 1 conferma UAC ed è completamente reversibile.",
+                    f"{self._nota_uac()} Modifica completamente reversibile.",
                     tools.attiva_win_gaming_tuning,
                     disabilita_mpo=disabilita_mpo,
                 )
             if act == "ripristina":
                 return self._esegui_con_hitl(
                     "Ripristinare Win Gaming Tuning (MMCSS Games, CPU Core Parking, GameDVR, MPO) ai default Windows?\n"
-                    "Richiederà 1 conferma UAC.",
+                    f"{self._nota_uac()}",
                     tools.ripristina_win_gaming_tuning,
                 )
             if act in ("mpo_off", "mpo_on"):
                 dis_mpo = act == "mpo_off"
                 verbo = "Disabilitare" if dis_mpo else "Riabilitare"
                 return self._esegui_con_hitl(
-                    f"{verbo} MPO (Multi-Plane Overlay) in Windows? Richiederà 1 conferma UAC e un riavvio del PC.",
+                    f"{verbo} MPO (Multi-Plane Overlay) in Windows?\n{self._nota_uac()} Richiede un riavvio del PC.",
                     tools.toggle_mpo_windows,
                     disabilita=dis_mpo,
                 )
@@ -167,7 +174,12 @@ class GeminiAgent:
             """Gestisce RAM & Windows Lite e compressione Working Set. azione: 'stato', 'attiva', 'ripristina' o 'working_set'."""
             act = str(azione or "stato").strip().lower()
             if act == "attiva":
-                nota_uac = " (richiederà 1 conferma UAC per le Policy HKLM)" if includi_policy_sistema else " (zero UAC)"
+                if not includi_policy_sistema:
+                    nota_uac = " (zero UAC)"
+                elif tools.e_amministratore():
+                    nota_uac = " (Admin, zero UAC per le Policy HKLM)"
+                else:
+                    nota_uac = " (richiederà 1 conferma UAC per le Policy HKLM)"
                 return self._esegui_con_hitl(
                     f"Attivare RAM & Windows Lite (Widget OFF, App UWP in background OFF, Search Highlights OFF, Edge Preload OFF)?{nota_uac}",
                     tools.attiva_ram_windows_lite,
@@ -218,21 +230,39 @@ class GeminiAgent:
             return tools.stato_componenti_background_uwp()
 
         def gestisci_defender_scan_tuning(azione: str = "stato", max_cpu_pct: int = 20) -> str | dict:
-            """Gestisce limite CPU scansioni Windows Defender (10-50%, solo idle, 1 UAC). azione: 'stato', 'attiva' o 'ripristina'."""
+            """Gestisce limite CPU scansioni Windows Defender (10-50%, solo idle). azione: 'stato', 'attiva' o 'ripristina'."""
             act = str(azione or "stato").strip().lower()
             if act == "attiva":
                 return self._esegui_con_hitl(
                     f"Ottimizzare le scansioni Windows Defender (CPU max {max_cpu_pct}%, scansioni solo a PC inattivo, protezione in tempo reale sempre attiva)?\n"
-                    "Richiederà 1 conferma UAC ed è completamente reversibile.",
+                    f"{self._nota_uac()} Modifica completamente reversibile.",
                     tools.attiva_defender_scan_tuning,
                     max_cpu_pct=max_cpu_pct,
                 )
             if act == "ripristina":
                 return self._esegui_con_hitl(
-                    "Ripristinare i parametri di scansione Windows Defender ai valori originali (richiederà 1 conferma UAC)?",
+                    f"Ripristinare i parametri di scansione Windows Defender ai valori originali?\n{self._nota_uac()}",
                     tools.ripristina_defender_scan_tuning,
                 )
             return tools.stato_defender_scan_tuning()
+
+        def gestisci_porte_inutilizzate(azione: str = "scansiona", includi_opzionali: bool = False) -> str | dict:
+            """Scansiona o gestisce porte e controller hardware inutilizzati sulla scheda madre (COM/LPT, KDNIC, NVIDIA Virtual Audio, opzionali). azione: 'scansiona', 'disabilita' o 'ripristina'."""
+            act = str(azione or "scansiona").strip().lower()
+            if act == "disabilita":
+                extra_opz = " (inclusi dispositivi opzionali come audio HDMI/WAN Miniport)" if includi_opzionali else ""
+                return self._esegui_con_hitl(
+                    f"Disabilitare in sicurezza le porte/controller inutilizzati rilevati sulla scheda madre{extra_opz}?\n"
+                    f"{self._nota_uac()} Tutte le modifiche sono salvate e reversibili al 100%.",
+                    tools.disabilita_porte_inutilizzate,
+                    includi_opzionali=includi_opzionali,
+                )
+            if act == "ripristina":
+                return self._esegui_con_hitl(
+                    f"Riabilitare tutte le porte/controller hardware disabilitati in precedenza?\n{self._nota_uac()}",
+                    tools.ripristina_porte_inutilizzate,
+                )
+            return tools.scansiona_porte_inutilizzate()
 
         return [
             tools.analizza_sistema,
@@ -265,6 +295,7 @@ class GeminiAgent:
             gestisci_game_mode_windows,
             gestisci_componenti_background_uwp,
             gestisci_defender_scan_tuning,
+            gestisci_porte_inutilizzate,
         ]
 
     def _costruisci_config(self):
@@ -281,7 +312,8 @@ class GeminiAgent:
             "controllare dischi, salute S.M.A.R.T., cache/temp (gestisci_cache_e_temp) ed eseguire TRIM sugli SSD, "
             "verificare rete, ping, jitter, processi che usano la rete, stato aggregato gaming (stato_ottimizzazioni_gaming), "
             "Net Tuning (gestisci_rete_gaming), Game Mode Windows (gestisci_game_mode_windows), Win Gaming/MPO (gestisci_win_gaming_tuning), "
-            "RAM & Windows Lite / Working Set (gestisci_ram_windows_lite), componenti UWP (gestisci_componenti_background_uwp) e Defender (gestisci_defender_scan_tuning). "
+            "RAM & Windows Lite / Working Set (gestisci_ram_windows_lite), componenti UWP (gestisci_componenti_background_uwp), Defender (gestisci_defender_scan_tuning) "
+            "e porte/controller scheda madre inutilizzati (gestisci_porte_inutilizzate). "
             "Quando l'utente segnala lag o ping alto, usa diagnostica_latenza_rete, analizza_processi_rete e gestisci_rete_gaming('stato'); "
             "quando segnala stutter/micro-stutter, usa gestisci_win_gaming_tuning('stato'), gestisci_game_mode_windows('stato') e stato_msi_mode_dispositivi. "
             "Non chiudere né suggerire mai di disabilitare i processi protetti configurati (es. Riot Vanguard, Riot Client, Discord, Steam). "
