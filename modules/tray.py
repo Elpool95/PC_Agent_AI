@@ -14,6 +14,9 @@ WM_CLOSE = 0x0010
 WM_COMMAND = 0x0111
 WM_USER = 0x0400
 WM_TRAYICON = WM_USER + 20
+WM_SHOW_EXISTING = WM_USER + 21
+TRAY_WINDOW_TITLE = "PCAgentAITray_IPC_Window"
+MSGFLT_ALLOW = 1
 WM_LBUTTONUP = 0x0202
 WM_LBUTTONDBLCLK = 0x0203
 WM_RBUTTONUP = 0x0205
@@ -190,6 +193,9 @@ class WindowsTrayIcon:
                 elif lparam == WM_RBUTTONUP:
                     self._show_context_menu(hwnd)
                 return 0
+            if msg == WM_SHOW_EXISTING:
+                self._dispatch_command(CMD_SHOW)
+                return 0
             if msg == WM_COMMAND:
                 self._dispatch_command(int(wparam) & 0xFFFF)
                 return 0
@@ -210,12 +216,16 @@ class WindowsTrayIcon:
         user32.RegisterClassW(ctypes.byref(wc))
 
         hwnd = user32.CreateWindowExW(
-            0, self._class_name, self._class_name, 0,
+            0, self._class_name, TRAY_WINDOW_TITLE, 0,
             0, 0, 0, 0, None, None, hinst, None,
         )
         if not hwnd:
             self._ready.set()
             return
+        try:
+            user32.ChangeWindowMessageFilterEx(hwnd, WM_SHOW_EXISTING, MSGFLT_ALLOW, None)
+        except Exception:
+            pass
 
         self._hwnd = hwnd
         hicon = None

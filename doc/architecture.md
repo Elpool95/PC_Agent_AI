@@ -38,7 +38,7 @@ PC_Agent_AI/
 │   ├── state_store.py          # Persistenza JSON atomica (transazione_json + os.replace) e helper privilegi/UAC
 │   ├── storage_tools.py        # Analisi dischi/cache, stato salute S.M.A.R.T. Windows+LHM e TRIM SSD
 │   ├── tools.py                # Facciata orchestratrice telemetria, Gaming Mode, servizi BG, firewall e compatibilità
-│   ├── tray.py                 # Icona nativa Windows System Tray (Shell_NotifyIconW, zero dipendenze)
+│   ├── tray.py                 # Icona nativa Windows System Tray (Shell_NotifyIconW + IPC risveglio istanza singola, zero dipendenze)
 │   └── win_gaming_tuning.py    # Ottimizzazioni Windows Gaming (MMCSS Tasks\Games, Core Parking, GameDVR, MPO, MSI Mode, EcoQoS, Win11 Timer)
 ├── reports/                    # Report JUnit XML e log runtime (ignorati da Git)
 ├── tests/                      # Suite di test unitari, sicurezza e GUI
@@ -65,7 +65,7 @@ PC_Agent_AI/
 
 ### 2. Telemetria & Moduli Specializzati (`modules/tools.py`)
 
-- **CPU & Ventole** (`lhm_sensors.py`): utilizzo via `psutil`; temperatura, consumo `W` e ventole scheda madre (`RPM`) via LibreHardwareMonitor (`http://localhost:8085/data.json`) con cache dischi resiliente e regex precompilate.
+- **CPU & Ventole** (`lhm_sensors.py`): utilizzo via `psutil`; temperatura, consumo `W` e ventole scheda madre (`%` PWM via `Controls` con fallback `RPM`) via LibreHardwareMonitor (`http://localhost:8085/data.json`) con cache dischi resiliente e regex precompilate.
 - **RAM & ISLC** (`islc_memory.py`): Timer Resolution `0.50 ms` (zero UAC), lettura Standby RAM via PDH, purge e guardiano ISLC con cooldown `45s`; dettaglio banchi fisici e modalità canale via WMI (`Win32_PhysicalMemory`) con cache `hw_cache.json`.
 - **Dischi & Storage** (`storage_tools.py`): rilevamento dinamico delle unità montate, mappatura `PhysicalDriveX`, velocità `R/W MB/s`, salute S.M.A.R.T. combinata Windows+LHM, analisi/pulizia cache sicure su `C:` via `os.scandir` e TRIM SSD (`defrag /L`).
 - **GPU NVIDIA** (`tools.py` + `nvapi_drs.py`): utilizzo `%`, temperatura `°C`, VRAM, Watt, Fan `%`, Core Clock `MHz` e versione driver via NVML `nvidia-ml-py` in-process (con cache statica e fallback `nvidia-smi`), oltre a NVAPI DRS (`Max Frame Rate`, `Low Latency`, `Power Management`, DLDSR).

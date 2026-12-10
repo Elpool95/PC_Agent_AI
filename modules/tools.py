@@ -936,6 +936,9 @@ _POWERCFG_GAMING_TWEAKS = (
     ("Active Cooling", "54533251-82be-4824-96c1-47b60b740d00", "94d3a615-a995-4ac5-82bf-8722f5b41aa8", "1"),
 )
 
+_ADVANCED_REG_SUBKEY = r"Software\Microsoft\Windows\CurrentVersion\Explorer\Advanced"
+_DWM_REG_SUBKEY = r"Software\Microsoft\Windows\DWM"
+
 _GAMING_REG_SETTINGS = (
     ("Windows Game Mode ON", r"Software\Microsoft\GameBar", "AutoGameModeEnabled", 1),
     ("Windows Game Mode Allow", r"Software\Microsoft\GameBar", "AllowAutoGameMode", 1),
@@ -946,6 +949,11 @@ _GAMING_REG_SETTINGS = (
     ("Suoni Notifiche OFF", r"Software\Microsoft\Windows\CurrentVersion\Notifications\Settings", "NOC_GLOBAL_SETTING_ALLOW_NOTIFICATION_SOUND", 0),
     ("Trasparenze DWM OFF", r"Software\Microsoft\Windows\CurrentVersion\Themes\Personalize", "EnableTransparency", 0),
     ("Effetti Visivi Ridotti", r"Software\Microsoft\Windows\CurrentVersion\Explorer\VisualEffects", "VisualFXSetting", 2),
+    ("Animazioni Taskbar OFF", _ADVANCED_REG_SUBKEY, "TaskbarAnimations", 0),
+    ("Selezione Traslucida OFF", _ADVANCED_REG_SUBKEY, "ListviewAlphaSelect", 0),
+    ("Ombre Icone Desktop OFF", _ADVANCED_REG_SUBKEY, "ListviewShadow", 0),
+    ("Aero Peek OFF", _DWM_REG_SUBKEY, "EnableAeroPeek", 0),
+    ("Miniature Live DWM OFF", _DWM_REG_SUBKEY, "AlwaysHibernateThumbnails", 0),
 )
 
 _GAMING_REG_SNAPSHOT: dict[tuple[str, str], tuple[bool, int | None]] = {}
@@ -1058,11 +1066,79 @@ def abilita_vrr_windows() -> bool:
         return False
 
 
-def _imposta_animazioni_ui(attive: bool) -> bool:
-    """Disattiva o riattiva le animazioni dell'area client di Windows via SystemParametersInfoW (senza UAC)."""
+class _ANIMATIONINFO(ctypes.Structure):
+    _fields_ = [("cbSize", wintypes.UINT), ("iMinAnimate", ctypes.c_int)]
+
+
+_SPI_BOOL_EFFECTS = (
+    ("client_anim", 0x1042, 0x1043),
+    ("drop_shadow", 0x1024, 0x1025),
+    ("menu_anim", 0x1002, 0x1003),
+    ("menu_fade", 0x1012, 0x1013),
+    ("tooltip_anim", 0x1016, 0x1017),
+    ("tooltip_fade", 0x1018, 0x1019),
+    ("combo_anim", 0x1004, 0x1005),
+    ("listbox_scroll", 0x1006, 0x1007),
+    ("selection_fade", 0x1014, 0x1015),
+    ("ui_effects", 0x103E, 0x103F),
+)
+
+
+def _notifica_cambio_tema_dwm() -> None:
+    """Invia WM_SETTINGCHANGE ('ImmersiveColorSet') con timeout breve per applicare subito EnableTransparency su DWM."""
+    if os.name != "nt":
+        return
     try:
-        # SPI_SETCLIENTAREAANIMATION = 0x1043, SPIF_SENDCHANGE = 0x0002
-        return bool(ctypes.windll.user32.SystemParametersInfoW(0x1043, 0, ctypes.c_void_p(1 if attive else 0), 0x0002))
+        res = ctypes.c_size_t(0)
+        # HWND_BROADCAST = 0xFFFF, WM_SETTINGCHANGE = 0x001A, SMTO_ABORTIFHUNG = 0x0002
+        ctypes.windll.user32.SendMessageTimeoutW(
+            0xFFFF, 0x001A, 0, "ImmersiveColorSet", 0x0002, 150, ctypes.byref(res)
+        )
+    except Exception:
+        pass
+
+
+def _leggi_stato_effetti_spi() -> dict[str, int]:
+    """Legge lo stato corrente delle animazioni finestre ed effetti UI Win32 (zero UAC)."""
+    stato: dict[str, int] = {}
+    if os.name != "nt":
+        return stato
+    try:
+        user32 = ctypes.windll.user32
+        anim = _ANIMATIONINFO(cbSize=ctypes.sizeof(_ANIMATIONINFO), iMinAnimate=1)
+        if user32.SystemParametersInfoW(0x0048, ctypes.sizeof(anim), ctypes.byref(anim), 0):
+            stato["min_animate"] = 1 if anim.iMinAnimate else 0
+        for chiave, spi_get, _ in _SPI_BOOL_EFFECTS:
+            val = wintypes.BOOL(0)
+            if user32.SystemParametersInfoW(spi_get, 0, ctypes.byref(val), 0):
+                stato[chiave] = 1 if val.value else 0
+    except Exception:
+        pass
+    return stato
+
+
+def _imposta_animazioni_ui(attive: bool, stato_originale: dict[str, int] | None = None) -> bool:
+    """Disattiva o ripristina animazioni finestre, ombre, menu, tooltip ed effetti DWM (senza UAC)."""
+    if os.name != "nt":
+        return False
+    try:
+        user32 = ctypes.windll.user32
+        snap = stato_originale if isinstance(stato_originale, dict) and stato_originale else None
+        spif_flags = 0x0003  # SPIF_UPDATEINIFILE | SPIF_SENDCHANGE
+
+        target_min = (1 if snap["min_animate"] else 0) if (attive and snap and "min_animate" in snap) else (1 if attive else 0)
+        anim = _ANIMATIONINFO(cbSize=ctypes.sizeof(_ANIMATIONINFO), iMinAnimate=target_min)
+        ok_any = bool(user32.SystemParametersInfoW(0x0049, ctypes.sizeof(anim), ctypes.byref(anim), spif_flags))
+
+        for chiave, _, spi_set in _SPI_BOOL_EFFECTS:
+            if attive and snap is not None and chiave not in snap:
+                continue
+            target_val = bool(snap[chiave]) if (attive and snap is not None) else bool(attive)
+            res = user32.SystemParametersInfoW(spi_set, 0, ctypes.c_void_p(1 if target_val else 0), spif_flags)
+            ok_any = ok_any or bool(res)
+
+        _notifica_cambio_tema_dwm()
+        return ok_any
     except Exception:
         return False
 
@@ -1076,6 +1152,11 @@ def applica_ottimizzazioni_registro_gaming() -> list[str]:
             if "|" in k_str and isinstance(val, list) and len(val) == 2:
                 sub, name = k_str.split("|", 1)
                 _GAMING_REG_SNAPSHOT.setdefault((sub, name), (bool(val[0]), val[1]))
+
+    if not isinstance(stato.get("ui_effects_snapshot"), dict) or not stato.get("ui_effects_snapshot"):
+        ui_snap = _leggi_stato_effetti_spi()
+        if ui_snap:
+            stato["ui_effects_snapshot"] = ui_snap
 
     applicati = []
     for etichetta, subpath, val_name, target_val in _GAMING_REG_SETTINGS:
@@ -1096,12 +1177,14 @@ def applica_ottimizzazioni_registro_gaming() -> list[str]:
             pass
 
     if _imposta_animazioni_ui(False):
-        applicati.append("Animazioni UI OFF")
+        applicati.append("Animazioni, Ombre & Trasparenze UI OFF")
+
+    _notifica_cambio_tema_dwm()
 
     if abilita_vrr_windows():
         applicati.append("VRR & Windowed Opt ON")
 
-    if _GAMING_REG_SNAPSHOT:
+    if _GAMING_REG_SNAPSHOT or stato.get("ui_effects_snapshot"):
         stato["reg_snapshot"] = {
             f"{sub}|{name}": [esisteva, prev_val]
             for (sub, name), (esisteva, prev_val) in _GAMING_REG_SNAPSHOT.items()
@@ -1111,7 +1194,7 @@ def applica_ottimizzazioni_registro_gaming() -> list[str]:
 
 
 def ripristina_ottimizzazioni_registro_gaming() -> int:
-    """Ripristina le chiavi HKCU modificate dalla Gaming Mode (anche dopo riavvio dell'app)."""
+    """Ripristina le chiavi HKCU e gli effetti UI modificati dalla Gaming Mode (anche dopo riavvio dell'app)."""
     stato = _carica_gaming_state()
     if not _GAMING_REG_SNAPSHOT:
         reg_disk = stato.get("reg_snapshot")
@@ -1136,8 +1219,13 @@ def ripristina_ottimizzazioni_registro_gaming() -> int:
         except Exception:
             pass
     _GAMING_REG_SNAPSHOT.clear()
-    _imposta_animazioni_ui(True)
-    if "reg_snapshot" in stato:
+    ui_snap = stato.pop("ui_effects_snapshot", None)
+    if isinstance(ui_snap, dict) and ui_snap:
+        _imposta_animazioni_ui(True, ui_snap)
+    else:
+        _imposta_animazioni_ui(True)
+    _notifica_cambio_tema_dwm()
+    if "reg_snapshot" in stato or ui_snap is not None:
         stato.pop("reg_snapshot", None)
         _salva_gaming_state(stato)
     return ripristinati

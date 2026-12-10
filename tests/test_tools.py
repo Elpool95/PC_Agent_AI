@@ -1,3 +1,4 @@
+import ctypes
 import io
 import json
 import os
@@ -304,45 +305,114 @@ def test_gaming_registro_hkcu_e_rollback(tmp_path):
     mock_key = MagicMock()
     mock_key.__enter__.return_value = mock_key
 
-    # 4 chiavi esistevano, 5 non esistevano (FileNotFoundError)
+    # 6 chiavi esistevano, 8 non esistevano (FileNotFoundError)
     query_side = [
         (1, 4), FileNotFoundError(), FileNotFoundError(), FileNotFoundError(),
         (1, 4), (1, 4), FileNotFoundError(), (1, 4), FileNotFoundError(),
+        (1, 4), FileNotFoundError(), FileNotFoundError(), (1, 4), FileNotFoundError(),
     ]
     with patch("modules.tools.GAMING_STATE_FILE", state_file), \
          patch("modules.tools.abilita_vrr_windows", return_value=True), \
+         patch("modules.tools._leggi_stato_effetti_spi", return_value={}), \
+         patch("modules.tools._notifica_cambio_tema_dwm") as mock_dwm_on, \
          patch("modules.tools._imposta_animazioni_ui", return_value=True) as mock_anim, \
          patch("winreg.CreateKeyEx", return_value=mock_key), \
          patch("winreg.QueryValueEx", side_effect=query_side), \
          patch("winreg.SetValueEx") as mock_set:
         applicati = tools.applica_ottimizzazioni_registro_gaming()
-    assert len(applicati) == 11
+    assert len(applicati) == 16
     assert "Non Disturbare ON" in applicati
     assert "Suoni Notifiche OFF" in applicati
     assert "Trasparenze DWM OFF" in applicati
     assert "Effetti Visivi Ridotti" in applicati
-    assert "Animazioni UI OFF" in applicati
+    assert "Animazioni Taskbar OFF" in applicati
+    assert "Aero Peek OFF" in applicati
+    assert "Miniature Live DWM OFF" in applicati
+    assert "Animazioni, Ombre & Trasparenze UI OFF" in applicati
     assert "VRR & Windowed Opt ON" in applicati
     mock_anim.assert_called_once_with(False)
-    assert mock_set.call_count == 9
-    assert len(tools._GAMING_REG_SNAPSHOT) == 9
+    mock_dwm_on.assert_called_once()
+    assert mock_set.call_count == 14
+    assert len(tools._GAMING_REG_SNAPSHOT) == 14
     assert os.path.isfile(state_file)
 
     # Simula chiusura e riapertura dell'app azzerando lo snapshot in RAM
     tools._GAMING_REG_SNAPSHOT.clear()
 
-    # Rollback da disco: 4 chiavi ripristinate con SetValueEx, 5 rimosse con DeleteValue
+    # Rollback da disco: 6 chiavi ripristinate con SetValueEx, 8 rimosse con DeleteValue
     with patch("modules.tools.GAMING_STATE_FILE", state_file), \
+         patch("modules.tools._notifica_cambio_tema_dwm") as mock_dwm_off, \
          patch("modules.tools._imposta_animazioni_ui", return_value=True) as mock_anim_restore, \
          patch("winreg.OpenKey", return_value=mock_key), \
          patch("winreg.SetValueEx") as mock_restore_set, \
          patch("winreg.DeleteValue") as mock_restore_del:
         ripristinati = tools.ripristina_ottimizzazioni_registro_gaming()
-    assert ripristinati == 9
-    assert mock_restore_set.call_count == 4
-    assert mock_restore_del.call_count == 5
+    assert ripristinati == 14
+    assert mock_restore_set.call_count == 6
+    assert mock_restore_del.call_count == 8
     mock_anim_restore.assert_called_once_with(True)
+    mock_dwm_off.assert_called_once()
     assert len(tools._GAMING_REG_SNAPSHOT) == 0
+    assert not os.path.exists(state_file)
+
+
+def test_effetti_visivi_spi_snapshot_e_ripristino(tmp_path):
+    state_file = str(tmp_path / "gaming_state.json")
+    tools._GAMING_REG_SNAPSHOT.clear()
+
+    # 1. Lettura stato SPI (SystemParametersInfoW) e disattivazione + ripristino fedele
+    spi_calls: list[tuple[int, int]] = []
+
+    def _fake_spi(action, ui_param, pv_param, flags):
+        if action == 0x0048:
+            ctypes.cast(pv_param, ctypes.POINTER(tools._ANIMATIONINFO)).contents.iMinAnimate = 1
+            return 1
+        if action in {g for _, g, _ in tools._SPI_BOOL_EFFECTS}:
+            ctypes.cast(pv_param, ctypes.POINTER(ctypes.c_int)).contents.value = 1
+            return 1
+        if action == 0x0049:
+            val = ctypes.cast(pv_param, ctypes.POINTER(tools._ANIMATIONINFO)).contents.iMinAnimate
+            spi_calls.append((action, int(val)))
+            return 1
+        spi_calls.append((action, 1 if pv_param else 0))
+        return 1
+
+    with patch("ctypes.windll.user32.SystemParametersInfoW", side_effect=_fake_spi), \
+         patch("ctypes.windll.user32.SendMessageTimeoutW", return_value=1) as mock_bcast:
+        stato_orig = tools._leggi_stato_effetti_spi()
+        assert stato_orig["min_animate"] == 1
+        assert len(stato_orig) == 1 + len(tools._SPI_BOOL_EFFECTS)
+
+        spi_calls.clear()
+        assert tools._imposta_animazioni_ui(False) is True
+        assert (0x0049, 0) in spi_calls
+        for _, _, spi_set in tools._SPI_BOOL_EFFECTS:
+            assert (spi_set, 0) in spi_calls
+        assert mock_bcast.called
+
+        # Ripristino fedele: preserva valori originariamente a 0 (es. client_anim=0, drop_shadow=0)
+        spi_calls.clear()
+        custom_orig = {k: (0 if k in ("min_animate", "drop_shadow", "client_anim") else 1) for k in stato_orig}
+        assert tools._imposta_animazioni_ui(True, stato_originale=custom_orig) is True
+        assert (0x0049, 0) in spi_calls
+        assert (0x1043, 0) in spi_calls
+        assert (0x1025, 0) in spi_calls
+        assert (0x1003, 1) in spi_calls
+
+    # 2. Persistenza su gaming_state.json di ui_effects_snapshot durante applica/ripristina
+    snap_mock = {"min_animate": 0, "drop_shadow": 1}
+    with patch("modules.tools.GAMING_STATE_FILE", state_file), \
+         patch("modules.tools.abilita_vrr_windows", return_value=False), \
+         patch("modules.tools._leggi_stato_effetti_spi", return_value=snap_mock), \
+         patch("modules.tools._imposta_animazioni_ui", return_value=True) as mock_ui, \
+         patch("modules.tools._notifica_cambio_tema_dwm"), \
+         patch("winreg.CreateKeyEx", side_effect=OSError("skip")), \
+         patch("winreg.OpenKey", side_effect=OSError("skip")):
+        tools.applica_ottimizzazioni_registro_gaming()
+        assert os.path.isfile(state_file)
+        tools.ripristina_ottimizzazioni_registro_gaming()
+    assert mock_ui.call_args_list[0].args == (False,)
+    assert mock_ui.call_args_list[1].args == (True, snap_mock)
     assert not os.path.exists(state_file)
 
 
@@ -1427,6 +1497,55 @@ def test_lhm_single_pass_e_firewall_winreg_e_cache_gaming():
     res_fast = tools._estrai_sensori_lhm_single_pass(fake_lhm, includi_dischi=False)
     assert res_fast["temp_cpu"] == "54,5 °C"
     assert res_fast["dischi_lhm"] == {}
+
+    # 1b. Ventole in % da LHM Controls (escludendo header a 0 RPM e ventole GPU) + fallback soli Control
+    fake_lhm_pct = {
+        "Text": "Computer",
+        "Children": [
+            {
+                "Text": "ASRock H170 Pro4",
+                "Children": [
+                    {
+                        "Text": "Fans",
+                        "Children": [
+                            {"Text": "Fan #1", "Type": "Fan", "Value": "1492 RPM", "Children": []},
+                            {"Text": "Fan #2", "Type": "Fan", "Value": "2547 RPM", "Children": []},
+                            {"Text": "Fan #3", "Type": "Fan", "Value": "0 RPM", "Children": []},
+                            {"Text": "Fan #4", "Type": "Fan", "Value": "2071 RPM", "Children": []},
+                        ],
+                    },
+                    {
+                        "Text": "Controls",
+                        "Children": [
+                            {"Text": "Fan #1", "Type": "Control", "Value": "64,7 %", "Children": []},
+                            {"Text": "Fan #2", "Type": "Control", "Value": "29,8 %", "Children": []},
+                            {"Text": "Fan #3", "Type": "Control", "Value": "64,7 %", "Children": []},
+                            {"Text": "Fan #4", "Type": "Control", "Value": "100,0 %", "Children": []},
+                        ],
+                    },
+                ],
+            },
+            {
+                "Text": "NVIDIA GeForce RTX 3070",
+                "ImageURL": "images_icon/nvidia.png",
+                "Children": [
+                    {"Text": "Fan #1", "Type": "Fan", "Value": "1200 RPM", "Children": []},
+                    {"Text": "Fan #1", "Type": "Control", "Value": "45,0 %", "Children": []},
+                ],
+            },
+        ],
+    }
+    res_pct = tools._estrai_sensori_lhm_single_pass(fake_lhm_pct, includi_dischi=False)
+    assert res_pct["ventole"] == ["F1: 65%", "F2: 30%", "F4: 100%"]
+
+    only_ctrl = {
+        "Text": "Controls",
+        "Children": [
+            {"Text": "Fan #1", "Type": "Control", "Value": "55,2 %", "Children": []},
+            {"Text": "Fan #2", "Type": "Control", "Value": "0,0 %", "Children": []},
+        ],
+    }
+    assert tools._estrai_sensori_lhm_single_pass(only_ctrl, includi_dischi=False)["ventole"] == ["F1: 55%"]
 
     # 2. Lettura Firewall LHM via winreg (zero subprocess)
     fw_reg = tools._regola_firewall_lhm_da_registro()

@@ -16,11 +16,13 @@ import subprocess
 import sys
 import tempfile
 import threading
+import time
 import tkinter as tk
 from tkinter import scrolledtext, ttk
 import urllib.error
 import urllib.parse
 import urllib.request
+import winreg
 import zipfile
 
 try:
@@ -220,6 +222,7 @@ def scarica_e_avvia_installer_python(
     installer_url: str,
     versione: str = "",
     log_cb=None,
+    attendi: bool = False,
 ) -> tuple[bool, str]:
     """Scarica in sicurezza l'installer ufficiale di Python da python.org e lo avvia con PrependPath=1."""
     url_clean = str(installer_url or "").strip()
@@ -257,23 +260,171 @@ def scarica_e_avvia_installer_python(
             pass
         return False, f"Errore durante il download di Python {ver_safe}: {exc}"
 
-    try:
-        subprocess.Popen([
-            dest_path,
-            "/passive",
-            "PrependPath=1",
-            "Include_pip=1",
-            "Include_tcltk=1",
-            "Include_test=0",
-        ])
-    except Exception as exc:
-        return False, f"Download completato ma avvio installer Python fallito: {exc}"
+    cmd = [
+        dest_path,
+        "/passive",
+        "PrependPath=1",
+        "Include_pip=1",
+        "Include_tcltk=1",
+        "Include_test=0",
+    ]
+    if not attendi:
+        try:
+            subprocess.Popen(cmd)
+        except Exception as exc:
+            return False, f"Download completato ma avvio installer Python fallito: {exc}"
+        return (
+            True,
+            f"Installer ufficiale Python {ver_safe} scaricato e avviato (con 'Add Python to PATH') ●.",
+        )
 
-    return (
-        True,
-        f"Installer ufficiale Python {ver_safe} scaricato e avviato (con 'Add Python to PATH') ●. "
-        "Al termine dell'installazione, riesegui install.bat per aggiornare .venv.",
-    )
+    try:
+        if log_cb:
+            log_cb(f"Installazione di Python {ver_safe} in corso...")
+        res = subprocess.run(cmd, timeout=600)
+        if res.returncode != 0:
+            return False, f"Installazione Python {ver_safe} annullata o fallita (codice {res.returncode})."
+        return True, f"Python {ver_safe} installato con successo ●."
+    except Exception as exc:
+        return False, f"Errore durante l'installazione di Python {ver_safe}: {exc}"
+    finally:
+        try:
+            if os.path.isfile(dest_path):
+                os.remove(dest_path)
+        except Exception:
+            pass
+
+
+def _e_dentro_venv(exe_path: str, base_dir: str = BASE_DIR) -> bool:
+    """Verifica se un eseguibile risiede dentro la cartella .venv del progetto."""
+    if not exe_path:
+        return False
+    try:
+        venv_root = os.path.normcase(os.path.abspath(os.path.join(base_dir, ".venv")))
+        exe_norm = os.path.normcase(os.path.abspath(exe_path))
+        return exe_norm.startswith(venv_root + os.sep) or exe_norm == venv_root
+    except Exception:
+        return False
+
+
+def _versione_pyvenv_cfg(base_dir: str = BASE_DIR) -> tuple[int, int, int] | None:
+    """Legge la versione Python usata per creare .venv da pyvenv.cfg (se presente)."""
+    cfg_path = os.path.join(base_dir, ".venv", "pyvenv.cfg")
+    if not os.path.isfile(cfg_path):
+        return None
+    try:
+        with open(cfg_path, "r", encoding="utf-8", errors="ignore") as f:
+            for line in f:
+                key, _, val = line.partition("=")
+                if key.strip().lower() == "version":
+                    return _parse_version_tuple(val.strip())
+    except Exception:
+        pass
+    return None
+
+
+def _versione_eseguibile_python(py_exe: str) -> tuple[int, int, int] | None:
+    """Interroga un eseguibile Python restituendo (major, minor, patch) oppure None."""
+    if not py_exe or not os.path.isfile(py_exe) or "windowsapps" in py_exe.lower():
+        return None
+    try:
+        res = subprocess.run(
+            [py_exe, "-c", "import sys; print(f'{sys.version_info[0]}.{sys.version_info[1]}.{sys.version_info[2]}')"],
+            capture_output=True,
+            text=True,
+            timeout=5,
+            creationflags=NO_WINDOW,
+        )
+        if res.returncode == 0:
+            return _parse_version_tuple((res.stdout or "").strip())
+    except Exception:
+        pass
+    return None
+
+
+def _candidati_python_registry() -> list[str]:
+    """Raccoglie i percorsi python.exe registrati sotto Software\\Python\\PythonCore nel Registro Windows."""
+    trovati: list[str] = []
+    sub_base = r"SOFTWARE\Python\PythonCore"
+    for hive in (winreg.HKEY_CURRENT_USER, winreg.HKEY_LOCAL_MACHINE):
+        try:
+            with winreg.OpenKey(hive, sub_base, 0, winreg.KEY_READ) as core_key:
+                idx = 0
+                while True:
+                    try:
+                        tag = winreg.EnumKey(core_key, idx)
+                        idx += 1
+                    except OSError:
+                        break
+                    try:
+                        with winreg.OpenKey(core_key, rf"{tag}\InstallPath", 0, winreg.KEY_READ) as ip_key:
+                            exe_val = ""
+                            try:
+                                exe_val = str(winreg.QueryValueEx(ip_key, "ExecutablePath")[0]).strip()
+                            except OSError:
+                                pass
+                            if not exe_val:
+                                try:
+                                    dir_val = str(winreg.QueryValueEx(ip_key, "")[0]).strip()
+                                    if dir_val:
+                                        exe_val = os.path.join(dir_val, "python.exe")
+                                except OSError:
+                                    pass
+                            if exe_val and exe_val not in trovati:
+                                trovati.append(exe_val)
+                    except OSError:
+                        continue
+        except OSError:
+            continue
+    return trovati
+
+
+def _candidati_python_filesystem() -> list[str]:
+    """Raccoglie i percorsi standard python.exe su Windows fuori da WindowsApps."""
+    roots = [
+        os.path.join(os.environ.get("LOCALAPPDATA", ""), "Programs", "Python"),
+        r"C:\Program Files",
+        r"C:\\",
+    ]
+    trovati: list[str] = []
+    for root in roots:
+        if not root or not os.path.isdir(root):
+            continue
+        try:
+            for entry in os.listdir(root):
+                if entry.lower().startswith("python3"):
+                    cand = os.path.join(root, entry, "python.exe")
+                    if cand not in trovati:
+                        trovati.append(cand)
+        except OSError:
+            continue
+    path_py = shutil.which("python")
+    if path_py and path_py not in trovati:
+        trovati.append(path_py)
+    return trovati
+
+
+def trova_python_installato(
+    versione_min: tuple[int, int, int] | None = None,
+    base_dir: str = BASE_DIR,
+) -> str | None:
+    """Trova il python.exe di sistema con versione più alta >= versione_min (escludendo .venv)."""
+    soglia = max(PYTHON_MIN_VERSION, tuple(versione_min[:3])) if versione_min else PYTHON_MIN_VERSION
+    visti: set[str] = set()
+    migliore: tuple[tuple[int, int, int], str] | None = None
+
+    for cand in [*_candidati_python_registry(), *_candidati_python_filesystem()]:
+        if not cand or not os.path.isfile(cand) or _e_dentro_venv(cand, base_dir):
+            continue
+        norm = os.path.normcase(os.path.abspath(cand))
+        if norm in visti:
+            continue
+        visti.add(norm)
+        ver = _versione_eseguibile_python(cand)
+        if ver and ver >= soglia and (migliore is None or ver > migliore[0]):
+            migliore = (ver, os.path.abspath(cand))
+
+    return migliore[1] if migliore else None
 
 
 def _lhm_web_server_attivo() -> bool:
@@ -488,21 +639,39 @@ def scarica_libre_hardware_monitor(
         }
 
 
-def step_crea_venv(base_dir: str = BASE_DIR, python_exe: str | None = None, log_cb=None) -> tuple[bool, str]:
-    """Crea l'ambiente virtuale .venv se non esiste già."""
-    venv_python = os.path.join(base_dir, ".venv", "Scripts", "python.exe")
-    if os.path.isfile(venv_python):
-        msg = "Ambiente virtuale .venv già presente."
-        if log_cb:
-            log_cb(msg)
-        return True, msg
-
+def step_crea_venv(
+    base_dir: str = BASE_DIR,
+    python_exe: str | None = None,
+    log_cb=None,
+    forza_ricreazione: bool = False,
+) -> tuple[bool, str]:
+    """Crea l'ambiente virtuale .venv (ricreandolo se cambia la minor version di Python)."""
+    venv_dir = os.path.join(base_dir, ".venv")
+    venv_python = os.path.join(venv_dir, "Scripts", "python.exe")
     py_cmd = python_exe or sys.executable
+
+    if os.path.isfile(venv_python) and not forza_ricreazione:
+        venv_ver = _versione_pyvenv_cfg(base_dir)
+        mismatch = bool(venv_ver and venv_ver[:2] != tuple(sys.version_info[:2]) and not _e_dentro_venv(py_cmd, base_dir))
+        if not mismatch:
+            msg = "Ambiente virtuale .venv già presente."
+            if log_cb:
+                log_cb(msg)
+            return True, msg
+        if log_cb:
+            log_cb(
+                f"Rilevato cambio versione Python in .venv ({venv_ver[0]}.{venv_ver[1]} → "
+                f"{sys.version_info[0]}.{sys.version_info[1]}): ricreazione .venv..."
+            )
+        shutil.rmtree(venv_dir, ignore_errors=True)
+    elif os.path.isdir(venv_dir) and forza_ricreazione:
+        shutil.rmtree(venv_dir, ignore_errors=True)
+
     if log_cb:
         log_cb(f"Creazione ambiente virtuale con {py_cmd}...")
     try:
         res = subprocess.run(
-            [py_cmd, "-m", "venv", os.path.join(base_dir, ".venv")],
+            [py_cmd, "-m", "venv", venv_dir],
             capture_output=True,
             text=True,
             timeout=120,
@@ -1588,6 +1757,264 @@ class InstallerGUI:
         self.root.destroy()
 
 
+def _pid_ancora_attivo(pid: int) -> bool:
+    """Verifica senza eccezioni se un PID è ancora vivo su Windows."""
+    if psutil is not None:
+        try:
+            return bool(psutil.pid_exists(pid))
+        except Exception:
+            pass
+    try:
+        kernel32 = ctypes.windll.kernel32
+        SYNCHRONIZE = 0x00100000
+        handle = kernel32.OpenProcess(SYNCHRONIZE, False, int(pid))
+        if not handle:
+            return False
+        try:
+            WAIT_TIMEOUT = 0x00000102
+            return kernel32.WaitForSingleObject(handle, 0) == WAIT_TIMEOUT
+        finally:
+            kernel32.CloseHandle(handle)
+    except Exception:
+        return False
+
+
+def _attendi_chiusura_pid(pid: int | None, timeout_sec: float = 15.0) -> None:
+    """Attende fino a timeout_sec che il processo parent rilasci gli handle su .venv."""
+    if not pid or pid <= 4 or pid == os.getpid():
+        return
+    scadenza = time.monotonic() + max(0.5, float(timeout_sec))
+    while time.monotonic() < scadenza:
+        if not _pid_ancora_attivo(pid):
+            return
+        time.sleep(0.25)
+
+
+def _rinomina_con_retry(src: str, dst: str, tentativi: int = 12) -> None:
+    """Rinomina src in dst riprovando brevemente se Windows rilascia in ritardo file handle."""
+    ultimo_err: Exception | None = None
+    for i in range(max(1, tentativi)):
+        try:
+            os.replace(src, dst)
+            return
+        except Exception as exc:
+            ultimo_err = exc
+            if i < tentativi - 1:
+                time.sleep(0.25)
+    if ultimo_err is not None:
+        raise ultimo_err
+
+
+def _ripristina_backup_venv(venv_dir: str, bak_dir: str) -> None:
+    """Ripristina .venv.bak -> .venv in caso di fallimento dell'aggiornamento."""
+    if os.path.isdir(venv_dir):
+        shutil.rmtree(venv_dir, ignore_errors=True)
+    if os.path.isdir(bak_dir):
+        try:
+            _rinomina_con_retry(bak_dir, venv_dir, tentativi=8)
+        except Exception:
+            pass
+
+
+def _avvia_app_da_venv(base_dir: str) -> None:
+    """Avvia PC Agent AI dal nuovo ambiente .venv (senza console)."""
+    venv_pyw = os.path.join(base_dir, ".venv", "Scripts", "pythonw.exe")
+    venv_py = os.path.join(base_dir, ".venv", "Scripts", "python.exe")
+    target = venv_pyw if os.path.isfile(venv_pyw) else venv_py
+    if not os.path.isfile(target):
+        return
+    subprocess.Popen(
+        [target, "-m", "modules.agent_win11"],
+        cwd=base_dir,
+        creationflags=NO_WINDOW,
+    )
+
+
+def esegui_upgrade_venv(
+    base_dir: str = BASE_DIR,
+    wait_pid: int | None = None,
+    relaunch: bool = True,
+    log_cb=None,
+    progress_cb=None,
+) -> tuple[bool, str]:
+    """Ricrea atomicamente .venv con l'interprete Python corrente, reinstalla le dipendenze e riavvia l'app."""
+    venv_dir = os.path.join(base_dir, ".venv")
+    bak_dir = os.path.join(base_dir, ".venv.bak")
+
+    def _prog(pct: int, msg: str) -> None:
+        if progress_cb:
+            progress_cb(pct, msg)
+        if log_cb:
+            log_cb(msg)
+
+    _prog(10, "Chiusura dell'istanza precedente di PC Agent AI...")
+    _attendi_chiusura_pid(wait_pid, timeout_sec=15.0)
+
+    if os.path.isdir(bak_dir):
+        shutil.rmtree(bak_dir, ignore_errors=True)
+
+    ha_backup = False
+    if os.path.isdir(venv_dir):
+        _prog(25, "Backup di sicurezza ambiente .venv precedente...")
+        try:
+            _rinomina_con_retry(venv_dir, bak_dir, tentativi=16)
+            ha_backup = True
+        except Exception as exc:
+            return False, f"Impossibile spostare .venv in corso di aggiornamento: {exc}"
+
+    py_ver = f"{sys.version_info[0]}.{sys.version_info[1]}.{sys.version_info[2]}"
+    _prog(45, f"Creazione nuovo .venv con Python {py_ver}...")
+    try:
+        res = subprocess.run(
+            [sys.executable, "-m", "venv", venv_dir],
+            capture_output=True,
+            text=True,
+            timeout=180,
+            creationflags=NO_WINDOW,
+        )
+        if res.returncode != 0:
+            err = (res.stderr or res.stdout or "errore venv").strip()
+            if ha_backup:
+                _ripristina_backup_venv(venv_dir, bak_dir)
+            return False, f"Creazione nuovo .venv fallita (rollback eseguito): {err}"
+    except Exception as exc:
+        if ha_backup:
+            _ripristina_backup_venv(venv_dir, bak_dir)
+        return False, f"Errore creazione nuovo .venv (rollback eseguito): {exc}"
+
+    _prog(70, "Installazione dipendenze in corso (requirements.txt)...")
+    ok_deps, msg_deps = step_installa_dipendenze(base_dir, log_cb=log_cb)
+    if not ok_deps:
+        if ha_backup:
+            _ripristina_backup_venv(venv_dir, bak_dir)
+        return False, f"Installazione dipendenze fallita (rollback eseguito): {msg_deps}"
+
+    if ha_backup:
+        shutil.rmtree(bak_dir, ignore_errors=True)
+
+    _prog(95, "Riavvio automatico di PC Agent AI...")
+    if relaunch:
+        try:
+            _avvia_app_da_venv(base_dir)
+        except Exception as exc:
+            return True, f"Ambiente .venv aggiornato a Python {py_ver}, ma riavvio fallito: {exc}"
+
+    _prog(100, f"Ambiente .venv aggiornato a Python {py_ver}!")
+    return True, f"Ambiente .venv aggiornato con Python {py_ver} e app riavviata ●."
+
+
+def avvia_upgrade_venv_esterno(
+    python_exe: str,
+    base_dir: str = BASE_DIR,
+    wait_pid: int | None = None,
+    relaunch: bool = True,
+) -> tuple[bool, str]:
+    """Avvia l'aggiornamento asincrono di .venv usando un interprete Python esterno a .venv."""
+    if not python_exe or not os.path.isfile(python_exe):
+        return False, "Interprete Python di destinazione non trovato."
+    if _e_dentro_venv(python_exe, base_dir):
+        return False, "L'updater .venv deve essere avviato fuori da .venv."
+
+    sib_pyw = os.path.join(os.path.dirname(python_exe), "pythonw.exe")
+    launcher = sib_pyw if os.path.isfile(sib_pyw) else python_exe
+    cmd = [
+        launcher,
+        "-m",
+        "modules.installer",
+        "--upgrade-venv",
+        "--wait-pid",
+        str(int(wait_pid) if wait_pid is not None else os.getpid()),
+    ]
+    if not relaunch:
+        cmd.append("--no-relaunch")
+
+    try:
+        subprocess.Popen(cmd, cwd=base_dir, creationflags=NO_WINDOW)
+        return True, "Aggiornamento automatico di .venv e riavvio avviati in background ●."
+    except Exception as exc:
+        return False, f"Impossibile avviare l'updater esterno di .venv: {exc}"
+
+
+class UpgradeVenvGUI:
+    """Finestra compatta di avanzamento durante l'aggiornamento automatico di .venv."""
+
+    def __init__(
+        self,
+        root: tk.Tk | tk.Toplevel,
+        base_dir: str = BASE_DIR,
+        wait_pid: int | None = None,
+        relaunch: bool = True,
+    ):
+        self.root = root
+        self.base_dir = base_dir
+        self.wait_pid = wait_pid
+        self.relaunch = relaunch
+        self.root.title(f"PC Agent AI v{APP_VERSION} — Aggiornamento Python")
+        self.root.geometry("480x260")
+        self.root.configure(bg=InstallerGUI.BG_DARK)
+
+        header = tk.Frame(self.root, bg=InstallerGUI.BG_PANEL, padx=14, pady=10)
+        header.pack(fill=tk.X)
+        tk.Label(
+            header,
+            text="Aggiornamento automatico ambiente Python (.venv)",
+            font=("Segoe UI", 11, "bold"),
+            bg=InstallerGUI.BG_PANEL,
+            fg=InstallerGUI.FG_TEXT,
+        ).pack(anchor="w")
+
+        footer = tk.Frame(self.root, bg=InstallerGUI.BG_PANEL, padx=14, pady=8)
+        footer.pack(side=tk.BOTTOM, fill=tk.X)
+        self.btn_chiudi = tk.Button(
+            footer, text="Close", width=10, bg="#3a3a3d", fg=InstallerGUI.FG_TEXT,
+            relief=tk.FLAT, state=tk.DISABLED, command=self.root.destroy,
+        )
+        self.btn_chiudi.pack(side=tk.RIGHT)
+
+        body = tk.Frame(self.root, bg=InstallerGUI.BG_DARK, padx=14, pady=10)
+        body.pack(fill=tk.BOTH, expand=True)
+        self.lbl_stato = tk.Label(
+            body, text="Preparazione aggiornamento...", font=("Segoe UI", 9, "bold"),
+            bg=InstallerGUI.BG_DARK, fg=InstallerGUI.COLOR_OK, anchor="w",
+        )
+        self.lbl_stato.pack(fill=tk.X, pady=(0, 6))
+        self.progress = ttk.Progressbar(body, mode="determinate", maximum=100, value=0)
+        self.progress.pack(fill=tk.X, pady=(0, 8))
+        self.log_box = scrolledtext.ScrolledText(
+            body, height=6, bg="#141414", fg="#d4d4d4", font=("Consolas", 9),
+            relief=tk.FLAT, state=tk.DISABLED,
+        )
+        self.log_box.pack(fill=tk.BOTH, expand=True)
+        self.root.after(120, lambda: threading.Thread(target=self._esegui, daemon=True).start())
+
+    def _scrivi_log(self, msg: str) -> None:
+        self.log_box.config(state=tk.NORMAL)
+        self.log_box.insert(tk.END, msg + "\n")
+        self.log_box.see(tk.END)
+        self.log_box.config(state=tk.DISABLED)
+
+    def _esegui(self) -> None:
+        ok, msg = esegui_upgrade_venv(
+            base_dir=self.base_dir,
+            wait_pid=self.wait_pid,
+            relaunch=self.relaunch,
+            log_cb=lambda m: self.root.after(0, self._scrivi_log, m),
+            progress_cb=lambda pct, st: self.root.after(
+                0, lambda: (self.progress.configure(value=pct), self.lbl_stato.config(text=st))
+            ),
+        )
+
+        def _fine() -> None:
+            if ok:
+                self.root.after(500, self.root.destroy)
+            else:
+                self.lbl_stato.config(text="Errore aggiornamento (ripristino completato)", fg=InstallerGUI.COLOR_ERR)
+                self._scrivi_log(msg)
+                self.btn_chiudi.config(state=tk.NORMAL)
+
+        self.root.after(0, _fine)
+
+
 def esegui_cli(base_dir: str = BASE_DIR) -> int:
     """Modalità fallback da console (--cli o se Tkinter non è disponibile)."""
     print(f"=== PC Agent AI v{APP_VERSION} - Installazione Automatica ===")
@@ -1609,8 +2036,33 @@ def esegui_cli(base_dir: str = BASE_DIR) -> int:
     return 0
 
 
+def _estrai_wait_pid(args: list[str]) -> int | None:
+    """Estrae l'eventuale parametro numerico --wait-pid dalla CLI."""
+    if "--wait-pid" not in args:
+        return None
+    idx = args.index("--wait-pid")
+    if idx + 1 < len(args) and str(args[idx + 1]).isdigit():
+        return int(args[idx + 1])
+    return None
+
+
 def main(argv: list[str] | None = None) -> int:
     args = argv if argv is not None else sys.argv[1:]
+    if "--upgrade-venv" in args:
+        wait_pid = _estrai_wait_pid(args)
+        relaunch = "--no-relaunch" not in args
+        try:
+            root = tk.Tk()
+        except Exception:
+            ok, msg = esegui_upgrade_venv(BASE_DIR, wait_pid=wait_pid, relaunch=relaunch, log_cb=print)
+            if not ok:
+                print(f"[ERRORE] {msg}")
+                return 1
+            return 0
+        UpgradeVenvGUI(root, base_dir=BASE_DIR, wait_pid=wait_pid, relaunch=relaunch)
+        root.mainloop()
+        return 0
+
     if "--cli" in args:
         return esegui_cli(BASE_DIR)
 

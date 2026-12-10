@@ -852,3 +852,131 @@ def test_install_bat_auto_download_python():
     assert "PrependPath=1" in contenuto
     assert ":detect_python" in contenuto
 
+
+def test_auto_upgrade_venv_e_rollback(tmp_path):
+    from types import SimpleNamespace
+
+    # 1. scarica_e_avvia_installer_python(attendi=True) usa subprocess.run e pulisce il temp
+    url_exe = "https://www.python.org/ftp/python/3.15.3/python-3.15.3-amd64.exe"
+    exe_resp = _FakeHTTPResponse(b"MZ_FAKE", url=url_exe)
+    with patch("tempfile.gettempdir", return_value=str(tmp_path)), \
+         patch("urllib.request.urlopen", return_value=exe_resp), \
+         patch("subprocess.run", return_value=SimpleNamespace(returncode=0)) as mock_run:
+        ok, msg = installer.scarica_e_avvia_installer_python(url_exe, "3.15.3", attendi=True)
+    assert ok is True and "installato con successo" in msg.lower()
+    assert "/passive" in mock_run.call_args[0][0]
+    assert not os.path.exists(str(tmp_path / "python-3.15.3-installer.exe"))
+
+    exe_fail_resp = _FakeHTTPResponse(b"MZ_FAKE", url=url_exe)
+    with patch("tempfile.gettempdir", return_value=str(tmp_path)), \
+         patch("urllib.request.urlopen", return_value=exe_fail_resp), \
+         patch("subprocess.run", return_value=SimpleNamespace(returncode=1602)):
+        ok_f, msg_f = installer.scarica_e_avvia_installer_python(url_exe, "3.15.3", attendi=True)
+    assert ok_f is False and "1602" in msg_f
+
+    # 2. Lettura pyvenv.cfg e trova_python_installato (esclude .venv e sceglie versione piu alta)
+    venv_dir = tmp_path / ".venv"
+    venv_dir.mkdir()
+    (venv_dir / "pyvenv.cfg").write_text("home = C:\\Py312\nversion = 3.12.10\n", encoding="utf-8")
+    assert installer._versione_pyvenv_cfg(str(tmp_path)) == (3, 12, 10)
+
+    py_venv = tmp_path / ".venv" / "Scripts" / "python.exe"
+    py_venv.parent.mkdir(parents=True)
+    py_venv.write_text("", encoding="utf-8")
+    py_312 = tmp_path / "Python312" / "python.exe"
+    py_312.parent.mkdir()
+    py_312.write_text("", encoding="utf-8")
+    py_315 = tmp_path / "Python315" / "python.exe"
+    py_315.parent.mkdir()
+    py_315.write_text("", encoding="utf-8")
+    (tmp_path / "Python315" / "pythonw.exe").write_text("", encoding="utf-8")
+
+    with patch.object(installer, "_candidati_python_registry", return_value=[str(py_venv), str(py_312)]), \
+         patch.object(installer, "_candidati_python_filesystem", return_value=[str(py_315)]), \
+         patch.object(installer, "_versione_eseguibile_python", side_effect=lambda p: (3, 15, 3) if "315" in p else (3, 12, 10)):
+        trovato = installer.trova_python_installato(versione_min=(3, 15, 0), base_dir=str(tmp_path))
+    assert trovato == str(py_315)
+
+    # 3. avvia_upgrade_venv_esterno rifiuta exe in .venv e usa pythonw.exe esterno
+    ok_in, _ = installer.avvia_upgrade_venv_esterno(str(py_venv), base_dir=str(tmp_path))
+    assert ok_in is False
+
+    with patch("subprocess.Popen") as mock_up_popen:
+        ok_ext, _ = installer.avvia_upgrade_venv_esterno(str(py_315), base_dir=str(tmp_path), wait_pid=1234, relaunch=True)
+    assert ok_ext is True
+    up_cmd = mock_up_popen.call_args[0][0]
+    assert up_cmd[0].endswith("pythonw.exe")
+    assert "--upgrade-venv" in up_cmd and "--wait-pid" in up_cmd and "1234" in up_cmd
+
+    # 4. esegui_upgrade_venv: successo con backup rimosso + relaunch
+    (venv_dir / "old_marker.txt").write_text("old", encoding="utf-8")
+
+    def _fake_create_venv(cmd, **_kwargs):
+        os.makedirs(venv_dir / "Scripts", exist_ok=True)
+        (venv_dir / "Scripts" / "pythonw.exe").write_text("", encoding="utf-8")
+        return SimpleNamespace(returncode=0, stdout="", stderr="")
+
+    with patch("subprocess.run", side_effect=_fake_create_venv), \
+         patch.object(installer, "step_installa_dipendenze", return_value=(True, "Deps OK")), \
+         patch("subprocess.Popen") as mock_relaunch:
+        ok_up, _ = installer.esegui_upgrade_venv(base_dir=str(tmp_path), wait_pid=None, relaunch=True)
+    assert ok_up is True
+    assert not (tmp_path / ".venv.bak").exists()
+    mock_relaunch.assert_called_once()
+
+    # 5. esegui_upgrade_venv: rollback automatico se step_installa_dipendenze fallisce
+    (venv_dir / "marker_ok.txt").write_text("keep", encoding="utf-8")
+    with patch("subprocess.run", side_effect=_fake_create_venv), \
+         patch.object(installer, "step_installa_dipendenze", return_value=(False, "pip offline")):
+        ok_rb, msg_rb = installer.esegui_upgrade_venv(base_dir=str(tmp_path), wait_pid=None, relaunch=True)
+    assert ok_rb is False and "rollback" in msg_rb.lower()
+    assert (venv_dir / "marker_ok.txt").exists()
+    assert not (tmp_path / ".venv.bak").exists()
+
+    # 6. Copertura helper di discovery, version check, mismatch step_crea_venv e CLI/GUI --upgrade-venv
+    assert isinstance(installer._candidati_python_registry(), list)
+    assert isinstance(installer._candidati_python_filesystem(), list)
+    import sys
+    ver_cur = installer._versione_eseguibile_python(sys.executable)
+    assert ver_cur == tuple(sys.version_info[:3])
+    assert installer._versione_eseguibile_python(str(tmp_path / "missing.exe")) is None
+
+    # Mismatch pyvenv.cfg (es. 3.10 su host 3.12+) triggera ricreazione .venv
+    venv_py = venv_dir / "Scripts" / "python.exe"
+    venv_py.write_text("", encoding="utf-8")
+    (venv_dir / "pyvenv.cfg").write_text("version = 3.10.0\n", encoding="utf-8")
+    logs_venv: list[str] = []
+    with patch("subprocess.run", return_value=SimpleNamespace(returncode=0, stdout="", stderr="")) as m_venv:
+        ok_mm, _ = installer.step_crea_venv(str(tmp_path), python_exe=r"C:\External\python.exe", log_cb=logs_venv.append)
+    assert ok_mm is True and m_venv.called
+    assert any("cambio versione python" in x.lower() for x in logs_venv)
+
+    # _pid_ancora_attivo, _attendi_chiusura_pid, _estrai_wait_pid e main --upgrade-venv fallback headless
+    assert installer._pid_ancora_attivo(os.getpid()) is True
+    assert installer._estrai_wait_pid(["--upgrade-venv", "--wait-pid", "4242"]) == 4242
+    assert installer._estrai_wait_pid(["--upgrade-venv"]) is None
+    with patch.object(installer, "_pid_ancora_attivo", side_effect=[True, False]), \
+         patch("time.sleep"):
+        installer._attendi_chiusura_pid(4242, timeout_sec=1.0)
+
+    with patch("tkinter.Tk", side_effect=tk.TclError("no display")), \
+         patch.object(installer, "esegui_upgrade_venv", return_value=(True, "OK")) as mock_cli_up:
+        assert installer.main(["--upgrade-venv", "--wait-pid", "4242", "--no-relaunch"]) == 0
+    mock_cli_up.assert_called_once()
+
+
+def test_upgrade_venv_gui_progress_e_rollback_error(tk_root, tmp_path):
+    win = tk.Toplevel(tk_root)
+    win.withdraw()
+    try:
+        with patch("threading.Thread"):
+            gui = installer.UpgradeVenvGUI(win, base_dir=str(tmp_path), wait_pid=None, relaunch=False)
+        win.update_idletasks()
+        with patch.object(installer, "esegui_upgrade_venv", return_value=(False, "errore simulato")):
+            gui._esegui()
+            win.update()
+        assert "errore" in gui.lbl_stato.cget("text").lower()
+        assert str(gui.btn_chiudi.cget("state")) == "normal"
+    finally:
+        win.destroy()
+

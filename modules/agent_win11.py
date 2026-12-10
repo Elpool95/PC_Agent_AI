@@ -1,6 +1,7 @@
 # Copyright (c) 2026 Elpool95
 # SPDX-License-Identifier: MIT
 
+import atexit
 import concurrent.futures
 import ctypes
 import os
@@ -16,7 +17,7 @@ from config import settings as config
 from modules import installer, lhm_sensors, tools
 from modules.ai_agent import GeminiAgent
 from modules.settings_dialog import SettingsDialog
-from modules.tray import WindowsTrayIcon
+from modules.tray import TRAY_WINDOW_TITLE, WM_SHOW_EXISTING, WindowsTrayIcon
 
 
 def _estrai_numero_float(valore) -> float | None:
@@ -124,7 +125,7 @@ class _RichTelemetryRow(tk.Frame):
 class PCAgentGUI:
     def __init__(self, root, start_minimized: bool | None = None, enable_tray: bool = True):
         self.root = root
-        self.root.title("PC Agent AI — Windows Monitor & Optimizer")
+        self.root.title(_APP_WINDOW_TITLE)
         self.root.geometry("850x695")
         self.root.minsize(780, 600)
         self.root.configure(bg="#1e1e1e")
@@ -437,11 +438,13 @@ class PCAgentGUI:
         params = "-m modules.agent_win11 --no-admin-auto"
         if self._window_minimized:
             params += " --minimized"
+        rilascia_istanza_singola()
         try:
             ret = ctypes.windll.shell32.ShellExecuteW(
                 None, "runas", sys.executable, params, config.BASE_DIR, 1
             )
         except Exception as exc:
+            acquisisci_istanza_singola()
             self.aggiungi_testo("Sistema", f"Impossibile avviare come Amministratore: {exc}\n")
             return False
         if ret > 32:
@@ -452,6 +455,7 @@ class PCAgentGUI:
             except Exception:
                 pass
             return True
+        acquisisci_istanza_singola()
         self.aggiungi_testo("Sistema", "Riavvio come Amministratore annullato nella finestra UAC.\n")
         return False
 
@@ -463,6 +467,7 @@ class PCAgentGUI:
             installer.chiudi_libre_hardware_monitor(silenzioso=False)
         except Exception:
             pass
+        rilascia_istanza_singola()
         try:
             self.root.destroy()
         except Exception:
@@ -595,8 +600,64 @@ class PCAgentGUI:
                     self.root.after(0, self.aggiungi_testo, "Sistema", f"{msg_bon}\n")
                     self._telemetry_wake.set()
 
+    def _chiudi_per_auto_aggiornamento(self) -> None:
+        """Chiude l'app corrente (senza arrestare LHM) per consentire l'aggiornamento di .venv."""
+        if self.tray:
+            self.tray.stop()
+        rilascia_istanza_singola()
+        try:
+            self.root.destroy()
+        except Exception:
+            pass
+
+    def _esegui_auto_aggiornamento_python(
+        self,
+        latest: str,
+        url_exe: str,
+        pagina: str,
+        py_pronto: str | None,
+    ) -> None:
+        """Esegue installazione Python (se necessaria), aggiornamento esterno .venv e riavvio app."""
+        target_tupla = installer._parse_version_tuple(latest)
+        if not py_pronto:
+            if not url_exe:
+                try:
+                    webbrowser.open(pagina)
+                except Exception:
+                    pass
+                return
+            self._log_sistema(
+                f"Download e installazione automatica Python {latest} in corso (al termine .venv si aggiornerà da solo)...\n"
+            )
+            ok, msg = installer.scarica_e_avvia_installer_python(url_exe, versione=latest, attendi=True)
+            self._log_sistema(f"{msg}\n")
+            if not ok:
+                try:
+                    webbrowser.open(pagina)
+                except Exception:
+                    pass
+                return
+            py_pronto = installer.trova_python_installato(versione_min=target_tupla, base_dir=config.BASE_DIR)
+
+        if not py_pronto:
+            self._log_sistema(
+                f"Python {latest} installato ma non rilevato automaticamente. Apertura {pagina}.\n"
+            )
+            try:
+                webbrowser.open(pagina)
+            except Exception:
+                pass
+            return
+
+        ok_up, msg_up = installer.avvia_upgrade_venv_esterno(
+            py_pronto, base_dir=config.BASE_DIR, wait_pid=os.getpid(), relaunch=True
+        )
+        self._log_sistema(f"{msg_up}\n")
+        if ok_up:
+            self.root.after(200, self._chiudi_per_auto_aggiornamento)
+
     def _controlla_aggiornamento_python_avvio(self) -> None:
-        """Verifica in background se su python.org è disponibile una versione più recente di Python."""
+        """Verifica in background se su python.org è disponibile una versione più recente e gestisce l'auto-aggiornamento."""
         try:
             info = installer.verifica_aggiornamento_python(timeout=6)
         except Exception:
@@ -615,29 +676,27 @@ class PCAgentGUI:
         if self._window_minimized:
             return
 
-        prompt = (
-            f"È disponibile una nuova versione ufficiale di Python: Python {latest} "
-            f"(versione attualmente in uso: {curr}).\n\n"
-            "Vuoi scaricare e avviare l'installer ufficiale da python.org "
-            "(con 'Add Python to PATH' abilitato)?"
-        )
+        target_tupla = installer._parse_version_tuple(latest)
+        py_pronto = installer.trova_python_installato(versione_min=target_tupla, base_dir=config.BASE_DIR)
+        if py_pronto:
+            prompt = (
+                f"Python {latest} è già installato sul PC (PC Agent AI sta ancora usando Python {curr}).\n\n"
+                "Vuoi aggiornare automaticamente l'ambiente '.venv' e riavviare l'app adesso?"
+            )
+        else:
+            prompt = (
+                f"È disponibile una nuova versione ufficiale di Python: Python {latest} "
+                f"(versione attualmente in uso: {curr}).\n\n"
+                "Vuoi scaricare e installare Python, aggiornare automaticamente '.venv' e riavviare PC Agent AI?"
+            )
+
         if not self._chiedi_conferma_utente("Aggiornamento Python disponibile", prompt):
             self._log_sistema(
                 f"Aggiornamento Python {latest} rimandato ○. Puoi scaricarlo in qualsiasi momento da {pagina}.\n"
             )
             return
 
-        if url_exe:
-            self._log_sistema(f"Download installer ufficiale Python {latest} da python.org in corso...\n")
-            ok, msg = installer.scarica_e_avvia_installer_python(url_exe, versione=latest)
-            self._log_sistema(f"{msg}\n")
-            if ok:
-                return
-
-        try:
-            webbrowser.open(pagina)
-        except Exception:
-            pass
+        self._esegui_auto_aggiornamento_python(latest, url_exe, pagina, py_pronto)
 
     def _aggiorna_barra_gaming_async(self):
         """Aggiorna la griglia di stato Gaming (FPS Cap, Timer, Standby, Servizi, HAGS, DLDSR, PhysX, VBS) in modo non bloccante."""
@@ -1873,6 +1932,66 @@ class PCAgentGUI:
         self.send_btn.config(state=tk.NORMAL)
 
 
+_APP_WINDOW_TITLE = "PC Agent AI — Windows Monitor & Optimizer"
+_SINGLE_INSTANCE_MUTEX_NAME = "Local\\PC_Agent_AI_SingleInstance_Mutex"
+_SINGLE_INSTANCE_HANDLE = None
+
+
+def acquisisci_istanza_singola(nome_mutex: str = _SINGLE_INSTANCE_MUTEX_NAME) -> bool:
+    """Acquisisce un mutex Windows nominale per impedire avvii multipli; False se un'istanza è già attiva."""
+    global _SINGLE_INSTANCE_HANDLE
+    if os.name != "nt":
+        return True
+    if _SINGLE_INSTANCE_HANDLE is not None:
+        return True
+    try:
+        kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+        ctypes.set_last_error(0)
+        handle = kernel32.CreateMutexW(None, False, str(nome_mutex))
+        err = ctypes.get_last_error()
+        if not handle:
+            return True
+        if err == 183:  # ERROR_ALREADY_EXISTS
+            kernel32.CloseHandle(handle)
+            return False
+        _SINGLE_INSTANCE_HANDLE = handle
+        return True
+    except Exception:
+        return True
+
+
+def rilascia_istanza_singola() -> None:
+    """Rilascia il mutex dell'istanza singola se attualmente detenuto."""
+    global _SINGLE_INSTANCE_HANDLE
+    handle = _SINGLE_INSTANCE_HANDLE
+    _SINGLE_INSTANCE_HANDLE = None
+    if handle and os.name == "nt":
+        try:
+            ctypes.windll.kernel32.CloseHandle(handle)
+        except Exception:
+            pass
+
+
+def risveglia_istanza_esistente() -> bool:
+    """Porta in primo piano la finestra dell'istanza già avviata (anche se in System Tray)."""
+    if os.name != "nt":
+        return False
+    try:
+        user32 = ctypes.windll.user32
+        hwnd_tray = user32.FindWindowW(None, TRAY_WINDOW_TITLE)
+        if hwnd_tray:
+            user32.PostMessageW(hwnd_tray, WM_SHOW_EXISTING, 0, 0)
+            return True
+        hwnd_main = user32.FindWindowW(None, _APP_WINDOW_TITLE)
+        if hwnd_main:
+            user32.ShowWindow(hwnd_main, 9)  # SW_RESTORE
+            user32.SetForegroundWindow(hwnd_main)
+            return True
+    except Exception:
+        pass
+    return False
+
+
 def eleva_avvio_admin_se_necessario(argv: list[str] | None = None) -> bool:
     """Richiede l'elevazione UAC all'avvio se l'app è lanciata da Utente Standard; False se già Admin o annullato."""
     if os.name != "nt":
@@ -1893,10 +2012,29 @@ def eleva_avvio_admin_se_necessario(argv: list[str] | None = None) -> bool:
         return False
 
 
-if __name__ == "__main__":
-    if eleva_avvio_admin_se_necessario(sys.argv[1:]):
-        sys.exit(0)
+def avvia_applicazione_principale(argv: list[str] | None = None) -> int:
+    """Avvia PC Agent AI garantendo istanza singola ed elevazione UAC iniziale."""
+    args = list(sys.argv[1:] if argv is None else argv)
+    if not acquisisci_istanza_singola():
+        risveglia_istanza_esistente()
+        return 0
+
+    if os.name == "nt" and "--no-admin-auto" not in args and not tools.e_amministratore():
+        rilascia_istanza_singola()
+        if eleva_avvio_admin_se_necessario(args):
+            return 0
+        if not acquisisci_istanza_singola():
+            risveglia_istanza_esistente()
+            return 0
+
+    atexit.register(rilascia_istanza_singola)
     root = tk.Tk()
-    start_min_cli = True if "--minimized" in sys.argv else None
-    app = PCAgentGUI(root, start_minimized=start_min_cli)
+    start_min_cli = True if "--minimized" in args else None
+    PCAgentGUI(root, start_minimized=start_min_cli)
     root.mainloop()
+    rilascia_istanza_singola()
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(avvia_applicazione_principale())

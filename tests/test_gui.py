@@ -1102,7 +1102,7 @@ def test_gui_controlla_aggiornamento_python_avvio(gui_app):
         root.update()
     mock_ask.assert_not_called()
 
-    # 2. Aggiornamento disponibile e confermato -> scarica e avvia installer ufficiale
+    # 2. Aggiornamento disponibile e confermato -> installa, aggiorna .venv e chiude per riavvio
     update_info = {
         "controllato": True, "aggiornamento_disponibile": True,
         "versione_corrente": "3.12.10", "ultima_versione": "3.15.3",
@@ -1110,16 +1110,34 @@ def test_gui_controlla_aggiornamento_python_avvio(gui_app):
         "pagina_url": "https://www.python.org/downloads/release/python-3153/",
     }
     with patch("modules.installer.verifica_aggiornamento_python", return_value=update_info), \
+         patch("modules.installer.trova_python_installato", side_effect=[None, r"C:\Python315\python.exe"]), \
          patch.object(app, "_chiedi_conferma_utente", return_value=True), \
-         patch("modules.installer.scarica_e_avvia_installer_python", return_value=(True, "Installer Python 3.15.3 avviato ●")) as mock_dl:
+         patch("modules.installer.scarica_e_avvia_installer_python", return_value=(True, "Python 3.15.3 installato ●")) as mock_dl, \
+         patch("modules.installer.avvia_upgrade_venv_esterno", return_value=(True, "Upgrade .venv avviato ●")) as mock_up, \
+         patch.object(app, "_chiudi_per_auto_aggiornamento"):
         app._controlla_aggiornamento_python_avvio()
         root.update()
-    mock_dl.assert_called_once_with(update_info["installer_url"], versione="3.15.3")
+    mock_dl.assert_called_once_with(update_info["installer_url"], versione="3.15.3", attendi=True)
+    mock_up.assert_called_once()
     txt = app.chat_area.get("1.0", tk.END)
-    assert "3.12.10" in txt and "3.15.3" in txt and "Installer Python 3.15.3 avviato" in txt
+    assert "3.12.10" in txt and "3.15.3" in txt and "Upgrade .venv avviato" in txt
 
-    # 3. Confermato ma download fallito -> apre pagina ufficiale nel browser
+    # 2b. Python nuovo gia installato su sistema -> salta download e aggiorna .venv direttamente
+    app.pulisci_console()
     with patch("modules.installer.verifica_aggiornamento_python", return_value=update_info), \
+         patch("modules.installer.trova_python_installato", return_value=r"C:\Python315\python.exe"), \
+         patch.object(app, "_chiedi_conferma_utente", return_value=True), \
+         patch("modules.installer.scarica_e_avvia_installer_python") as mock_dl_skip, \
+         patch("modules.installer.avvia_upgrade_venv_esterno", return_value=(True, "Upgrade diretto ●")) as mock_up2, \
+         patch.object(app, "_chiudi_per_auto_aggiornamento"):
+        app._controlla_aggiornamento_python_avvio()
+        root.update()
+    mock_dl_skip.assert_not_called()
+    mock_up2.assert_called_once()
+
+    # 3. Confermato ma download/install fallito -> apre pagina ufficiale nel browser
+    with patch("modules.installer.verifica_aggiornamento_python", return_value=update_info), \
+         patch("modules.installer.trova_python_installato", return_value=None), \
          patch.object(app, "_chiedi_conferma_utente", return_value=True), \
          patch("modules.installer.scarica_e_avvia_installer_python", return_value=(False, "Errore rete")), \
          patch("webbrowser.open") as mock_web:
@@ -1130,6 +1148,7 @@ def test_gui_controlla_aggiornamento_python_avvio(gui_app):
     # 4. Rifiutato dall'utente -> registra avviso in console senza scaricare
     app.pulisci_console()
     with patch("modules.installer.verifica_aggiornamento_python", return_value=update_info), \
+         patch("modules.installer.trova_python_installato", return_value=None), \
          patch.object(app, "_chiedi_conferma_utente", return_value=False), \
          patch("modules.installer.scarica_e_avvia_installer_python") as mock_dl_no:
         app._controlla_aggiornamento_python_avvio()
@@ -1149,7 +1168,60 @@ def test_gui_controlla_aggiornamento_python_avvio(gui_app):
         app._window_minimized = False
 
 
+def test_istanza_singola_mutex_e_risveglio_finestra(gui_app):
+    import ctypes
+    import os
+    from modules import agent_win11, tray
 
+    app, _, _ = gui_app
+    test_mutex = f"Local\\PC_Agent_AI_Pytest_Mutex_{os.getpid()}"
+    agent_win11.rilascia_istanza_singola()
 
+    kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+    holder = kernel32.CreateMutexW(None, False, test_mutex)
+    try:
+        # Un altro processo detiene gia il mutex -> acquisizione rifiutata
+        assert agent_win11.acquisisci_istanza_singola(test_mutex) is False
+    finally:
+        if holder:
+            kernel32.CloseHandle(holder)
 
+    try:
+        # Rilasciato dall'altro holder -> acquisizione riuscita, poi rilascio completo
+        assert agent_win11.acquisisci_istanza_singola(test_mutex) is True
+        agent_win11.rilascia_istanza_singola()
+
+        # Risveglio finestra esistente: prima via tray IPC, poi fallback finestra principale
+        with patch("ctypes.windll.user32.FindWindowW", return_value=777), \
+             patch("ctypes.windll.user32.PostMessageW") as mock_post:
+            assert agent_win11.risveglia_istanza_esistente() is True
+        mock_post.assert_called_once_with(777, tray.WM_SHOW_EXISTING, 0, 0)
+
+        with patch("ctypes.windll.user32.FindWindowW", side_effect=[0, 888]), \
+             patch("ctypes.windll.user32.ShowWindow") as mock_show, \
+             patch("ctypes.windll.user32.SetForegroundWindow") as mock_fg:
+            assert agent_win11.risveglia_istanza_esistente() is True
+        mock_show.assert_called_once_with(888, 9)
+        mock_fg.assert_called_once_with(888)
+
+        # Seconda istanza all'avvio: risveglia esistente e chiude subito senza prompt UAC
+        with patch.object(agent_win11, "acquisisci_istanza_singola", return_value=False), \
+             patch.object(agent_win11, "risveglia_istanza_esistente", return_value=True) as mock_wake, \
+             patch.object(agent_win11, "eleva_avvio_admin_se_necessario") as mock_uac:
+            assert agent_win11.avvia_applicazione_principale([]) == 0
+        mock_wake.assert_called_once()
+        mock_uac.assert_not_called()
+
+        # riavvia_come_admin rilascia il mutex prima di UAC e lo riacquisisce se annullato
+        with patch.object(agent_win11, "_SINGLE_INSTANCE_MUTEX_NAME", test_mutex):
+            assert agent_win11.acquisisci_istanza_singola(test_mutex) is True
+            with patch("ctypes.windll.shell32.ShellExecuteW", return_value=5):
+                assert app.riavvia_come_admin() is False
+            assert agent_win11._SINGLE_INSTANCE_HANDLE is not None
+    finally:
+        agent_win11.rilascia_istanza_singola()
+
+    # Tray WM_SHOW_EXISTING constants coerenti
+    assert tray.WM_SHOW_EXISTING == tray.WM_USER + 21
+    assert tray.TRAY_WINDOW_TITLE == "PCAgentAITray_IPC_Window"
 

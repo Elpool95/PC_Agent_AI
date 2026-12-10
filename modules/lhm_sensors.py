@@ -93,8 +93,36 @@ def _raccogli_sensori_drive_lhm(nodo, acc: dict) -> None:
             _raccogli_sensori_drive_lhm(elem, acc)
 
 
+_GPU_NODE_MARKERS = ("nvidia", "geforce", "radeon", "rtx ", "gtx ", "gpu")
+
+
+def _is_gpu_lhm_node(testo: str, img_low: str) -> bool:
+    """Riconosce i rami GPU nel JSON di LibreHardwareMonitor per escludere le ventole della scheda video."""
+    t_low = testo.lower()
+    if any(m in t_low for m in _GPU_NODE_MARKERS):
+        return True
+    return "nvidia" in img_low or "ati." in img_low or "gpu" in img_low
+
+
+def _componi_etichette_ventole(
+    fans_rpm: list[tuple[str, str]],
+    controls_map: dict[str, tuple[str, int]],
+) -> list[str]:
+    """Abbina le ventole attive (> 0 RPM) alle rispettive % PWM (con fallback RPM o soli Control > 0%)."""
+    if fans_rpm:
+        risultato = []
+        for etichetta, rpm in fans_rpm:
+            ctrl = controls_map.get(etichetta.lower())
+            if ctrl is not None:
+                risultato.append(f"{etichetta}: {ctrl[1]}%")
+            else:
+                risultato.append(f"{etichetta}: {rpm} RPM")
+        return risultato
+    return [f"{etichetta}: {pct}%" for etichetta, pct in controls_map.values() if pct > 0]
+
+
 def _estrai_sensori_lhm_single_pass(nodo, includi_dischi: bool = True) -> dict:
-    """Estrae temperatura CPU, potenza CPU, ventole attive e (opz.) S.M.A.R.T. dischi in una singola visita del JSON LHM."""
+    """Estrae temperatura CPU, potenza CPU, ventole attive (%) e (opz.) S.M.A.R.T. dischi in una singola visita del JSON LHM."""
     acc: dict = {
         "temp_cpu": None,
         "watt_pkg": None,
@@ -102,8 +130,10 @@ def _estrai_sensori_lhm_single_pass(nodo, includi_dischi: bool = True) -> dict:
         "ventole": [],
         "dischi_lhm": {},
     }
+    fans_rpm: list[tuple[str, str]] = []
+    controls_map: dict[str, tuple[str, int]] = {}
 
-    def _visita(n) -> None:
+    def _visita(n, in_controls: bool = False, in_gpu: bool = False) -> None:
         if isinstance(n, dict):
             img = str(n.get("ImageURL", "")).lower()
             if "hdd.png" in img:
@@ -131,8 +161,11 @@ def _estrai_sensori_lhm_single_pass(nodo, includi_dischi: bool = True) -> dict:
                         }
                 return
 
-            testo = n.get("Text", "")
-            valore = n.get("Value", "")
+            testo = str(n.get("Text", "") or "")
+            valore = str(n.get("Value", "") or "")
+            nodo_gpu = in_gpu or _is_gpu_lhm_node(testo, img)
+            nodo_controls = in_controls or testo.strip().lower() == "controls" or n.get("Type") == "Control"
+
             if acc["temp_cpu"] is None and ("CPU Package" in testo or "Core Average" in testo) and "°C" in valore:
                 acc["temp_cpu"] = valore
             if "W" in valore:
@@ -140,19 +173,25 @@ def _estrai_sensori_lhm_single_pass(nodo, includi_dischi: bool = True) -> dict:
                     acc["watt_pkg"] = valore
                 elif acc["watt_cores"] is None and "CPU Cores" in testo:
                     acc["watt_cores"] = valore
-            if "RPM" in valore and "gpu" not in testo.lower():
-                m = _LHM_INT_RE.search(valore)
-                if m and int(m.group(1)) > 0:
-                    etichetta = testo.replace("Fan #", "F").strip()
-                    acc["ventole"].append(f"{etichetta}: {m.group(1)} RPM")
+            if not nodo_gpu:
+                etichetta = testo.replace("Fan #", "F").strip()
+                if "RPM" in valore:
+                    m = _LHM_INT_RE.search(valore)
+                    if m and int(m.group(1)) > 0:
+                        fans_rpm.append((etichetta, m.group(1)))
+                elif nodo_controls and "%" in valore:
+                    pct_num = _parse_numero_lhm(valore)
+                    if pct_num is not None and 0.0 <= pct_num <= 100.0:
+                        controls_map.setdefault(etichetta.lower(), (etichetta, int(round(pct_num))))
 
             for figlio in n.get("Children", []):
-                _visita(figlio)
+                _visita(figlio, in_controls=nodo_controls, in_gpu=nodo_gpu)
         elif isinstance(n, list):
             for elem in n:
-                _visita(elem)
+                _visita(elem, in_controls=in_controls, in_gpu=in_gpu)
 
     _visita(nodo)
+    acc["ventole"] = _componi_etichette_ventole(fans_rpm, controls_map)
     return acc
 
 
@@ -168,7 +207,7 @@ def _cerca_potenza_cpu(nodo, target="CPU Package") -> str | None:
 
 
 def _cerca_ventole_attive(nodo, risultati=None) -> list[str]:
-    """Cerca le ventole di sistema attive (> 0 RPM, esclusa GPU) nel JSON di LibreHardwareMonitor."""
+    """Cerca le ventole di sistema attive (> 0 RPM) formattate in % (con fallback RPM) nel JSON di LibreHardwareMonitor."""
     trovate = _estrai_sensori_lhm_single_pass(nodo, includi_dischi=False)["ventole"]
     if risultati is not None:
         risultati.extend(trovate)
@@ -272,7 +311,7 @@ def leggi_sensori_lhm(
 
 
 def leggi_sensori_cpu() -> dict:
-    """Legge temperatura (°C), potenza (W) della CPU e ventole di sistema (RPM) da LibreHardwareMonitor."""
+    """Legge temperatura (°C), potenza (W) della CPU e ventole di sistema (% / fallback RPM) da LibreHardwareMonitor."""
     dati = leggi_sensori_lhm()
     return {
         "temperatura_c": dati["temperatura_c"],
