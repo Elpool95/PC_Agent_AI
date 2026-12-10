@@ -230,7 +230,8 @@ def test_gui_local_actions_and_chat_flow(gui_app):
     with patch("modules.tools.monitora_archiviazione", return_value=[{"unita": "C:\\", "usati_gb": 200, "totali_gb": 220, "percent": 91.0, "liberi_gb": 20}]), \
          patch("modules.tools.stato_salute_dischi", return_value={"C": {"modello": "Samsung 850 EVO", "tipo": "SSD", "bus": "SATA", "etichetta": "Good 89%", "temperatura_c": "41°C", "power_on_hours": 29000, "data_written_gb": 44870.0}}), \
          patch("modules.tools.analizza_spazio_disco", return_value={"cartelle_analizzate": [{"cartella": "Temp", "mb": 50.0, "percorso": "C:\\Temp"}]}), \
-         patch("modules.tools.analizza_cache_pulibili_c", return_value={"totale_mb": 5.0, "cartelle": [{"id": "dx_shader", "nome": "DirectX Shader Cache", "mb": 5.0, "percorso": "%USERPROFILE%\\D3DSCache"}]}):
+         patch("modules.tools.analizza_cache_pulibili_c", return_value={"totale_mb": 5.0, "cartelle": [{"id": "dx_shader", "nome": "DirectX Shader Cache", "mb": 5.0, "percorso": "%USERPROFILE%\\D3DSCache"}]}), \
+         patch("modules.tools.analizza_storage_avanzato", return_value={"totale_mb": 0.0, "totale_sistema_mb": 0.0, "totale_dev_mb": 0.0, "cartelle": [], "winsxs_disponibile": True}):
         app.azione_dischi_locale()
         root.update()
         txt_disk = app.chat_area.get("1.0", tk.END)
@@ -320,7 +321,9 @@ def test_gui_local_actions_and_chat_flow(gui_app):
     with patch("modules.tools.info_banchi_ram", return_value={
         "totale_gb": 16, "tipo": "DDR4", "frequenza_mhz": 3200, "modalita_canale": "Dual Channel",
         "banchi": [{"slot": "ChA-0", "bank": "B0", "gb": 8, "tipo": "DDR4", "frequenza_mhz": 3200, "voltaggio": "1.20V", "part_number": "XYZ"}]
-    }):
+    }), \
+         patch("modules.tools.leggi_info_bios", return_value={"produttore": "AMI", "versione": "1.0", "data_rilascio": "01/01/2025", "scheda_madre": "ASUS B550", "eta_anni": 1.0, "bios_datato": False}), \
+         patch("modules.tools.scansiona_errori_gestione_dispositivi", return_value=[]):
         app.azione_ram_locale()
         root.update()
         assert "3200 MHz" in app.chat_area.get("1.0", tk.END)
@@ -1270,4 +1273,86 @@ def test_istanza_singola_mutex_e_risveglio_finestra(gui_app):
     # Tray WM_SHOW_EXISTING constants coerenti
     assert tray.WM_SHOW_EXISTING == tray.WM_USER + 21
     assert tray.TRAY_WINDOW_TITLE == "PCAgentAITray_IPC_Window"
+
+
+def test_gui_startup_storage_avanzato_hw_audit_e_restore_point(gui_app):
+    from config import settings as cfg
+
+    app, root, _ = gui_app
+    app.pulisci_console()
+
+    # 1. StartUp App: cartelle Startup + task pianificati + backup ripristinabili
+    with patch("modules.tools.elenca_app_avvio", return_value={
+        "utente_corrente": {"OneDrive": "x"},
+        "sistema": {},
+        "sistema_wow64": {"LegacyTool": "y"},
+        "cartelle_startup": {"[Utente] Tool.lnk": "%USERPROFILE%\\Tool.lnk"},
+        "task_pianificati": [{"nome": "AdobeUpdateTask", "stato": "Ready", "azione": "updater.exe"}],
+        "backup_ripristinabili": 2,
+    }):
+        app.azione_avvio_locale()
+        root.update()
+    txt_avvio = app.chat_area.get("1.0", tk.END)
+    assert "[Utente] Tool.lnk" in txt_avvio
+    assert "AdobeUpdateTask" in txt_avvio
+    assert "2 voci ripristinabili" in txt_avvio
+
+    # 2. Storage avanzato: preview + conferma opt-in
+    app.pulisci_console()
+    with patch("modules.tools.monitora_archiviazione", return_value=[{"unita": "C:\\", "usati_gb": 100, "totali_gb": 250, "percent": 40.0, "liberi_gb": 150}]), \
+         patch("modules.tools.stato_salute_dischi", return_value={}), \
+         patch("modules.tools.analizza_spazio_disco", return_value={"cartelle_analizzate": []}), \
+         patch("modules.tools.analizza_cache_pulibili_c", return_value={"totale_mb": 2.0, "cartelle": []}), \
+         patch("modules.tools.analizza_storage_avanzato", return_value={
+             "totale_mb": 240.0, "totale_sistema_mb": 200.0, "totale_dev_mb": 40.0,
+             "cartelle": [{"id": "win_update", "nome": "Windows Update Cache", "mb": 200.0, "percorso": "C:\\Windows\\SoftwareDistribution\\Download"}],
+             "winsxs_disponibile": True,
+         }), \
+         patch.object(app, "_chiedi_conferma_utente", return_value=True) as m_conf_adv, \
+         patch("modules.tools.pulisci_storage_avanzato", return_value={"messaggio": "Storage Avanzato Pulito OK"}) as m_clean_adv:
+        app.azione_dischi_locale()
+        root.update()
+    m_conf_adv.assert_called_once()
+    m_clean_adv.assert_called_once()
+    assert "Storage Avanzato Pulito OK" in app.chat_area.get("1.0", tk.END)
+
+    # 3. RAM Detail: XMP + BIOS + Device Manager errors
+    app.pulisci_console()
+    with patch("modules.tools.info_banchi_ram", return_value={
+        "totale_gb": 16, "tipo": "DDR4", "frequenza_mhz": 2133, "modalita_canale": "Dual Channel",
+        "banchi": [{"slot": "ChA-0", "bank": "B0", "gb": 8, "tipo": "DDR4", "frequenza_mhz": 2133, "speed_nominale_mhz": 3200, "voltaggio": "1.20V", "part_number": "CMK"}],
+    }), \
+         patch("modules.tools.leggi_info_bios", return_value={"produttore": "AMI", "versione": "F10", "data_rilascio": "01/01/2021", "scheda_madre": "Gigabyte B550", "eta_anni": 4.0, "bios_datato": True}), \
+         patch("modules.tools.scansiona_errori_gestione_dispositivi", return_value=[{"nome": "USB Controller", "codice_errore": 28, "descrizione_errore": "Driver non installati"}]):
+        app.azione_ram_locale()
+        root.update()
+    txt_ram = app.chat_area.get("1.0", tk.END)
+    assert "XMP/EXPO" in txt_ram
+    assert "Gigabyte B550" in txt_ram
+    assert "USB Controller" in txt_ram
+
+    # 4. SettingsDialog + Punto di Ripristino pre-tuning in Gaming Mode
+    dlg = app.apri_settings()
+    dlg.withdraw()
+    dlg.update_idletasks()
+    assert "GAMING_CREATE_RESTORE_POINT" in dlg.bool_vars
+    dlg.destroy()
+
+    app.pulisci_console()
+    with patch.object(cfg, "GAMING_CREATE_RESTORE_POINT", True), \
+         patch("modules.tools.ha_punto_ripristino_recente", return_value=False), \
+         patch("modules.tools.crea_punto_ripristino", return_value={"ok": True, "messaggio": "Punto Ripristino Pre-Gaming OK"}) as m_rp_gui, \
+         patch("modules.tools.pausa_servizi_gaming", return_value="Servizi OK"):
+        app._esegui_azioni_elevate_gaming({
+            "servizi": ["WSearch"],
+            "hags": False,
+            "standby": False,
+            "net_tuning": False,
+            "win_tuning": False,
+            "defender_cap": False,
+        })
+        root.update()
+    m_rp_gui.assert_called_once_with("PC Agent AI - Gaming Mode")
+    assert "Punto Ripristino Pre-Gaming OK" in app.chat_area.get("1.0", tk.END)
+
 

@@ -4,7 +4,7 @@
 
 # Elpool Agent PC (PC Agent AI)
 
-**Versione corrente:** `v1.3.0` *(Semantic Versioning `MAJOR.MINOR.PATCH` — aggiornata a ogni patch, minor o major release; fonte unica in `config/settings.py` → `APP_VERSION`)*
+**Versione corrente:** `v1.4.0` *(Semantic Versioning `MAJOR.MINOR.PATCH` — aggiornata a ogni patch, minor o major release; fonte unica in `config/settings.py` → `APP_VERSION`)*
 
 Assistente desktop leggero per **Windows 10/11** nato con lo scopo di **ottimizzare al massimo la Gaming Mode e la telemetria hardware soprattutto su PC con componenti datati o configurazioni sbilanciate** (es. CPU di vecchia generazione / 4-core abbinate a GPU moderne, dischi SATA/HDD con molte ore di utilizzo), affiancato da un chatbot AI basato su **Google Gemini** con esecuzione sicura di strumenti locali.
 
@@ -29,9 +29,9 @@ Su PC con componenti non più recentissimi ogni singolo ciclo di CPU, picco di I
   - **Footer di sistema**: versione di Windows e versione del driver grafico installato.
 - **Azioni rapide locali**:
   - `Top Process`: mostra i Top 5 processi per CPU e i Top 5 per RAM.
-  - `Storage`: report dettagliato stile *CrystalDiskInfo* (modello, interfaccia, salute S.M.A.R.T., temperatura, ore di accensione, GB/TB scritti), analisi delle principali cache/cartelle pesanti su `C:` e **pulizia mirata sicura** (con conferma esplicita) di DirectX Shader Cache, NVIDIA DX/GLCache e Windows/User Temp.
+  - `Storage`: report dettagliato stile *CrystalDiskInfo* (modello, interfaccia, salute S.M.A.R.T., temperatura, ore di accensione, GB/TB scritti), analisi delle principali cache/cartelle pesanti su `C:`, **pulizia mirata sicura** (con conferma esplicita) di DirectX Shader Cache, NVIDIA DX/GLCache e Windows/User Temp, oltre alla **pulizia storage avanzata opt-in** (Windows Update Cache, Delivery Optimization, cache dev `pip`/`npm`/`pnpm`/`cargo`/`gradle` e pulizia componenti **WinSxS** via `DISM /StartComponentCleanup`).
   - `Gaming Mode` / `Balance`:
-    - Attiva il piano *Prestazioni eccellenti* con tuning `powercfg` completo (**8 tweak**: USB Suspend OFF, PCIe Power Mgmt OFF, Disk Standby OFF, CPU Core Unpark 100%, CPU Min/Max State 100%, Boost Aggressive, Active Cooling).
+    - Attiva il piano *Prestazioni eccellenti* con tuning `powercfg` completo (**8 tweak**: USB Suspend OFF, PCIe Power Mgmt OFF, Disk Standby OFF, CPU Core Unpark 100%, CPU Min/Max State 100%, Boost Aggressive, Active Cooling), con supporto opzionale in `Settings` alla creazione di un **Punto di Ripristino Windows pre-tuning** (`Checkpoint-Computer`, cooldown 24h).
     - Applica ottimizzazioni Windows HKCU senza UAC (Game Mode ON, Game DVR OFF, Notifiche Toast / Non Disturbare / Suoni Notifiche OFF, **Trasparenze Mica/Acrylic, Aero Peek, Miniature Live DWM, Ombre Finestre/Icone e tutte le Animazioni Win32 OFF** con broadcast immediato `WM_SETTINGCHANGE` e snapshot fedele per `Balance`, VRR & Windowed Opt ON, preservando ClearType).
     - **Ottimizzazione nativa stile ISLC**: imposta la **Timer Resolution di Windows a `0.50 ms`** (zero UAC, con protezione `PROCESS_POWER_THROTTLING_IGNORE_TIMER_RESOLUTION` su Windows 11 anche quando l'app è in System Tray, ripristinata su `Balance`), monitora la **Standby List RAM** via PDH, esegue **auto-purge immediato (`>= 512 MB`)** quando avviata da Admin e attiva il guardiano automatico in background con cooldown anti-thrash e auto-trim dei processi background sotto soglia RAM libera (`<= 768 MB`).
     - Imposta automaticamente via `NVAPI DRS` (zero UAC) il **Limite FPS NVIDIA (`Max Frame Rate`)** in base al monitor principale (`Hz - 3`), **Low Latency Mode (`ON`)** e **Power Management (`Prefer Maximum Performance`)**, ripristinando tutto fedelmente su `Balance`.
@@ -39,13 +39,13 @@ Su PC con componenti non più recentissimi ogni singolo ciclo di CPU, picco di I
   - **Avvio automatico Admin & Indicatore `🛡 Admin`**: all'avvio richiede automaticamente l'elevazione **UAC** una sola volta (`--no-admin-auto` previene qualsiasi loop in caso di rifiuto); il pulsante `🛡 Admin` resta sempre visibile (**verde acceso** se *Admin (Zero UAC)*, **spento/grigio** ma cliccabile in *Utente Standard*).
   - **System Tray, Istanza Singola & Avvio minimizzato**: riduce l'app accanto all'orologio di Windows (menu rapido *Mostra / Gaming Mode / Balance Mode / Esci*) mantenendo attivi i worker/guardiano ISLC; impedisce l'apertura di istanze duplicate tramite mutex Windows (`Local\PC_Agent_AI_SingleInstance_Mutex`), riportando in primo piano la finestra già attiva se l'app viene rilanciata; configurabile da `Settings` (`Avvia minimizzato nella System Tray`) o da CLI con `--minimized`.
     - Esegue un **Check-up pre-partita** su HAGS, VRR, PhysX (percorso DCH), **VBS / Integrità della memoria (Isolamento core)** (segnalando l'impatto sulle prestazioni gaming e la nota anti-cheat, con apertura guidata in Sicurezza di Windows), DLDSR su sistemi CPU-bound, dischi HDD con indicizzazione attiva, launcher secondari, rete/ping, spazio dischi, temperature e RAM, con feedback esplicito in console su ogni scelta.
-  - `Start App`: elenca le applicazioni all'avvio automatico di Windows.
-  - `RAM Detail`: report completo su RAM fisica, paging e moduli installati.
+  - `Start App`: elenca in modo completo le applicazioni all'avvio automatico di Windows da Registro (`HKCU`/`HKLM`/`WOW64`), **cartelle Startup** (`Utente`/`Tutti`) e **Task Pianificati di terze parti** all'avvio/logon, con **backup sicuro e ripristino** (`reports/startup_backup/`) via Agent AI.
+  - `RAM Detail`: report completo su RAM fisica, paging, moduli installati, **controllo profilo XMP/DOCP/EXPO**, informazioni **BIOS / Scheda Madre** e scansione errori di **Gestione Dispositivi**.
   - `LHM Lock` (badge): verifica l'esposizione sulla LAN della porta `8085` di LibreHardwareMonitor e la blocca/sblocca via Windows Firewall (UAC — *User Account Control*) mantenendo attivo `localhost`.
   - `Settings` (⚙): apre una finestra dedicata direttamente dalla GUI per inserire/aggiornare la `GEMINI_API_KEY` (salvata in `config/.env` con campo mascherato e riconnessione live dell'Agent AI), cambiare il modello Gemini e personalizzare tutte le soglie allineate per coppia (CPU/GPU/Disk/Ping/Telemetria/FPS Cap/RAM in `config/user_settings.json`, con `Reset Default`).
 - **Chatbot AI (Google Gemini)**:
   - Risposte in **streaming in tempo reale** (`send_message_stream` con chunk coalescing e lazy-init reale on-demand per risparmiare ~40–55 MB RAM a riposo) con rilevamento dinamico dell'hardware (e cache `hw_info` all'avvio).
-  - Espone **30 tool ottimizzati e consolidati** per interrogare tutti i sensori (inclusa salute S.M.A.R.T. dei dischi e stato MSI Mode GPU/NIC), eseguire diagnostica lag/stutter, avviare il **TRIM SSD** (`defrag /L`), gestire **Net Tuning**, **Win Gaming Tuning** / **MPO**, **Game Mode Windows**, **RAM & Windows Lite** (Widget OFF, App UWP background OFF, Search Highlights OFF, Edge Preload OFF, riduzione Working Set RAM) e **Defender Scan Cap**, analizzare processi/storage, disabilitare app all'avvio e terminare processi bloccati in modo sicuro (chiedendo sempre conferma esplicita HITL e bloccando processi di sistema/protetti).
+  - Espone **35 tool ottimizzati e consolidati** per interrogare tutti i sensori (inclusa salute S.M.A.R.T. dei dischi e stato MSI Mode GPU/NIC), eseguire diagnostica lag/stutter, audit **Driver/BIOS/Gestione Dispositivi/XMP**, avviare il **TRIM SSD** (`defrag /L`), gestire **Net Tuning**, **Win Gaming Tuning** / **MPO**, **Game Mode Windows**, **RAM & Windows Lite** (Widget OFF, App UWP background OFF, Search Highlights OFF, Edge Preload OFF, riduzione Working Set RAM) e **Defender Scan Cap**, analizzare processi/storage/WinSxS, disabilitare/ripristinare app e task all'avvio, creare/elencare punti di ripristino e terminare processi bloccati in modo sicuro (chiedendo sempre conferma esplicita HITL e bloccando processi di sistema/protetti).
   - Fallback automatico tra modelli Gemini in caso di sovraccarico dei server (`503`/`429`).
 
 ## Requisiti
@@ -88,7 +88,7 @@ Puoi modificare soglie di allerta, modelli Gemini, app chiudibili in `Gaming Mod
 ## Struttura del progetto
 
 - `config/` — configurazioni, soglie e `pytest.ini` (`settings.py`, `.env.example`)
-- `modules/` — moduli applicativi (`agent_win11.py`, `ai_agent.py`, `installer.py`, `islc_memory.py`, `lhm_sensors.py`, `net_tuning.py`, `nvapi_drs.py`, `settings_dialog.py`, `state_store.py`, `storage_tools.py`, `tools.py`, `tray.py`, `win_gaming_tuning.py`)
+- `modules/` — moduli applicativi (`agent_win11.py`, `ai_agent.py`, `hardware_ports.py`, `installer.py`, `islc_memory.py`, `lhm_sensors.py`, `net_tuning.py`, `nvapi_drs.py`, `settings_dialog.py`, `state_store.py`, `storage_tools.py`, `system_audit.py`, `tools.py`, `tray.py`, `win_gaming_tuning.py`)
 - `tests/` — suite di test unitari, sicurezza e usabilità GUI
 - `doc/` — documentazione tecnica completa (`architecture.md`, `security.md`, `testing-and-skills.md`, `licenses.md`, `changelog.md`)
 - `reports/` — report di Quality Gate e sicurezza (`quality-security-report.md`), log runtime e JUnit XML locali (`*.log`, `*.xml` ignorati da Git)

@@ -28,7 +28,7 @@ PC_Agent_AI/
 ├── modules/
 │   ├── __init__.py
 │   ├── agent_win11.py          # GUI Tkinter (PCAgentGUI, _RichTelemetryRow)
-│   ├── ai_agent.py             # Client Google Gemini (lazy-init on-demand, 32 tool consolidati, HITL, fallback modelli)
+│   ├── ai_agent.py             # Client Google Gemini (lazy-init on-demand, 35 tool consolidati, HITL, fallback modelli)
 │   ├── hardware_ports.py       # Scanner scheda madre PnP e disabilitazione/ripristino porte e controller inutilizzati
 │   ├── installer.py            # Installer grafico/CLI (.venv, dipendenze, LHM, icona Desktop, check/download Python)
 │   ├── islc_memory.py          # Timer Resolution 0.50 ms, PDH Standby List, MemoryPurge e guardiano ISLC
@@ -37,7 +37,8 @@ PC_Agent_AI/
 │   ├── nvapi_drs.py            # Interfaccia in-process NVAPI DRS, rilevamento monitor/DLDSR e Pannello NVIDIA
 │   ├── settings_dialog.py      # Finestra modale SettingsDialog (API key + soglie + profilo Gaming Mode)
 │   ├── state_store.py          # Persistenza JSON atomica (transazione_json + os.replace) e helper privilegi/UAC
-│   ├── storage_tools.py        # Analisi dischi/cache, salute S.M.A.R.T., TRIM SSD e deframmentazione HDD media-aware
+│   ├── storage_tools.py        # Analisi dischi/cache, salute S.M.A.R.T., pulizia avanzata/WinSxS, TRIM SSD e defrag HDD
+│   ├── system_audit.py         # Audit Startup completo + backup/ripristino, BIOS/Device Manager/XMP e Punti di Ripristino
 │   ├── tools.py                # Facciata orchestratrice telemetria, Gaming Mode, servizi BG, firewall e compatibilità
 │   ├── tray.py                 # Icona nativa Windows System Tray (Shell_NotifyIconW + IPC risveglio istanza singola, zero dipendenze)
 │   └── win_gaming_tuning.py    # Ottimizzazioni Windows Gaming (MMCSS Tasks\Games, Core Parking, GameDVR, MPO, MSI Mode, EcoQoS, Win11 Timer)
@@ -48,6 +49,7 @@ PC_Agent_AI/
 │   ├── test_hardware_ports.py
 │   ├── test_installer.py
 │   ├── test_skills_evaluator.py
+│   ├── test_system_audit.py
 │   ├── test_tools.py
 │   └── test_win_gaming_tuning.py
 ├── avvia_agent.bat             # Launcher portabile senza console (pythonw -m modules.agent_win11)
@@ -77,7 +79,7 @@ PC_Agent_AI/
 ### 3. Agent AI (`modules/ai_agent.py`)
 
 - Costruisce il prompt di sistema dinamicamente dall'hardware rilevato (`_hw_info_cache`) con **lazy-init reale** (nessun import `google-genai` all'avvio finché non si invia un messaggio).
-- Espone **30 tool consolidati**, gestisce il fallback automatico su errori `503`/`504`/`429`/`404` (limitando la cronologia ricreata) e applica conferma obbligatoria HITL su tutti i tool mutativi.
+- Espone **35 tool consolidati**, gestisce il fallback automatico su errori `503`/`504`/`429`/`404` (limitando la cronologia ricreata) e applica conferma obbligatoria HITL su tutti i tool mutativi.
 
 ### 4. Interfaccia Grafica (`modules/agent_win11.py` + `modules/settings_dialog.py`)
 

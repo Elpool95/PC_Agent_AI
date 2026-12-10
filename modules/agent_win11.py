@@ -1507,6 +1507,14 @@ class PCAgentGUI:
             for item in cache_c["cartelle"]:
                 if item["mb"] > 0:
                     righe.append(f"  - {item['nome']}: {item['mb']} MB ({item['percorso']})")
+        storage_adv = tools.analizza_storage_avanzato()
+        voci_adv = [c for c in storage_adv.get("cartelle", []) if c.get("mb", 0) > 0]
+        if voci_adv:
+            righe.append(
+                f"Cache avanzate opt-in (totale ~{storage_adv.get('totale_mb', 0)} MB; WinSxS pulibile via Agent AI):"
+            )
+            for item in voci_adv:
+                righe.append(f"  - {item['nome']}: {item['mb']} MB ({item['percorso']})")
         consigli_opt = []
         for d in dischi:
             lettera = str(d["unita"])[0].upper() if d.get("unita") else ""
@@ -1536,6 +1544,20 @@ class PCAgentGUI:
             ):
                 res_clean = tools.pulisci_cache_mirata_c()
                 self.root.after(0, self.aggiungi_testo, "Sistema", f"{res_clean['messaggio']}\n")
+        self._chiedi_pulizia_storage_avanzato(storage_adv)
+
+    def _chiedi_pulizia_storage_avanzato(self, storage_adv: dict) -> None:
+        """Propone in opt-in la pulizia delle cache avanzate (Windows Update, Delivery, dev cache)."""
+        tot_adv = float(storage_adv.get("totale_mb", 0) or 0)
+        voci = [c["nome"] for c in storage_adv.get("cartelle", []) if c.get("mb", 0) > 0]
+        if tot_adv < 100 or not voci:
+            return
+        if self._chiedi_conferma_utente(
+            f"Rilevate cache avanzate opt-in per ~{tot_adv:.1f} MB ({', '.join(voci)}).\n\n"
+            "Vuoi svuotare ora queste cache (azione facoltativa)?"
+        ):
+            res_adv = tools.pulisci_storage_avanzato()
+            self.root.after(0, self.aggiungi_testo, "Sistema", f"{res_adv['messaggio']}\n")
 
     def _chiedi_opzione_uac_gaming(self, is_admin: bool, prompt: str, skip_msg: str | None = None) -> bool:
         """Restituisce True se già admin o se l'utente conferma il prompt; altrimenti logga skip_msg opzionale."""
@@ -1715,6 +1737,16 @@ class PCAgentGUI:
             )
         return scelte
 
+    def _crea_restore_point_pre_gaming(self, has_system_changes: bool) -> None:
+        """Crea opzionalmente un Punto di Ripristino Windows prima di applicare tuning di sistema."""
+        if not has_system_changes or not bool(getattr(config, "GAMING_CREATE_RESTORE_POINT", False)):
+            return
+        if tools.ha_punto_ripristino_recente():
+            return
+        res_rp = tools.crea_punto_ripristino("PC Agent AI - Gaming Mode")
+        if res_rp.get("messaggio"):
+            self._log_sistema(f"{res_rp['messaggio']}\n")
+
     def _esegui_azioni_elevate_gaming(self, scelte: dict) -> None:
         """Esegue in batch UAC (o singolarmente se una sola azione) le ottimizzazioni gaming confermate."""
         servizi_da_pausare = scelte["servizi"]
@@ -1732,6 +1764,7 @@ class PCAgentGUI:
             + int(vuole_win_tuning)
             + int(vuole_defender_cap)
         )
+        self._crea_restore_point_pre_gaming(uac_count > 0)
         if uac_count >= 2:
             batch_kwargs = {
                 "servizi": servizi_da_pausare,
@@ -1817,10 +1850,22 @@ class PCAgentGUI:
 
     def azione_avvio_locale(self):
         apps = tools.elenca_app_avvio()
+        sys_run = {**apps.get("sistema", {}), **apps.get("sistema_wow64", {})}
         righe = ["App all'avvio (Utente corrente):"]
-        righe.extend([f"  - {k}" for k in apps["utente_corrente"]] or ["  Nessuna"])
-        righe.append("App all'avvio (Sistema):")
-        righe.extend([f"  - {k}" for k in apps["sistema"]] or ["  Nessuna"])
+        righe.extend([f"  - {k}" for k in apps.get("utente_corrente", {})] or ["  Nessuna"])
+        righe.append("App all'avvio (Sistema HKLM):")
+        righe.extend([f"  - {k}" for k in sys_run] or ["  Nessuna"])
+        righe.append("Cartelle Esecuzione automatica (Startup):")
+        righe.extend([f"  - {k}" for k in apps.get("cartelle_startup", {})] or ["  Nessuna"])
+        righe.append("Task Pianificati all'avvio/logon (terze parti):")
+        tasks = apps.get("task_pianificati", [])
+        if tasks:
+            righe.extend(f"  - {t.get('nome', '?')} [{t.get('stato', 'N/D')}] -> {t.get('azione', 'N/D')}" for t in tasks)
+        else:
+            righe.append("  Nessuno")
+        n_bk = int(apps.get("backup_ripristinabili", 0) or 0)
+        if n_bk > 0:
+            righe.append(f"Backup avvio automatico: {n_bk} voci ripristinabili via chat AI (ripristina_app_avvio).")
         righe.append("")
         self.root.after(0, self.aggiungi_testo, "Sistema", "\n".join(righe))
 
@@ -1828,16 +1873,27 @@ class PCAgentGUI:
         ram_hw = tools.info_banchi_ram()
         ram = psutil.virtual_memory()
         swap = psutil.swap_memory()
+        xmp_eval = tools.valuta_profilo_xmp_ram(ram_hw)
+        bios = tools.leggi_info_bios()
+        dev_errs = tools.scansiona_errori_gestione_dispositivi()
         righe = [
             f"Configurazione RAM: {ram_hw['totale_gb']} GB {ram_hw['tipo']} @ {ram_hw['frequenza_mhz']} MHz ({ram_hw['modalita_canale']})",
+            f"Profilo RAM / XMP: {xmp_eval['messaggio']}",
             f"Utilizzo attuale: {round(ram.used / (1024**3), 2)} / {round(ram.total / (1024**3), 2)} GB ({ram.percent}%) | Disponibile: {round(ram.available / (1024**3), 2)} GB",
             f"Memoria virtuale (Paging): {round(swap.used / (1024**3), 2)} / {round(swap.total / (1024**3), 2)} GB ({swap.percent}%)",
+            f"Scheda Madre / BIOS: {bios.get('scheda_madre', 'N/D')} | {bios.get('produttore', 'N/D')} {bios.get('versione', 'N/D')} ({bios.get('data_rilascio', 'N/D')})",
             "Dettaglio banchi fisici:"
         ]
         for b in ram_hw["banchi"]:
             righe.append(
                 f"  - {b['slot']} ({b['bank']}): {b['gb']} GB {b['tipo']} @ {b['frequenza_mhz']} MHz | {b['voltaggio']} | Modello: {b['part_number'] or 'N/D'}"
             )
+        if dev_errs:
+            righe.append(f"Gestione Dispositivi ({len(dev_errs)} errori rilevati):")
+            for err in dev_errs:
+                righe.append(f"  - {err['nome']} [Codice {err['codice_errore']}]: {err['descrizione_errore']}")
+        else:
+            righe.append("Gestione Dispositivi: nessun errore hardware/driver rilevato ●.")
         righe.append("")
         self.root.after(0, self.aggiungi_testo, "Sistema", "\n".join(righe))
 

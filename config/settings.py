@@ -11,11 +11,12 @@ CONFIG_DIR = os.path.dirname(os.path.abspath(__file__))
 REPORTS_DIR = os.path.join(BASE_DIR, "reports")
 GAMING_STATE_FILE = os.path.join(REPORTS_DIR, "gaming_state.json")
 HW_CACHE_FILE = os.path.join(REPORTS_DIR, "hw_cache.json")
+STARTUP_BACKUP_DIR = os.path.join(REPORTS_DIR, "startup_backup")
 USER_SETTINGS_FILE = os.path.join(CONFIG_DIR, "user_settings.json")
 ENV_FILE = os.path.join(CONFIG_DIR, ".env")
 
 # Versione corrente dell'applicazione (Semantic Versioning: MAJOR.MINOR.PATCH)
-APP_VERSION = "1.3.0"
+APP_VERSION = "1.4.0"
 
 # Carica eventuali variabili da un file .env locale (root o config/.env) senza dipendenze esterne
 for _env_path in (
@@ -85,6 +86,7 @@ GAMING_INCLUDE_WIN_TUNING = True
 GAMING_INCLUDE_DEFENDER_CAP = False
 GAMING_CLOSE_BACKGROUND_APPS = True
 GAMING_AUTO_GAME_BOOST = True
+GAMING_CREATE_RESTORE_POINT = False
 
 KNOWN_GAME_PROCESSES = frozenset({
     "valorant-win64-shipping.exe",
@@ -227,6 +229,7 @@ USER_SETTINGS_SCHEMA = {
     "GAMING_INCLUDE_DEFENDER_CAP": {"type": bool, "default": GAMING_INCLUDE_DEFENDER_CAP},
     "GAMING_CLOSE_BACKGROUND_APPS": {"type": bool, "default": GAMING_CLOSE_BACKGROUND_APPS},
     "GAMING_AUTO_GAME_BOOST": {"type": bool, "default": GAMING_AUTO_GAME_BOOST},
+    "GAMING_CREATE_RESTORE_POINT": {"type": bool, "default": GAMING_CREATE_RESTORE_POINT},
 }
 _MODEL_NAME_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{1,63}$")
 

@@ -91,14 +91,16 @@ def test_gemini_agent_hitl_confirmation_blocks_and_allows():
         tools_map = {getattr(fn, "__name__", ""): fn for fn in ag_deny._config_chat.tools}
 
         patch_names = [
-            "termina_processo", "disabilita_app_avvio", "attiva_modalita_prestazioni",
-            "pulisci_file_temporanei", "pulisci_cache_mirata_c", "blocca_lhm_da_lan",
+            "termina_processo", "disabilita_app_avvio", "ripristina_app_avvio", "attiva_modalita_prestazioni",
+            "pulisci_file_temporanei", "pulisci_cache_mirata_c", "pulisci_storage_avanzato", "pulisci_winsxs_dism",
+            "blocca_lhm_da_lan",
             "esegui_trim_ssd", "attiva_ottimizzazione_rete", "ripristina_ottimizzazione_rete",
             "attiva_win_gaming_tuning", "ripristina_win_gaming_tuning", "toggle_mpo_windows",
             "attiva_ram_windows_lite", "ripristina_ram_windows_lite", "riduci_working_set_background",
             "imposta_componenti_background_mai", "ripristina_componenti_background_uwp",
             "attiva_defender_scan_tuning", "ripristina_defender_scan_tuning",
             "disabilita_porte_inutilizzate", "ripristina_porte_inutilizzate",
+            "crea_punto_ripristino",
             "ottimizza_disco",
         ]
         with ExitStack() as stack:
@@ -119,9 +121,13 @@ def test_gemini_agent_hitl_confirmation_blocks_and_allows():
             m_disk_ana.assert_called_once_with("D")
             assert "annullata" in tools_map["termina_processo"]("notepad.exe").lower()
             assert "annullata" in tools_map["disabilita_app_avvio"]("SomeApp").lower()
+            assert "annullata" in tools_map["ripristina_app_avvio"]("SomeApp").lower()
             assert "annullata" in tools_map["attiva_modalita_prestazioni"]().lower()
             assert "annullata" in tools_map["gestisci_cache_e_temp"]("pulisci_temp").lower()
             assert "annullata" in tools_map["gestisci_cache_e_temp"]("pulisci_cache_c").lower()
+            assert "annullata" in tools_map["gestisci_cache_e_temp"]("pulisci_avanzato", chiavi=["pip_cache"]).lower()
+            assert "annullata" in tools_map["gestisci_cache_e_temp"]("pulisci_winsxs").lower()
+            assert "annullata" in tools_map["gestisci_punto_ripristino"]("crea", "Test RP").lower()
             assert "annullata" in tools_map["blocca_lhm_da_lan"]().lower()
             assert "annullata" in tools_map["esegui_trim_ssd"]("C").lower()
             assert "annullata" in tools_map["gestisci_rete_gaming"]("attiva").lower()
@@ -142,31 +148,52 @@ def test_gemini_agent_hitl_confirmation_blocks_and_allows():
             for m in mocks.values():
                 m.assert_not_called()
 
-        ag_allow = GeminiAgent(confirm_callback=lambda msg: True)
-        tools_allow = {getattr(fn, "__name__", ""): fn for fn in ag_allow._config_chat.tools}
-        with patch("modules.tools.termina_processo", return_value="OK_KILL") as m_kill2, \
-             patch("modules.tools.disabilita_app_avvio", return_value="OK_DIS") as m_dis2, \
-             patch("modules.tools.attiva_modalita_prestazioni", return_value="OK_PERF") as m_perf2, \
-             patch("modules.tools.pulisci_file_temporanei", return_value="OK_TEMP") as m_temp2, \
-             patch("modules.tools.pulisci_cache_mirata_c", return_value={"messaggio": "OK_CACHE_C"}) as m_cache_c2, \
-             patch("modules.tools.analizza_cache_pulibili_c", return_value={"totale_mb": 12.0}) as m_cache_an2, \
-             patch("modules.tools.blocca_lhm_da_lan", return_value="OK_LHM") as m_lhm2, \
-             patch("modules.tools.esegui_trim_ssd", return_value="OK_TRIM") as m_trim2, \
-             patch("modules.tools.attiva_ottimizzazione_rete", return_value="OK_NET_ON") as m_net_on2, \
-             patch("modules.tools.ripristina_ottimizzazione_rete", return_value="OK_NET_OFF") as m_net_off2, \
-             patch("modules.tools.attiva_win_gaming_tuning", return_value="OK_WG_ON") as m_wg_on2, \
-             patch("modules.tools.toggle_mpo_windows", return_value="OK_MPO") as m_mpo2, \
-             patch("modules.tools.riduci_working_set_background", return_value={"messaggio": "OK_WS"}) as m_ws2, \
-             patch("modules.tools.attiva_defender_scan_tuning", return_value="OK_DEF") as m_def2, \
-             patch("modules.tools.disabilita_porte_inutilizzate", return_value="OK_PORTS_DIS") as m_pdis2, \
-             patch("modules.tools.ripristina_porte_inutilizzate", return_value="OK_PORTS_RES") as m_pres2, \
-             patch("modules.tools.ottimizza_disco", return_value="OK_OPT_D") as m_optd2:
+        allow_returns = {
+            "termina_processo": "OK_KILL",
+            "disabilita_app_avvio": "OK_DIS",
+            "ripristina_app_avvio": "OK_REST_APP",
+            "attiva_modalita_prestazioni": "OK_PERF",
+            "pulisci_file_temporanei": "OK_TEMP",
+            "pulisci_cache_mirata_c": {"messaggio": "OK_CACHE_C"},
+            "analizza_cache_pulibili_c": {"totale_mb": 12.0},
+            "analizza_storage_avanzato": {"totale_mb": 42.0},
+            "pulisci_storage_avanzato": {"messaggio": "OK_ADV_CLEAN"},
+            "pulisci_winsxs_dism": {"messaggio": "OK_WINSXS"},
+            "audit_driver_e_hardware": {"ok": True, "avvisi": []},
+            "elenca_punti_ripristino": {"ok": True, "punti": []},
+            "crea_punto_ripristino": {"messaggio": "OK_RP_NEW"},
+            "blocca_lhm_da_lan": "OK_LHM",
+            "esegui_trim_ssd": "OK_TRIM",
+            "attiva_ottimizzazione_rete": "OK_NET_ON",
+            "ripristina_ottimizzazione_rete": "OK_NET_OFF",
+            "attiva_win_gaming_tuning": "OK_WG_ON",
+            "toggle_mpo_windows": "OK_MPO",
+            "riduci_working_set_background": {"messaggio": "OK_WS"},
+            "attiva_defender_scan_tuning": "OK_DEF",
+            "disabilita_porte_inutilizzate": "OK_PORTS_DIS",
+            "ripristina_porte_inutilizzate": "OK_PORTS_RES",
+            "ottimizza_disco": "OK_OPT_D",
+        }
+        with ExitStack() as stack_allow:
+            m_allow = {
+                name: stack_allow.enter_context(patch(f"modules.tools.{name}", return_value=val))
+                for name, val in allow_returns.items()
+            }
+            ag_allow = GeminiAgent(confirm_callback=lambda msg: True)
+            tools_allow = {getattr(fn, "__name__", ""): fn for fn in ag_allow._config_chat.tools}
             assert tools_allow["termina_processo"]("notepad.exe") == "OK_KILL"
             assert tools_allow["disabilita_app_avvio"]("SomeApp") == "OK_DIS"
+            assert tools_allow["ripristina_app_avvio"]("SomeApp") == "OK_REST_APP"
             assert tools_allow["attiva_modalita_prestazioni"]() == "OK_PERF"
             assert tools_allow["gestisci_cache_e_temp"]("analizza") == {"totale_mb": 12.0}
+            assert tools_allow["gestisci_cache_e_temp"]("analizza_avanzato") == {"totale_mb": 42.0}
             assert tools_allow["gestisci_cache_e_temp"]("pulisci_temp") == "OK_TEMP"
             assert tools_allow["gestisci_cache_e_temp"]("pulisci_cache_c") == "OK_CACHE_C"
+            assert tools_allow["gestisci_cache_e_temp"]("pulisci_avanzato", chiavi=["pip_cache"], includi_winsxs=True) == "OK_ADV_CLEAN"
+            assert tools_allow["gestisci_cache_e_temp"]("pulisci_winsxs") == "OK_WINSXS"
+            assert tools_allow["audit_driver_e_hardware"]() == {"ok": True, "avvisi": []}
+            assert tools_allow["gestisci_punto_ripristino"]("lista") == {"ok": True, "punti": []}
+            assert tools_allow["gestisci_punto_ripristino"]("crea", "Check RP") == "OK_RP_NEW"
             assert tools_allow["blocca_lhm_da_lan"]() == "OK_LHM"
             assert tools_allow["esegui_trim_ssd"]("C") == "OK_TRIM"
             assert tools_allow["gestisci_rete_gaming"]("attiva") == "OK_NET_ON"
@@ -178,23 +205,30 @@ def test_gemini_agent_hitl_confirmation_blocks_and_allows():
             assert tools_allow["gestisci_porte_inutilizzate"]("disabilita", includi_opzionali=True) == "OK_PORTS_DIS"
             assert tools_allow["gestisci_porte_inutilizzate"]("ripristina") == "OK_PORTS_RES"
             assert tools_allow["ottimizza_disco"]("D", "defrag") == "OK_OPT_D"
-            m_kill2.assert_called_once_with("notepad.exe")
-            m_dis2.assert_called_once_with("SomeApp")
-            m_perf2.assert_called_once()
-            m_cache_an2.assert_called_once()
-            m_temp2.assert_called_once()
-            m_cache_c2.assert_called_once()
-            m_lhm2.assert_called_once()
-            m_trim2.assert_called_once_with("C")
-            m_net_on2.assert_called_once()
-            m_net_off2.assert_called_once()
-            m_wg_on2.assert_called_once_with(disabilita_mpo=True)
-            m_mpo2.assert_called_once_with(disabilita=True)
-            m_ws2.assert_called_once()
-            m_def2.assert_called_once_with(max_cpu_pct=25)
-            m_pdis2.assert_called_once_with(includi_opzionali=True)
-            m_pres2.assert_called_once()
-            m_optd2.assert_called_once_with(lettera="D", modalita="defrag")
+            m_allow["termina_processo"].assert_called_once_with("notepad.exe")
+            m_allow["disabilita_app_avvio"].assert_called_once_with("SomeApp", tipo="auto")
+            m_allow["ripristina_app_avvio"].assert_called_once_with("SomeApp")
+            m_allow["attiva_modalita_prestazioni"].assert_called_once()
+            m_allow["analizza_cache_pulibili_c"].assert_called_once()
+            m_allow["analizza_storage_avanzato"].assert_called_once()
+            m_allow["pulisci_file_temporanei"].assert_called_once()
+            m_allow["pulisci_cache_mirata_c"].assert_called_once()
+            m_allow["pulisci_storage_avanzato"].assert_called_once_with(chiavi=["pip_cache"], includi_winsxs=True)
+            m_allow["pulisci_winsxs_dism"].assert_called_once()
+            m_allow["audit_driver_e_hardware"].assert_called_once()
+            m_allow["elenca_punti_ripristino"].assert_called_once()
+            m_allow["crea_punto_ripristino"].assert_called_once_with("Check RP")
+            m_allow["blocca_lhm_da_lan"].assert_called_once()
+            m_allow["esegui_trim_ssd"].assert_called_once_with("C")
+            m_allow["attiva_ottimizzazione_rete"].assert_called_once()
+            m_allow["ripristina_ottimizzazione_rete"].assert_called_once()
+            m_allow["attiva_win_gaming_tuning"].assert_called_once_with(disabilita_mpo=True)
+            m_allow["toggle_mpo_windows"].assert_called_once_with(disabilita=True)
+            m_allow["riduci_working_set_background"].assert_called_once()
+            m_allow["attiva_defender_scan_tuning"].assert_called_once_with(max_cpu_pct=25)
+            m_allow["disabilita_porte_inutilizzate"].assert_called_once_with(includi_opzionali=True)
+            m_allow["ripristina_porte_inutilizzate"].assert_called_once()
+            m_allow["ottimizza_disco"].assert_called_once_with(lettera="D", modalita="defrag")
 
 
 def test_gemini_agent_stream_fallback_e_nuovi_tool():
@@ -224,7 +258,7 @@ def test_gemini_agent_stream_fallback_e_nuovi_tool():
 
         # Verifica nuovi tool consolidati e wrapper HITL Game Mode
         tools_map = {getattr(fn, "__name__", ""): fn for fn in ag._config_chat.tools}
-        assert len(ag._config_chat.tools) == 32
+        assert len(ag._config_chat.tools) == 35
         assert "stato_ottimizzazioni_gaming" in tools_map
         assert "gestisci_game_mode_windows" in tools_map
         with patch("modules.tools.stato_game_mode_windows", return_value={"attivo": False}) as m_gm_st, \

@@ -499,6 +499,281 @@ def pulisci_cache_mirata_c(
     }
 
 
+def _primo_esistente(percorsi: list[str]) -> str:
+    for p in percorsi:
+        if p and os.path.isdir(p):
+            return p
+    return ""
+
+
+def _cartelle_storage_avanzato() -> list[dict]:
+    """Allowlist fissa di cache avanzate di sistema (Windows Update/Delivery) e sviluppo."""
+    win_dir = os.environ.get("SystemRoot") or os.environ.get("WINDIR") or r"C:\Windows"
+    local_app = os.environ.get("LOCALAPPDATA", "")
+    app_data = os.environ.get("APPDATA", "")
+    user_home = os.path.expanduser("~")
+
+    candidati = [
+        (
+            "delivery_opt",
+            "Windows Delivery Optimization",
+            "sistema",
+            True,
+            [
+                os.path.join(
+                    win_dir,
+                    "ServiceProfiles",
+                    "NetworkService",
+                    "AppData",
+                    "Local",
+                    "Microsoft",
+                    "Windows",
+                    "DeliveryOptimization",
+                    "Cache",
+                ),
+                os.path.join(win_dir, "SoftwareDistribution", "DeliveryOptimization"),
+            ],
+        ),
+        (
+            "win_update",
+            "Windows Update Cache",
+            "sistema",
+            True,
+            [os.path.join(win_dir, "SoftwareDistribution", "Download")],
+        ),
+        (
+            "pip_cache",
+            "Cache Python (pip)",
+            "dev",
+            False,
+            [os.path.join(local_app, "pip", "Cache")] if local_app else [],
+        ),
+        (
+            "npm_cache",
+            "Cache Node.js (npm)",
+            "dev",
+            False,
+            [p for p in (os.path.join(local_app, "npm-cache") if local_app else "", os.path.join(app_data, "npm-cache") if app_data else "") if p],
+        ),
+        (
+            "pnpm_cache",
+            "Cache Node.js (pnpm)",
+            "dev",
+            False,
+            [p for p in (os.path.join(local_app, "pnpm-store") if local_app else "", os.path.join(local_app, "pnpm", "store") if local_app else "") if p],
+        ),
+        (
+            "cargo_cache",
+            "Cache Rust (cargo)",
+            "dev",
+            False,
+            [os.path.join(user_home, ".cargo", "registry", "cache")] if user_home else [],
+        ),
+        (
+            "gradle_cache",
+            "Cache Java (Gradle)",
+            "dev",
+            False,
+            [os.path.join(user_home, ".gradle", "caches")] if user_home else [],
+        ),
+    ]
+    risultato = []
+    for cid, nome, categoria, req_admin, paths in candidati:
+        esistente = _primo_esistente(paths)
+        if esistente:
+            risultato.append({
+                "id": cid,
+                "nome": nome,
+                "categoria": categoria,
+                "richiede_admin": req_admin,
+                "path": esistente,
+            })
+    return risultato
+
+
+def analizza_storage_avanzato(
+    cartelle_fn: Callable[[], list[dict]] | None = None,
+) -> dict:
+    """Analizza in sola lettura le dimensioni (MB) delle cache avanzate di sistema e sviluppo."""
+    voci = (cartelle_fn or _cartelle_storage_avanzato)()
+    risultati = []
+    tot_sis = 0.0
+    tot_dev = 0.0
+    for item in voci:
+        mb = round(_dimensione_dir_mb(item["path"], max_file=6000), 1)
+        if item.get("categoria") == "sistema":
+            tot_sis += mb
+        else:
+            tot_dev += mb
+        risultati.append({
+            "id": item["id"],
+            "nome": item["nome"],
+            "categoria": item["categoria"],
+            "richiede_admin": bool(item.get("richiede_admin", False)),
+            "mb": mb,
+            "percorso": maschera_percorso_utente(item["path"]),
+        })
+    risultati.sort(key=lambda x: x["mb"], reverse=True)
+    return {
+        "totale_mb": round(tot_sis + tot_dev, 1),
+        "totale_sistema_mb": round(tot_sis, 1),
+        "totale_dev_mb": round(tot_dev, 1),
+        "cartelle": risultati,
+        "winsxs_disponibile": True,
+    }
+
+
+def _gestisci_wuauserv(azione: str) -> bool:
+    try:
+        res = subprocess.run(
+            ["sc.exe", azione, "wuauserv"],
+            capture_output=True,
+            text=True,
+            timeout=20,
+            creationflags=NO_WINDOW,
+        )
+        return res.returncode == 0
+    except (OSError, subprocess.SubprocessError):
+        return False
+
+
+def _pulisci_cartella_windows_update(path: str, is_admin: bool) -> tuple[int, int, str]:
+    """Svuota SoftwareDistribution\\Download arrestando temporaneamente wuauserv se Admin."""
+    if not is_admin:
+        rim, b_lib = _svuota_cartella_cache(path)
+        nota = "Windows Update Cache: per pulire i file bloccati dal servizio servono privilegi Admin." if rim == 0 else ""
+        return rim, b_lib, nota
+
+    era_attivo = False
+    try:
+        svc = psutil.win_service_get("wuauserv")
+        era_attivo = svc.status() == "running"
+    except Exception:
+        era_attivo = False
+
+    if era_attivo:
+        _gestisci_wuauserv("stop")
+    try:
+        rim, b_lib = _svuota_cartella_cache(path)
+    finally:
+        if era_attivo:
+            _gestisci_wuauserv("start")
+    return rim, b_lib, ""
+
+
+def pulisci_winsxs_dism(
+    is_admin_fn: Callable[[], bool] | None = None,
+    esegui_elevato_fn: Callable | None = None,
+) -> dict:
+    """Esegue la pulizia dei componenti Windows obsoleti (WinSxS) tramite DISM /StartComponentCleanup."""
+    args = ["/Online", "/Cleanup-Image", "/StartComponentCleanup"]
+    param_uac = "/Online /Cleanup-Image /StartComponentCleanup"
+    try:
+        if esegui_elevato_fn is not None:
+            ok, usato_uac, dettaglio = esegui_elevato_fn("dism.exe", args, param_uac, timeout=600)
+        else:
+            ok, usato_uac, dettaglio = state_store.esegui_comando_elevato(
+                "dism.exe",
+                args,
+                param_uac,
+                timeout=600,
+                is_admin_fn=is_admin_fn,
+            )
+    except OSError as exc:
+        return {"ok": False, "usato_uac": False, "messaggio": f"Errore durante la pulizia WinSxS (DISM): {exc}"}
+
+    if ok:
+        if usato_uac:
+            return {
+                "ok": True,
+                "usato_uac": True,
+                "messaggio": "Richiesta UAC confermata: pulizia WinSxS avviata tramite DISM /StartComponentCleanup.",
+            }
+        return {
+            "ok": True,
+            "usato_uac": False,
+            "messaggio": "Pulizia WinSxS completata tramite DISM /StartComponentCleanup (Admin, zero UAC) ●.",
+        }
+    if usato_uac and dettaglio == "annullato":
+        return {"ok": False, "usato_uac": True, "messaggio": "Pulizia WinSxS annullata nella finestra UAC."}
+    return {
+        "ok": False,
+        "usato_uac": usato_uac,
+        "messaggio": f"Errore pulizia WinSxS (DISM): {dettaglio or 'comando fallito'}.",
+    }
+
+
+def _pulisci_singola_voce_avanzata(item: dict, is_admin: bool) -> tuple[int, int, str]:
+    cid = item["id"]
+    path = item["path"]
+    if cid == "win_update":
+        return _pulisci_cartella_windows_update(path, is_admin)
+    rim, b_lib = _svuota_cartella_cache(path)
+    nota = ""
+    if rim == 0 and item.get("richiede_admin") and not is_admin:
+        nota = f"{item['nome']}: alcuni file potrebbero richiedere privilegi Admin."
+    return rim, b_lib, nota
+
+
+def pulisci_storage_avanzato(
+    chiavi: list[str] | None = None,
+    includi_winsxs: bool = False,
+    cartelle_fn: Callable[[], list[dict]] | None = None,
+    is_admin_fn: Callable[[], bool] | None = None,
+    esegui_elevato_fn: Callable | None = None,
+) -> dict:
+    """Pulisce in modo sicuro (opt-in) le cache avanzate selezionate ed eventualmente WinSxS."""
+    disponibili = (cartelle_fn or _cartelle_storage_avanzato)()
+    valid_ids = {item["id"] for item in disponibili}
+    selezionate = valid_ids if chiavi is None else {c for c in chiavi if c in valid_ids}
+    if not selezionate and not includi_winsxs:
+        return {
+            "rimossi": 0,
+            "mb_liberati": 0.0,
+            "cartelle_pulite": [],
+            "winsxs_eseguito": False,
+            "note": [],
+            "messaggio": "Nessuna categoria di pulizia avanzata valida selezionata.",
+        }
+
+    is_admin = is_admin_fn() if is_admin_fn is not None else state_store.e_amministratore()
+    rimossi = 0
+    bytes_liberati = 0
+    pulite: list[str] = []
+    note: list[str] = []
+
+    for item in disponibili:
+        if item["id"] not in selezionate:
+            continue
+        d_rim, d_bytes, nota = _pulisci_singola_voce_avanzata(item, is_admin)
+        rimossi += d_rim
+        bytes_liberati += d_bytes
+        if d_rim > 0:
+            pulite.append(item["nome"])
+        if nota:
+            note.append(nota)
+
+    winsxs_eseguito = False
+    if includi_winsxs:
+        res_dism = pulisci_winsxs_dism(is_admin_fn=is_admin_fn, esegui_elevato_fn=esegui_elevato_fn)
+        winsxs_eseguito = bool(res_dism.get("ok"))
+        note.append(res_dism.get("messaggio", ""))
+
+    mb_lib = round(bytes_liberati / _MB_DIVISOR, 1)
+    dettaglio = f" ({', '.join(pulite)})" if pulite else ""
+    msg = f"Pulizia storage avanzata completata{dettaglio}: rimossi {rimossi} elementi (~{mb_lib} MB liberati)."
+    if note:
+        msg += " " + " | ".join(note)
+    return {
+        "rimossi": rimossi,
+        "mb_liberati": mb_lib,
+        "cartelle_pulite": pulite,
+        "winsxs_eseguito": winsxs_eseguito,
+        "note": note,
+        "messaggio": msg,
+    }
+
+
 def _valida_lettera_disco(
     lettera: str,
     elenca_lettere_fn: Callable[[], list[str]] | None = None,

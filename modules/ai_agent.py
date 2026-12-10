@@ -71,12 +71,23 @@ class GeminiAgent:
         return fn(*args, **kwargs)
 
     def _costruisci_tools(self) -> list:
-        def disabilita_app_avvio(nome_app: str) -> str:
-            """Rimuove un'app dall'avvio automatico di Windows (utente HKCU o sistema HKLM) previa conferma utente."""
+        def disabilita_app_avvio(nome_app: str, tipo: str = "auto") -> str:
+            """Disabilita in modo reversibile un'app dall'avvio automatico (Registro HKCU/HKLM, Cartella Startup o Task). tipo: 'auto', 'registro', 'cartella', 'task'."""
+            tipo_lbl = str(tipo or "auto").strip().lower()
             return self._esegui_con_hitl(
-                f"Rimuovere '{nome_app}' dalle app all'avvio automatico (HKCU/HKLM)?\n{self._nota_uac()}",
+                f"Disabilitare '{nome_app}' dall'avvio automatico (tipo: {tipo_lbl}, con backup reversibile)?\n{self._nota_uac()}",
                 tools.disabilita_app_avvio,
                 nome_app,
+                tipo=tipo,
+            )
+
+        def ripristina_app_avvio(nome_app: str = "") -> str:
+            """Ripristina una voce specifica (o tutte se vuoto) salvata nel backup dell'avvio automatico previa conferma utente."""
+            target_lbl = f"'{nome_app}'" if str(nome_app or "").strip() else "tutte le voci salvate nel backup"
+            return self._esegui_con_hitl(
+                f"Ripristinare {target_lbl} nell'avvio automatico di Windows?\n{self._nota_uac()}",
+                tools.ripristina_app_avvio,
+                nome_app or None,
             )
 
         def termina_processo(target: str) -> str:
@@ -110,8 +121,12 @@ class GeminiAgent:
                 lettera,
             )
 
-        def gestisci_cache_e_temp(azione: str = "analizza") -> str | dict:
-            """Analizza o pulisce cache sicure su C: e file temporanei. azione: 'analizza', 'pulisci_cache_c' o 'pulisci_temp'."""
+        def gestisci_cache_e_temp(
+            azione: str = "analizza",
+            chiavi: list[str] | None = None,
+            includi_winsxs: bool = False,
+        ) -> str | dict:
+            """Analizza o pulisce cache sicure e avanzate. azione: 'analizza', 'pulisci_cache_c', 'pulisci_temp', 'analizza_avanzato', 'pulisci_avanzato' o 'pulisci_winsxs'."""
             act = str(azione or "analizza").strip().lower()
             if act == "pulisci_cache_c":
                 if not self._richiedi_conferma(
@@ -124,6 +139,23 @@ class GeminiAgent:
                     "Eliminare i file temporanei non in uso dalla cartella TEMP?",
                     tools.pulisci_file_temporanei,
                 )
+            if act == "analizza_avanzato":
+                return tools.analizza_storage_avanzato()
+            if act == "pulisci_avanzato":
+                sel = ", ".join(chiavi) if chiavi else "tutte le categorie rilevate"
+                extra = " + pulizia WinSxS (DISM)" if includi_winsxs else ""
+                if not self._richiedi_conferma(
+                    f"Eseguire la pulizia storage avanzata opt-in ({sel}{extra})?\n{self._nota_uac()}"
+                ):
+                    return "Operazione annullata dall'utente."
+                return tools.pulisci_storage_avanzato(chiavi=chiavi, includi_winsxs=includi_winsxs)["messaggio"]
+            if act == "pulisci_winsxs":
+                if not self._richiedi_conferma(
+                    "Avviare la pulizia dei componenti Windows obsoleti (WinSxS) con DISM /StartComponentCleanup? "
+                    f"Può richiedere alcuni minuti.\n{self._nota_uac()}"
+                ):
+                    return "Operazione annullata dall'utente."
+                return tools.pulisci_winsxs_dism()["messaggio"]
             return tools.analizza_cache_pulibili_c()
 
         def gestisci_rete_gaming(azione: str = "stato") -> str | dict:
@@ -286,6 +318,21 @@ class GeminiAgent:
                 modalita=modalita,
             )
 
+        def audit_driver_e_hardware() -> dict:
+            """Esegue un audit completo di BIOS, driver GPU, errori Gestione Dispositivi, profilo RAM XMP/EXPO e salute dischi."""
+            return tools.audit_driver_e_hardware()
+
+        def gestisci_punto_ripristino(azione: str = "lista", descrizione: str = "PC Agent AI - Pre-Tuning") -> str | dict:
+            """Elenca o crea un Punto di Ripristino Windows pre-tuning. azione: 'lista' o 'crea'."""
+            act = str(azione or "lista").strip().lower()
+            if act == "crea":
+                if not self._richiedi_conferma(
+                    f"Creare un Punto di Ripristino di Windows ('{descrizione}')?\n{self._nota_uac()}"
+                ):
+                    return "Operazione annullata dall'utente."
+                return tools.crea_punto_ripristino(descrizione)["messaggio"]
+            return tools.elenca_punti_ripristino()
+
         return [
             tools.analizza_sistema,
             tools.leggi_sensori_cpu,
@@ -294,6 +341,7 @@ class GeminiAgent:
             tools.stato_salute_dischi,
             tools.analizza_spazio_disco,
             tools.info_banchi_ram,
+            audit_driver_e_hardware,
             tools.info_rete_attiva,
             tools.misura_ping,
             tools.diagnostica_latenza_rete,
@@ -305,6 +353,7 @@ class GeminiAgent:
             tools.stato_sicurezza_lhm,
             tools.elenca_app_avvio,
             disabilita_app_avvio,
+            ripristina_app_avvio,
             termina_processo,
             attiva_modalita_prestazioni,
             tools.ripristina_modalita_bilanciata,
@@ -318,6 +367,7 @@ class GeminiAgent:
             gestisci_componenti_background_uwp,
             gestisci_defender_scan_tuning,
             gestisci_porte_inutilizzate,
+            gestisci_punto_ripristino,
             ottimizza_disco,
         ]
 
@@ -332,11 +382,13 @@ class GeminiAgent:
             f"Sei un Agent AI di ottimizzazione per {win_ver} su un PC con {cpu_nome} ({cpu_core} core), "
             f"{ram_gb} GB di RAM e {gpu_nome}. Rispondi in italiano in modo conciso e pratico. "
             "Usa gli strumenti disponibili per analizzare CPU/RAM/banchi RAM/ventole, monitorare la GPU, "
-            "controllare dischi, salute S.M.A.R.T., cache/temp (gestisci_cache_e_temp) ed eseguire analisi frammentazione, TRIM SSD o deframmentazione HDD (ottimizza_disco / esegui_trim_ssd), "
+            "controllare dischi, salute S.M.A.R.T., cache/temp/storage avanzato e WinSxS (gestisci_cache_e_temp) ed eseguire analisi frammentazione, TRIM SSD o deframmentazione HDD (ottimizza_disco / esegui_trim_ssd), "
+            "eseguire l'audit driver/BIOS/Gestione Dispositivi/XMP RAM (audit_driver_e_hardware), gestire avvio automatico e ripristini (elenca_app_avvio, disabilita_app_avvio, ripristina_app_avvio), "
             "verificare rete, ping, jitter, processi che usano la rete, stato aggregato gaming (stato_ottimizzazioni_gaming), "
             "Net Tuning (gestisci_rete_gaming), Game Mode Windows (gestisci_game_mode_windows), Win Gaming/MPO (gestisci_win_gaming_tuning), "
-            "RAM & Windows Lite / Working Set (gestisci_ram_windows_lite), componenti UWP (gestisci_componenti_background_uwp), Defender (gestisci_defender_scan_tuning) "
-            "e porte/controller scheda madre inutilizzati (gestisci_porte_inutilizzate). "
+            "RAM & Windows Lite / Working Set (gestisci_ram_windows_lite), componenti UWP (gestisci_componenti_background_uwp), Defender (gestisci_defender_scan_tuning), "
+            "porte/controller scheda madre inutilizzati (gestisci_porte_inutilizzate) e punti di ripristino Windows (gestisci_punto_ripristino). "
+            "Prima di applicare modifiche profonde su registro, driver o porte, puoi proporre di creare un punto di ripristino con gestisci_punto_ripristino('crea'). "
             "Quando l'utente segnala lag o ping alto, usa diagnostica_latenza_rete, analizza_processi_rete e gestisci_rete_gaming('stato'); "
             "quando segnala stutter/micro-stutter, usa gestisci_win_gaming_tuning('stato'), gestisci_game_mode_windows('stato') e stato_msi_mode_dispositivi. "
             "Non chiudere né suggerire mai di disabilitare i processi protetti configurati (es. Riot Vanguard, Riot Client, Discord, Steam). "

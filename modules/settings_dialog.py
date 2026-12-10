@@ -224,6 +224,7 @@ class SettingsDialog(tk.Toplevel):
             ("GAMING_INCLUDE_DEFENDER_CAP", "Defender Scan Cap 20% (idle)"),
             ("GAMING_CLOSE_BACKGROUND_APPS", "Chiudi browser / overlay"),
             ("GAMING_AUTO_GAME_BOOST", "Auto-Game Boost (CPU HIGH)"),
+            ("GAMING_CREATE_RESTORE_POINT", "Punto di ripristino pre-tuning"),
         )
         gaming_grid = tk.Frame(sec_gaming, bg=_BG_PANEL)
         gaming_grid.pack(fill=tk.X)

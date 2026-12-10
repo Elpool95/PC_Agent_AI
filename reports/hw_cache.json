@@ -8,6 +8,7 @@
         "gb": 8,
         "tipo": "DDR4",
         "frequenza_mhz": 2133,
+        "speed_nominale_mhz": 2133,
         "voltaggio": "1.20V",
         "part_number": "CMK16GX4M2A2666C16"
       },
@@ -18,6 +19,7 @@
         "gb": 4,
         "tipo": "DDR4",
         "frequenza_mhz": 2133,
+        "speed_nominale_mhz": 2133,
         "voltaggio": "1.20V",
         "part_number": "CMK8GX4M2A2133C13"
       },
@@ -28,6 +30,7 @@
         "gb": 8,
         "tipo": "DDR4",
         "frequenza_mhz": 2133,
+        "speed_nominale_mhz": 2133,
         "voltaggio": "1.20V",
         "part_number": "CMK16GX4M2A2666C16"
       },
@@ -38,6 +41,7 @@
         "gb": 4,
         "tipo": "DDR4",
         "frequenza_mhz": 2133,
+        "speed_nominale_mhz": 2133,
         "voltaggio": "1.20V",
         "part_number": "CMK8GX4M2A2133C13"
       }

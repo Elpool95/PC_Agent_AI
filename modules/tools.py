@@ -35,6 +35,7 @@ from modules import net_tuning as _net_tuning
 from modules import nvapi_drs as _nvapi_drs
 from modules import state_store
 from modules import storage_tools as _storage_tools
+from modules import system_audit as _system_audit
 from modules.net_tuning import (
     _MMCSS_PROFILE_SUBKEY,
     _NET_GUID_RE,
@@ -611,6 +612,7 @@ def info_banchi_ram(usa_cache: bool = False) -> dict:
                     "gb": gb,
                     "tipo": tipo,
                     "frequenza_mhz": int(freq) if freq else 0,
+                    "speed_nominale_mhz": int(item.get("Speed") or 0),
                     "voltaggio": volt_str,
                     "part_number": part
                 })
@@ -869,120 +871,64 @@ def monitora_archiviazione() -> list:
     """Legge spazio usato, libero e percentuale di tutte le partizioni fisse."""
     return _storage_tools.monitora_archiviazione()
 
-def elenca_app_avvio() -> dict:
-    """Elenca i programmi configurati per avviarsi automaticamente con Windows (Utente e Sistema)."""
-    percorso = r"Software\Microsoft\Windows\CurrentVersion\Run"
-    risultato = {"utente_corrente": {}, "sistema": {}}
-    for chiave_root, etichetta in [(winreg.HKEY_CURRENT_USER, "utente_corrente"), (winreg.HKEY_LOCAL_MACHINE, "sistema")]:
-        try:
-            with winreg.OpenKey(chiave_root, percorso, 0, winreg.KEY_READ) as key:
-                i = 0
-                while True:
-                    try:
-                        nome, valore, _ = winreg.EnumValue(key, i)
-                        risultato[etichetta][nome] = maschera_percorso_utente(str(valore))
-                        i += 1
-                    except OSError:
-                        break
-        except Exception:
-            pass
-    return risultato
+_STARTUP_RUN_SUBKEY = _system_audit._STARTUP_RUN_SUBKEY
+_STARTUP_RUN_WOW64_SUBKEY = _system_audit._STARTUP_RUN_WOW64_SUBKEY
+_STARTUP_PROTECTED_NAMES = _system_audit._STARTUP_PROTECTED_NAMES
+_STARTUP_NAME_SAFE_RE = _system_audit._STARTUP_NAME_SAFE_RE
 
-_STARTUP_RUN_SUBKEY = r"Software\Microsoft\Windows\CurrentVersion\Run"
-_STARTUP_RUN_WOW64_SUBKEY = r"Software\WOW6432Node\Microsoft\Windows\CurrentVersion\Run"
-_STARTUP_PROTECTED_NAMES = frozenset({"securityhealth", "windowsdefender", "riot vanguard", "vgc", "vgtray"})
-_STARTUP_NAME_SAFE_RE = re.compile(r"^[\w .\-()+]{1,160}$")
+
+def elenca_task_avvio_pianificati() -> list[dict]:
+    """Elenca i task pianificati non-Microsoft attivi all'avvio o al logon."""
+    return _system_audit.elenca_task_avvio_pianificati()
+
+
+def elenca_app_avvio(includi_task: bool = True) -> dict:
+    """Elenca programmi all'avvio da Registro (HKCU/HKLM/WOW64), cartelle Startup e Task Pianificati."""
+    return _system_audit.elenca_app_avvio_completo(
+        includi_task=includi_task,
+        task_fn=elenca_task_avvio_pianificati,
+        state_file=GAMING_STATE_FILE,
+    )
 
 
 def _leggi_valore_startup(hive, subkey: str, nome_app: str) -> str | None:
-    """Legge in sola lettura il comando associato a una voce Run in HKCU o HKLM."""
-    try:
-        with winreg.OpenKey(hive, subkey, 0, winreg.KEY_READ) as key:
-            val, _ = winreg.QueryValueEx(key, nome_app)
-            return str(val) if isinstance(val, str) else None
-    except Exception:
-        return None
+    return _system_audit._leggi_valore_startup(hive, subkey, nome_app)
 
 
 def _estrai_exe_startup(valore_comando: str) -> str:
-    """Estrae il nome file dell'eseguibile principale da una riga di comando Run."""
-    txt = str(valore_comando or "").strip()
-    if not txt:
-        return ""
-    if txt.startswith('"') and '"' in txt[1:]:
-        exe_path = txt[1:].split('"', 1)[0]
-    else:
-        m = re.match(r"^(.*?\.exe)(?:\s|$)", txt, flags=re.IGNORECASE)
-        exe_path = m.group(1) if m else txt.split(None, 1)[0]
-    return os.path.basename(exe_path.strip()).lower()
+    return _system_audit._estrai_exe_startup(valore_comando)
 
 
 def _e_app_avvio_protetta(nome_app: str, valore_comando: str = "") -> bool:
-    """Impedisce di rimuovere dall'avvio automatico sicurezza Windows e anti-cheat/app protette."""
-    nome_low = str(nome_app or "").strip().lower()
-    protetti_exe = PROTECTED_PROCESSES | {"securityhealthsystray.exe", "msmpeng.exe"}
-    if nome_low in _STARTUP_PROTECTED_NAMES or nome_low in protetti_exe:
-        return True
-    exe_base = _estrai_exe_startup(valore_comando)
-    return bool(exe_base and exe_base in protetti_exe)
+    return _system_audit._e_app_avvio_protetta(nome_app, valore_comando)
 
 
 def _rimuovi_startup_hklm_elevato(subkey: str, nome_app: str) -> str:
-    """Rimuove una voce Run da HKLM tramite reg.exe elevato con validazione stretta del nome."""
-    if not _STARTUP_NAME_SAFE_RE.fullmatch(nome_app):
-        return f"Impossibile rimuovere '{nome_app}': nome voce non valido."
-    reg_path = rf"HKLM\{subkey}"
-    args = ["delete", reg_path, "/v", nome_app, "/f"]
-    parametri = f'delete "{reg_path}" /v "{nome_app}" /f'
-    try:
-        ok, usato_uac, dettaglio = esegui_comando_elevato("reg.exe", args, parametri)
-        if ok:
-            tag = "1 UAC" if usato_uac else "Admin, zero UAC"
-            return f"'{nome_app}' rimossa correttamente dall'avvio automatico di sistema (HKLM, {tag}) ●."
-        if usato_uac:
-            return f"Rimozione di '{nome_app}' dall'avvio automatico annullata nella finestra UAC."
-        return f"Errore durante la rimozione di '{nome_app}' da HKLM: {dettaglio or 'reg.exe fallito'}"
-    except Exception as exc:
-        return f"Errore durante la rimozione di '{nome_app}' da HKLM: {exc}"
+    _, msg = _system_audit._rimuovi_startup_hklm_elevato(
+        subkey,
+        nome_app,
+        esegui_elevato_fn=esegui_comando_elevato,
+    )
+    return msg
 
 
-def _tenta_rimozione_run_chiave(hive, subkey: str, nome_app: str, etichetta: str) -> tuple[bool, str]:
-    """Tenta la rimozione da una specifica chiave Run; ritorna (gestito, messaggio)."""
-    cmd_val = _leggi_valore_startup(hive, subkey, nome_app) or ""
-    if _e_app_avvio_protetta(nome_app, cmd_val):
-        return True, f"Azione bloccata: '{nome_app}' è un componente di sistema o protetto."
-    try:
-        with winreg.OpenKey(hive, subkey, 0, winreg.KEY_SET_VALUE) as key:
-            winreg.DeleteValue(key, nome_app)
-        return True, f"'{nome_app}' rimossa correttamente dall'avvio automatico ({etichetta}) ●."
-    except FileNotFoundError:
-        return False, ""
-    except PermissionError:
-        if hive == winreg.HKEY_LOCAL_MACHINE and cmd_val:
-            return True, _rimuovi_startup_hklm_elevato(subkey, nome_app)
-        return True, f"Permessi insufficienti per rimuovere '{nome_app}' da {etichetta}."
+def disabilita_app_avvio(nome_app: str, tipo: str = "auto") -> str:
+    """Rimuove in modo reversibile un'app dall'avvio automatico Windows (Registro, Cartella Startup o Task)."""
+    return _system_audit.disabilita_app_avvio_esteso(
+        nome_app,
+        tipo=tipo,
+        state_file=GAMING_STATE_FILE,
+        esegui_elevato_fn=esegui_comando_elevato,
+    )
 
 
-def disabilita_app_avvio(nome_app: str) -> str:
-    """Rimuove un'app dall'avvio automatico Windows (HKCU o HKLM sistema) usando il nome esatto."""
-    nome_clean = str(nome_app or "").strip()
-    if not nome_clean:
-        return "Specificare il nome esatto dell'applicazione all'avvio da rimuovere."
-    if _e_app_avvio_protetta(nome_clean):
-        return f"Azione bloccata: '{nome_clean}' è un componente di sistema o protetto."
-    try:
-        gestito, msg = _tenta_rimozione_run_chiave(winreg.HKEY_CURRENT_USER, _STARTUP_RUN_SUBKEY, nome_clean, "HKCU")
-        if gestito:
-            return msg
-        for subkey in (_STARTUP_RUN_SUBKEY, _STARTUP_RUN_WOW64_SUBKEY):
-            gestito_sys, msg_sys = _tenta_rimozione_run_chiave(
-                winreg.HKEY_LOCAL_MACHINE, subkey, nome_clean, "HKLM, Admin zero UAC"
-            )
-            if gestito_sys:
-                return msg_sys
-        return f"'{nome_clean}' non trovata tra le app all'avvio automatico (HKCU/HKLM)."
-    except Exception as e:
-        return f"Errore durante la rimozione di '{nome_clean}': {e}"
+def ripristina_app_avvio(nome_app: str | None = None) -> str:
+    """Ripristina una o tutte le voci di avvio automatico salvate nel backup."""
+    return _system_audit.ripristina_app_avvio(
+        nome_app=nome_app,
+        state_file=GAMING_STATE_FILE,
+        esegui_elevato_fn=esegui_comando_elevato,
+    )
 
 def _trova_o_crea_prestazioni_eccellenti() -> str | None:
     """Trova il GUID del piano 'Prestazioni eccellenti' o lo sblocca se nascosto."""
@@ -2904,10 +2850,9 @@ def diagnostica_pre_partita(ram_info: dict | None = None, dischi_info: dict | No
     # 5. RAM (Single Channel o frequenza base JEDEC / XMP spento) e launcher secondari aperti
     if ram_hw.get("modalita_canale") == "Single Channel":
         avvisi.append("RAM in Single Channel: il Dual Channel migliora sensibilmente gli 1% low.")
-    tipo_ram = ram_hw.get("tipo", "")
-    freq_ram = ram_hw.get("frequenza_mhz", 0) or 0
-    if (tipo_ram == "DDR4" and 0 < freq_ram <= 2133) or (tipo_ram == "DDR5" and 0 < freq_ram <= 4800):
-        avvisi.append(f"RAM {tipo_ram} a {freq_ram} MHz (frequenza base): verifica se XMP/EXPO è attivo nel BIOS.")
+    xmp_eval = valuta_profilo_xmp_ram(ram_hw)
+    if xmp_eval.get("xmp_sospetto_spento"):
+        avvisi.append(xmp_eval["messaggio"])
 
     launcher_opz = _launcher_opzionali_attivi()
     if launcher_opz:
@@ -3162,5 +3107,75 @@ def ottimizza_disco(lettera: str = "C", modalita: str = "auto") -> str:
         modalita=modalita,
         elenca_lettere_fn=elenca_lettere_dischi,
         mappa_info_fn=mappa_info_dischi_fisici,
+        is_admin_fn=e_amministratore,
+    )
+
+
+def analizza_storage_avanzato() -> dict:
+    """Analizza le cache avanzate di sistema (Windows Update, Delivery Optimization) e sviluppo (pip/npm/cargo/gradle)."""
+    return _storage_tools.analizza_storage_avanzato()
+
+
+def pulisci_storage_avanzato(chiavi: list[str] | None = None, includi_winsxs: bool = False) -> dict:
+    """Pulisce in modo sicuro (opt-in) le cache avanzate selezionate ed eventualmente WinSxS."""
+    return _storage_tools.pulisci_storage_avanzato(
+        chiavi=chiavi,
+        includi_winsxs=includi_winsxs,
+        is_admin_fn=e_amministratore,
+    )
+
+
+def pulisci_winsxs_dism() -> dict:
+    """Esegue la pulizia sicura dei componenti WinSxS obsoleti tramite DISM /StartComponentCleanup."""
+    return _storage_tools.pulisci_winsxs_dism(is_admin_fn=e_amministratore)
+
+
+def leggi_info_bios() -> dict:
+    """Legge produttore, versione, data BIOS e scheda madre dal Registro Windows."""
+    return _system_audit.leggi_info_bios()
+
+
+def scansiona_errori_gestione_dispositivi() -> list[dict]:
+    """Individua dispositivi Windows con errori in Gestione Dispositivi (escluso codice 22 disabilitato)."""
+    return _system_audit.scansiona_errori_gestione_dispositivi()
+
+
+def valuta_profilo_xmp_ram(ram_info: dict | None) -> dict:
+    """Valuta se la RAM è a frequenza base JEDEC / sotto nominale rispetto a XMP/DOCP/EXPO."""
+    return _system_audit.valuta_profilo_xmp_ram(ram_info)
+
+
+def audit_driver_e_hardware(ram_info: dict | None = None, versioni: dict | None = None) -> dict:
+    """Esegue un audit completo di BIOS, driver GPU, errori Gestione Dispositivi, RAM XMP/EXPO e salute dischi."""
+    ram_eff = ram_info if isinstance(ram_info, dict) and ram_info.get("banchi") else info_banchi_ram(usa_cache=True)
+    ver_eff = versioni if isinstance(versioni, dict) else info_versioni_sistema()
+    salute = stato_salute_dischi()
+    return _system_audit.audit_driver_e_hardware(
+        ram_info=ram_eff,
+        versioni=ver_eff,
+        salute_dischi=salute,
+        bios_fn=leggi_info_bios,
+        dev_err_fn=scansiona_errori_gestione_dispositivi,
+    )
+
+
+def ha_punto_ripristino_recente() -> bool:
+    """Verifica se esiste già un punto di ripristino creato nelle ultime 24 ore."""
+    return _system_audit.ha_punto_ripristino_recente(state_file=GAMING_STATE_FILE)
+
+
+def crea_punto_ripristino(descrizione: str = "PC Agent AI - Pre-Tuning") -> dict:
+    """Crea un Punto di Ripristino Windows in sicurezza prima di modifiche profonde."""
+    return _system_audit.crea_punto_ripristino(
+        descrizione=descrizione,
+        state_file=GAMING_STATE_FILE,
+        is_admin_fn=e_amministratore,
+    )
+
+
+def elenca_punti_ripristino() -> dict:
+    """Elenca gli ultimi punti di ripristino Windows e l'ultimo salvato da PC Agent AI."""
+    return _system_audit.elenca_punti_ripristino(
+        state_file=GAMING_STATE_FILE,
         is_admin_fn=e_amministratore,
     )
