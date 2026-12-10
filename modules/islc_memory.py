@@ -284,7 +284,12 @@ def pulisci_standby_list_ram(
         return {"eseguito": False, "messaggio": f"Errore durante la pulizia Standby List: {e}"}
 
 
-def avvia_guardiano_islc(is_admin_fn=None, leggi_fn=None, svuota_fn=None) -> bool:
+def avvia_guardiano_islc(
+    is_admin_fn=None,
+    leggi_fn=None,
+    svuota_fn=None,
+    trim_bg_fn=None,
+) -> bool:
     """Avvia il guardiano automatico stile ISLC in background (solo se Admin): svuota Standby List oltre soglia con cooldown anti-thrash."""
     global _ISLC_STOP_EVENT, _ISLC_THREAD
     admin_check = is_admin_fn or state_store.e_amministratore
@@ -311,6 +316,14 @@ def avvia_guardiano_islc(is_admin_fn=None, leggi_fn=None, svuota_fn=None) -> boo
                 if sb is not None and fr is not None and sb >= ISLC_STANDBY_THRESHOLD_MB and fr <= ISLC_FREE_THRESHOLD_MB:
                     if purge():
                         ultimo_purge = time.monotonic()
+                        if trim_bg_fn is not None:
+                            dopo = read_sb()
+                            free_dopo = dopo.get("free_mb")
+                            if free_dopo is not None and free_dopo <= 768:
+                                try:
+                                    trim_bg_fn(min_rss_mb=40)
+                                except Exception:
+                                    pass
             except Exception:
                 pass
 

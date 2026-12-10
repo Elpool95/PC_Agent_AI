@@ -13,11 +13,20 @@ import uuid
 import winreg
 import psutil
 
-from config.settings import GAMING_STATE_FILE, KNOWN_GAME_PROCESSES, NO_WINDOW, PROTECTED_PROCESSES
+from config.settings import (
+    GAMING_STATE_FILE,
+    GAMING_THROTTLE_PROCESSES,
+    KNOWN_GAME_PROCESSES,
+    NO_WINDOW,
+    PROTECTED_PROCESSES,
+    SAFE_TO_CLOSE,
+)
 from modules import state_store
 
-_MMCSS_GAMES_SUBKEY = r"SOFTWARE\Microsoft\Windows NT\CurrentVersion\Multimedia\SystemProfile\Tasks\Games"
+_MMCSS_PROFILE_SUBKEY = r"SOFTWARE\Microsoft\Windows NT\CurrentVersion\Multimedia\SystemProfile"
+_MMCSS_GAMES_SUBKEY = rf"{_MMCSS_PROFILE_SUBKEY}\Tasks\Games"
 _PRIORITY_CONTROL_SUBKEY = r"SYSTEM\CurrentControlSet\Control\PriorityControl"
+_POWER_THROTTLING_SUBKEY = r"SYSTEM\CurrentControlSet\Control\Power\PowerThrottling"
 _WIN32_PRIO_GAMING = 0x26
 _GAME_CONFIG_STORE_SUBKEY = r"System\GameConfigStore"
 _GAMEDVR_SUBKEY = r"SOFTWARE\Microsoft\Windows\CurrentVersion\GameDVR"
@@ -412,14 +421,24 @@ def _prepara_comandi_win_gaming(attiva: bool, disabilita_mpo: bool = False) -> t
                 "Win32PrioritySeparation": _leggi_reg_valore(
                     winreg.HKEY_LOCAL_MACHINE, _PRIORITY_CONTROL_SUBKEY, "Win32PrioritySeparation"
                 ),
+                "SystemResponsiveness": _leggi_reg_valore(
+                    winreg.HKEY_LOCAL_MACHINE, _MMCSS_PROFILE_SUBKEY, "SystemResponsiveness"
+                ),
+                "PowerThrottlingOff": _leggi_reg_valore(
+                    winreg.HKEY_LOCAL_MACHINE, _POWER_THROTTLING_SUBKEY, "PowerThrottlingOff"
+                ),
             }
 
         comandi.extend([
+            f"reg.exe add 'HKLM\\{_MMCSS_PROFILE_SUBKEY}' /v SystemResponsiveness /t REG_DWORD /d 10 /f | Out-Null",
             f"reg.exe add 'HKLM\\{_MMCSS_GAMES_SUBKEY}' /v 'GPU Priority' /t REG_DWORD /d 8 /f | Out-Null",
             f"reg.exe add 'HKLM\\{_MMCSS_GAMES_SUBKEY}' /v Priority /t REG_DWORD /d 6 /f | Out-Null",
             f"reg.exe add 'HKLM\\{_MMCSS_GAMES_SUBKEY}' /v 'Scheduling Category' /t REG_SZ /d High /f | Out-Null",
             f"reg.exe add 'HKLM\\{_MMCSS_GAMES_SUBKEY}' /v 'SFIO Priority' /t REG_SZ /d High /f | Out-Null",
+            f"reg.exe add 'HKLM\\{_MMCSS_GAMES_SUBKEY}' /v 'Background Only' /t REG_SZ /d False /f | Out-Null",
+            f"reg.exe add 'HKLM\\{_MMCSS_GAMES_SUBKEY}' /v 'Clock Rate' /t REG_DWORD /d 10000 /f | Out-Null",
             f"reg.exe add 'HKLM\\{_PRIORITY_CONTROL_SUBKEY}' /v Win32PrioritySeparation /t REG_DWORD /d {_WIN32_PRIO_GAMING} /f | Out-Null",
+            f"reg.exe add 'HKLM\\{_POWER_THROTTLING_SUBKEY}' /v PowerThrottlingOff /t REG_DWORD /d 1 /f | Out-Null",
             "powercfg.exe /setacvalueindex SCHEME_CURRENT SUB_PROCESSOR CPMINCORES 100 | Out-Null",
             "powercfg.exe /setactive SCHEME_CURRENT | Out-Null",
         ])
@@ -445,16 +464,29 @@ def _prepara_comandi_win_gaming(attiva: bool, disabilita_mpo: bool = False) -> t
     orig_cp_val = int(orig_cp) if isinstance(orig_cp, int) and 0 <= orig_cp <= 100 else 5
     orig_w32 = snapshot.get("Win32PrioritySeparation")
     orig_w32_val = int(orig_w32) if isinstance(orig_w32, int) and 0 <= orig_w32 <= 255 else 2
+    orig_resp = snapshot.get("SystemResponsiveness")
+    orig_resp_val = int(orig_resp) if isinstance(orig_resp, int) and 0 <= orig_resp <= 100 else 20
 
     comandi.extend([
+        f"reg.exe add 'HKLM\\{_MMCSS_PROFILE_SUBKEY}' /v SystemResponsiveness /t REG_DWORD /d {orig_resp_val} /f | Out-Null",
         f"reg.exe add 'HKLM\\{_MMCSS_GAMES_SUBKEY}' /v 'GPU Priority' /t REG_DWORD /d {orig_gpu_val} /f | Out-Null",
         f"reg.exe add 'HKLM\\{_MMCSS_GAMES_SUBKEY}' /v Priority /t REG_DWORD /d {orig_prio_val} /f | Out-Null",
         f"reg.exe add 'HKLM\\{_MMCSS_GAMES_SUBKEY}' /v 'Scheduling Category' /t REG_SZ /d {orig_sched} /f | Out-Null",
         f"reg.exe add 'HKLM\\{_MMCSS_GAMES_SUBKEY}' /v 'SFIO Priority' /t REG_SZ /d {orig_sfio} /f | Out-Null",
+        f"reg.exe add 'HKLM\\{_MMCSS_GAMES_SUBKEY}' /v 'Background Only' /t REG_SZ /d True /f | Out-Null",
         f"reg.exe add 'HKLM\\{_PRIORITY_CONTROL_SUBKEY}' /v Win32PrioritySeparation /t REG_DWORD /d {orig_w32_val} /f | Out-Null",
-        f"powercfg.exe /setacvalueindex SCHEME_CURRENT SUB_PROCESSOR CPMINCORES {orig_cp_val} | Out-Null",
+        "powercfg.exe /setacvalueindex SCHEME_CURRENT SUB_PROCESSOR CPMINCORES {0} | Out-Null".format(orig_cp_val),
         "powercfg.exe /setactive SCHEME_CURRENT | Out-Null",
     ])
+    orig_pt = snapshot.get("PowerThrottlingOff")
+    if isinstance(orig_pt, int) and orig_pt in (0, 1):
+        comandi.append(
+            f"reg.exe add 'HKLM\\{_POWER_THROTTLING_SUBKEY}' /v PowerThrottlingOff /t REG_DWORD /d {orig_pt} /f | Out-Null"
+        )
+    else:
+        comandi.append(
+            f"reg.exe delete 'HKLM\\{_POWER_THROTTLING_SUBKEY}' /v PowerThrottlingOff /f 2>$null | Out-Null"
+        )
     orig_mpo = snapshot.get("OverlayTestMode")
     if isinstance(orig_mpo, int) and 0 <= orig_mpo <= 10:
         comandi.append(
@@ -877,7 +909,7 @@ def riduci_working_set_background(min_rss_mb: int = 25) -> dict:
             mem = proc.info.get("memory_info")
             if not pid or pid <= 4 or pid in (my_pid, fg_pid) or not mem or mem.rss < min_bytes:
                 continue
-            if nome in PROTECTED_PROCESSES or nome in _WORKING_SET_SKIP_PROCS:
+            if nome in PROTECTED_PROCESSES or nome in _WORKING_SET_SKIP_PROCS or nome in KNOWN_GAME_PROCESSES or pid in _BOOSTED_GAME_PIDS:
                 continue
 
             prima = mem.rss
@@ -1147,27 +1179,73 @@ def ha_defender_scan_tuning_attivo() -> bool:
 
 _GAME_PATH_MARKERS = (
     "\\steamapps\\common\\",
+    "\\steamlibrary\\",
     "\\epic games\\",
     "\\gog galaxy\\games\\",
     "\\xboxgames\\",
     "\\ea games\\",
     "\\ubisoft game launcher\\games\\",
+    "\\ubisoft\\",
+    "\\riot games\\",
+    "\\battle.net\\",
+    "\\games\\",
+)
+_ANTICHEAT_SUBSTRINGS = (
+    "vgc", "vgtray", "riotclient", "easyanticheat", "battleye", "beservice",
+    "faceit", "punkbuster", "anticheat",
 )
 _GAME_EXCLUDE_SUBSTRINGS = (
-    "vgc", "vgtray", "riotclient", "easyanticheat", "battleye", "beservice",
-    "faceit", "punkbuster", "anticheat", "crashhandler", "crashreport",
+    *_ANTICHEAT_SUBSTRINGS,
+    "crashhandler", "crashreport",
     "webhelper", "launcher", "updater", "redist", "setup", "install",
     "unins", "overlay", "steamservice",
 )
+_FG_GAME_NON_GAMES = frozenset({
+    "code.exe", "devenv.exe", "pycharm64.exe", "antigravity.exe",
+    "windowsterminal.exe", "powershell.exe", "pwsh.exe", "cmd.exe",
+    "python.exe", "pythonw.exe", "taskmgr.exe", "mmc.exe",
+    *SAFE_TO_CLOSE,
+    *GAMING_THROTTLE_PROCESSES,
+})
 _BOOSTED_GAME_PIDS: dict[int, str] = {}
+_DYNAMIC_THROTTLED_PIDS: dict[int, int] = {}
+_FG_MIN_RSS_BYTES = 400 * 1024 * 1024
+
+
+def _finestra_foreground_fullscreen_pid() -> int:
+    """Restituisce il PID in primo piano se occupa >= 90% dello schermo primario, altrimenti 0."""
+    if os.name != "nt":
+        return 0
+    try:
+        user32 = ctypes.windll.user32
+        hwnd = user32.GetForegroundWindow()
+        if not hwnd:
+            return 0
+        rect = wintypes.RECT()
+        if not user32.GetWindowRect(hwnd, ctypes.byref(rect)):
+            return 0
+        scr_w = int(user32.GetSystemMetrics(0) or 0)
+        scr_h = int(user32.GetSystemMetrics(1) or 0)
+        if scr_w <= 0 or scr_h <= 0:
+            return 0
+        win_w = rect.right - rect.left
+        win_h = rect.bottom - rect.top
+        if win_w < int(scr_w * 0.9) or win_h < int(scr_h * 0.9):
+            return 0
+        pid = wintypes.DWORD(0)
+        user32.GetWindowThreadProcessId(hwnd, ctypes.byref(pid))
+        return int(pid.value)
+    except Exception:
+        return 0
 
 
 def rileva_processi_gioco_attivi() -> list[dict]:
-    """Rileva processi di gioco attivi (lista nota o cartelle store giochi) escludendo anti-cheat e helper."""
+    """Rileva processi di gioco attivi (lista nota, cartelle store o finestra fullscreen pesante) escludendo anti-cheat e helper."""
     trovati: list[dict] = []
     my_pid = os.getpid()
+    fg_fs_pid = _finestra_foreground_fullscreen_pid()
     esclusi = PROTECTED_PROCESSES | _WORKING_SET_SKIP_PROCS
-    for proc in psutil.process_iter(["pid", "name", "exe"]):
+    for proc in psutil.process_iter(["pid", "name", "exe", "memory_info"]):
         try:
             pid = proc.info.get("pid")
             nome = (proc.info.get("name") or "").strip()
@@ -1178,15 +1256,29 @@ def rileva_processi_gioco_attivi() -> list[dict]:
             if nl in esclusi or any(sub in nl for sub in _GAME_EXCLUDE_SUBSTRINGS):
                 continue
             exe_low = exe.lower()
-            if nl in KNOWN_GAME_PROCESSES or (exe_low and any(m in exe_low for m in _GAME_PATH_MARKERS)):
+            mem = proc.info.get("memory_info")
+            rss = getattr(mem, "rss", 0) if mem else 0
+            is_known = nl in KNOWN_GAME_PROCESSES or (exe_low and any(m in exe_low for m in _GAME_PATH_MARKERS))
+            is_fg_game = bool(fg_fs_pid and pid == fg_fs_pid and nl not in _FG_GAME_NON_GAMES and rss >= _FG_MIN_RSS_BYTES)
+            if is_known or is_fg_game:
                 trovati.append({"pid": int(pid), "name": nome, "exe": exe})
         except (psutil.NoSuchProcess, psutil.AccessDenied):
             continue
     return trovati
 
 
+def _imposta_ionice_sicuro(proc, level) -> None:
+    """Imposta la priorità I/O di un processo psutil ignorando errori se non supportato."""
+    if level is None:
+        return
+    try:
+        proc.ionice(level)
+    except Exception:
+        pass
+
+
 def applica_boost_processi_gioco(attiva: bool = True) -> dict:
-    """Imposta priorità CPU HIGH + EcoQoS OFF ai giochi attivi (o ripristina a NORMAL in Balance)."""
+    """Imposta priorità CPU HIGH + I/O HIGH + EcoQoS OFF ai giochi attivi (o ripristina a NORMAL in Balance)."""
     if os.name != "nt":
         return {"nuovi": [], "attivi": [], "ripristinati": 0, "messaggio": ""}
 
@@ -1199,6 +1291,7 @@ def applica_boost_processi_gioco(attiva: bool = True) -> dict:
 
         nuovi: list[str] = []
         attivi: list[str] = []
+        io_high = getattr(psutil, "IOPRIO_HIGH", None)
         for g in giochi:
             pid = g["pid"]
             nome = g["name"]
@@ -1206,7 +1299,9 @@ def applica_boost_processi_gioco(attiva: bool = True) -> dict:
             if pid in _BOOSTED_GAME_PIDS:
                 continue
             try:
-                psutil.Process(pid).nice(psutil.HIGH_PRIORITY_CLASS)
+                proc = psutil.Process(pid)
+                proc.nice(psutil.HIGH_PRIORITY_CLASS)
+                _imposta_ionice_sicuro(proc, io_high)
                 imposta_efficiency_mode_processo(pid, abilita=False)
                 _BOOSTED_GAME_PIDS[pid] = nome
                 nuovi.append(nome)
@@ -1214,22 +1309,100 @@ def applica_boost_processi_gioco(attiva: bool = True) -> dict:
                 continue
 
         msg = (
-            f"Auto-Game Boost attivo (CPU HIGH + EcoQoS OFF): {', '.join(sorted(set(nuovi)))} ●."
+            f"Auto-Game Boost attivo (CPU HIGH + I/O HIGH + EcoQoS OFF): {', '.join(sorted(set(nuovi)))} ●."
             if nuovi
             else ""
         )
         return {"nuovi": nuovi, "attivi": attivi, "ripristinati": 0, "messaggio": msg}
 
     ripristinati = 0
+    io_norm = getattr(psutil, "IOPRIO_NORMAL", None)
     for pid in list(_BOOSTED_GAME_PIDS):
         try:
-            psutil.Process(pid).nice(psutil.NORMAL_PRIORITY_CLASS)
+            proc = psutil.Process(pid)
+            proc.nice(psutil.NORMAL_PRIORITY_CLASS)
+            _imposta_ionice_sicuro(proc, io_norm)
             ripristinati += 1
         except (psutil.NoSuchProcess, psutil.AccessDenied, OSError):
             pass
     _BOOSTED_GAME_PIDS.clear()
     msg = f"Auto-Game Boost ripristinato su {ripristinati} processi gioco ○." if ripristinati else ""
     return {"nuovi": [], "attivi": [], "ripristinati": ripristinati, "messaggio": msg}
+
+
+def _ripristina_cpu_background_dinamico() -> dict:
+    """Ripristina priorità CPU, I/O ed EcoQoS dei processi limitati dinamicamente."""
+    ripristinati = 0
+    io_norm = getattr(psutil, "IOPRIO_NORMAL", None)
+    for pid, orig_nice in list(_DYNAMIC_THROTTLED_PIDS.items()):
+        try:
+            proc = psutil.Process(pid)
+            proc.nice(orig_nice)
+            _imposta_ionice_sicuro(proc, io_norm)
+            imposta_efficiency_mode_processo(pid, abilita=False)
+            ripristinati += 1
+        except (psutil.NoSuchProcess, psutil.AccessDenied, OSError):
+            pass
+    _DYNAMIC_THROTTLED_PIDS.clear()
+    msg = f"Priorità dinamica ripristinata su {ripristinati} processi background ○." if ripristinati else ""
+    return {"ripristinati": ripristinati, "messaggio": msg}
+
+
+def ottimizza_cpu_background_dinamico(
+    attiva: bool = True,
+    min_cpu_pct: float = 2.0,
+    min_rss_mb: int = 150,
+) -> dict:
+    """Limita dinamicamente (BELOW_NORMAL + I/O Low + EcoQoS) processi background che consumano CPU o RAM durante Gaming Mode."""
+    if os.name != "nt":
+        return {"nuovi": [], "totale": 0, "ripristinati": 0, "messaggio": ""}
+    if not attiva:
+        return _ripristina_cpu_background_dinamico()
+
+    my_pid = os.getpid()
+    fg_pid = _pid_finestra_attiva()
+    min_bytes = max(1, int(min_rss_mb)) * 1024 * 1024
+    esclusi = PROTECTED_PROCESSES | _WORKING_SET_SKIP_PROCS | KNOWN_GAME_PROCESSES
+    io_low = getattr(psutil, "IOPRIO_LOW", None)
+    nuovi: list[str] = []
+
+    for stale_pid in list(_DYNAMIC_THROTTLED_PIDS):
+        if not psutil.pid_exists(stale_pid):
+            _DYNAMIC_THROTTLED_PIDS.pop(stale_pid, None)
+
+    for proc in psutil.process_iter(["pid", "name", "cpu_percent", "memory_info"]):
+        try:
+            pid = proc.info.get("pid")
+            nome = (proc.info.get("name") or "").strip()
+            if not isinstance(pid, int) or pid <= 4 or pid in (my_pid, fg_pid):
+                continue
+            if pid in _BOOSTED_GAME_PIDS or pid in _DYNAMIC_THROTTLED_PIDS or not nome:
+                continue
+            nl = nome.lower()
+            if nl in esclusi or any(sub in nl for sub in _ANTICHEAT_SUBSTRINGS):
+                continue
+            cpu_val = float(proc.info.get("cpu_percent") or 0.0)
+            mem = proc.info.get("memory_info")
+            rss_val = getattr(mem, "rss", 0) if mem else 0
+            if cpu_val < min_cpu_pct and rss_val < min_bytes:
+                continue
+
+            p_obj = psutil.Process(pid)
+            orig_nice = p_obj.nice()
+            p_obj.nice(psutil.BELOW_NORMAL_PRIORITY_CLASS)
+            _imposta_ionice_sicuro(p_obj, io_low)
+            imposta_efficiency_mode_processo(pid, abilita=True)
+            _DYNAMIC_THROTTLED_PIDS[pid] = orig_nice
+            nuovi.append(nome)
+        except (psutil.NoSuchProcess, psutil.AccessDenied, OSError):
+            continue
+
+    msg = (
+        f"Throttle dinamico CPU/I-O/EcoQoS applicato a: {', '.join(sorted(set(nuovi)))}."
+        if nuovi
+        else ""
+    )
+    return {"nuovi": nuovi, "totale": len(_DYNAMIC_THROTTLED_PIDS), "ripristinati": 0, "messaggio": msg}
 
 
 def ripristina_defender_scan_tuning() -> str:

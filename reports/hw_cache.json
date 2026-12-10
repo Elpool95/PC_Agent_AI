@@ -83,5 +83,7 @@
       "bus": "SATA",
       "health_win": "Healthy"
     }
-  }
+  },
+  "ram_total_bytes": 25700110336,
+  "boot_time": 1796886883
 }

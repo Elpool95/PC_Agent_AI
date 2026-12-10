@@ -235,6 +235,8 @@ def test_piano_energetico_e_modalita(tmp_path):
          patch("modules.tools.applica_tuning_nvidia_gaming", return_value={"applicato": False, "messaggio": ""}), \
          patch("modules.tools.attiva_game_mode_windows", return_value=None), \
          patch("modules.tools.applica_boost_processi_gioco", return_value={"processi": [], "nuovi": [], "messaggio": ""}), \
+         patch("modules.tools.ottimizza_cpu_background_dinamico", return_value={"nuovi": [], "totale": 0, "messaggio": ""}), \
+         patch("modules.tools.e_amministratore", return_value=False), \
          patch("modules.tools.imposta_timer_resolution_gaming", return_value={"attivo": True, "ms": 0.5, "messaggio": "Timer Resolution Windows (stile ISLC): 0.50 ms attivata (zero UAC)."}), \
          patch("modules.tools.avvia_guardiano_islc", return_value=False), \
          patch("modules.tools.imposta_priorita_processo_corrente", return_value=True) as mock_prio, \
@@ -261,6 +263,7 @@ def test_piano_energetico_e_modalita(tmp_path):
          patch("modules.tools.ripristina_tuning_nvidia_gaming", return_value=""), \
          patch("modules.tools.ripristina_game_mode_windows", return_value=None), \
          patch("modules.tools.applica_boost_processi_gioco", return_value={"processi": [], "nuovi": [], "messaggio": ""}), \
+         patch("modules.tools.ottimizza_cpu_background_dinamico", return_value={"ripristinati": 0, "messaggio": ""}), \
          patch("modules.tools.imposta_timer_resolution_gaming", return_value={"attivo": False, "ms": 15.63, "messaggio": " Timer Resolution ripristinata (15.63 ms)."}), \
          patch("modules.tools.ferma_guardiano_islc"), \
          patch("modules.tools.imposta_priorita_processo_corrente", return_value=True) as mock_prio2:
@@ -276,8 +279,17 @@ def test_gaming_tuning_powercfg_and_dast():
     valid_guid = "11111111-1111-1111-1111-111111111111"
     with patch("subprocess.run", return_value=SimpleNamespace(returncode=0)) as mock_run:
         res = tools._ottimizza_piano_gaming(valid_guid)
-    assert res == ["USB Suspend OFF", "PCIe Power Mgmt OFF", "Disk Standby OFF", "CPU Core Unpark 100%"]
-    assert mock_run.call_count == 4
+    assert res == [
+        "USB Suspend OFF",
+        "PCIe Power Mgmt OFF",
+        "Disk Standby OFF",
+        "CPU Core Unpark 100%",
+        "CPU Min State 100%",
+        "CPU Max State 100%",
+        "CPU Boost Aggressive",
+        "Active Cooling",
+    ]
+    assert mock_run.call_count == 8
 
     # DAST: GUID malformato o con metacaratteri shell bloccato
     with patch("subprocess.run") as mock_bad:
@@ -572,6 +584,8 @@ def test_snapshot_persistente_piano_personalizzato(tmp_path):
          patch("modules.tools.applica_tuning_nvidia_gaming", return_value={"applicato": False, "messaggio": ""}), \
          patch("modules.tools.attiva_game_mode_windows", return_value=None), \
          patch("modules.tools.applica_boost_processi_gioco", return_value={"processi": [], "nuovi": [], "messaggio": ""}), \
+         patch("modules.tools.ottimizza_cpu_background_dinamico", return_value={"nuovi": [], "totale": 0, "messaggio": ""}), \
+         patch("modules.tools.e_amministratore", return_value=False), \
          patch("modules.tools.imposta_timer_resolution_gaming", return_value={"attivo": True, "ms": 0.5, "messaggio": ""}), \
          patch("modules.tools.avvia_guardiano_islc", return_value=False), \
          patch("modules.tools.imposta_priorita_processo_corrente", return_value=True), \
@@ -610,6 +624,8 @@ def test_diagnostica_pre_partita_ok_e_avvisi():
          patch("modules.tools.info_rete_attiva", return_value={"nome": "Ethernet", "ip": "192.168.1.2", "link_mbps": 1000}), \
          patch("modules.tools.misura_ping", return_value={"ms": 14, "stato": "14 ms"}), \
          patch("psutil.disk_usage", return_value=SimpleNamespace(percent=50.0, free=200 * 1024**3)), \
+         patch("psutil.virtual_memory", return_value=SimpleNamespace(percent=50.0)), \
+         patch("modules.tools.stato_ram_windows_lite", return_value={"attivo": True}), \
          patch("modules.tools.monitora_gpu", return_value={"temperatura_num": 40, "temperatura_c": "40°C", "gpu": "NVIDIA GeForce RTX 3070", "vram_totale_mb": "8192"}), \
          patch("modules.tools.leggi_sensori_cpu", return_value={"temperatura_c": "42,0 °C"}), \
          patch("modules.tools.leggi_max_processor_state_ac_win32", return_value=100), \
@@ -634,6 +650,8 @@ def test_diagnostica_pre_partita_ok_e_avvisi():
          patch("modules.tools.info_rete_attiva", return_value={"nome": "Wi-Fi", "ip": "192.168.1.5", "link_mbps": 300}), \
          patch("modules.tools.misura_ping", return_value={"ms": 85, "stato": "85 ms"}), \
          patch("psutil.disk_usage", return_value=SimpleNamespace(percent=95.0, free=10 * 1024**3)), \
+         patch("psutil.virtual_memory", return_value=SimpleNamespace(percent=88.0)), \
+         patch("modules.tools.stato_ram_windows_lite", return_value={"attivo": False}), \
          patch("modules.tools.monitora_gpu", return_value={"temperatura_num": 78, "temperatura_c": "78°C", "gpu": "NVIDIA GeForce RTX 3070", "vram_totale_mb": "8192"}), \
          patch("modules.tools.leggi_sensori_cpu", return_value={"temperatura_c": "80,5 °C"}), \
          patch("modules.tools.leggi_max_processor_state_ac_win32", return_value=100), \
@@ -641,7 +659,8 @@ def test_diagnostica_pre_partita_ok_e_avvisi():
          patch("modules.tools.info_monitor_principale", return_value=mon_dldsr_ok):
         res_warn = tools.diagnostica_pre_partita(ram_slow, dischi_hdd)
     assert res_warn["ok"] is False
-    assert len(res_warn["avvisi"]) == 14
+    assert len(res_warn["avvisi"]) == 15
+    assert res_warn["consiglia_ram_lite"] is True
     assert res_warn["standby_alta"] is True
     assert "Standby List RAM" in res_warn["testo"]
     assert res_warn["vbs_hvci_attivo"] is True
@@ -1778,6 +1797,8 @@ def test_state_store_nvml_driver_powrprof_e_diagnostica_extra(tmp_path):
          patch("modules.tools.info_rete_attiva", return_value={"nome": "Ethernet", "ip": "192.168.1.2", "link_mbps": 1000}), \
          patch("modules.tools.misura_ping", return_value={"ms": 14, "stato": "14 ms"}), \
          patch("psutil.disk_usage", return_value=SimpleNamespace(percent=50.0, free=200 * 1024**3)), \
+         patch("psutil.virtual_memory", return_value=SimpleNamespace(percent=50.0)), \
+         patch("modules.tools.stato_ram_windows_lite", return_value={"attivo": True}), \
          patch("modules.tools.monitora_gpu", return_value={"temperatura_num": 40, "temperatura_c": "40°C", "gpu": "NVIDIA GeForce RTX 3070", "vram_totale_mb": "8192"}), \
          patch("modules.tools.leggi_sensori_cpu", return_value={"temperatura_c": "42,0 °C"}), \
          patch("modules.tools.leggi_max_processor_state_ac_win32", return_value=99), \

@@ -80,5 +80,5 @@ PC_Agent_AI/
 ### 4. Interfaccia Grafica (`modules/agent_win11.py` + `modules/settings_dialog.py`)
 
 - Finestra `850x695` (minima `780x600`) con `footer_frame` e `input_frame` ancorati in basso (`side=tk.BOTTOM`) così da restare sempre visibili.
-- Griglia dinamica per i dischi con diffing UI su `_RichTelemetryRow` e badge Gaming per evitare ridisegni superflui, oltre a guardia anti doppio-click e chunk coalescing sullo streaming AI.
-- Inizializzazione non bloccante di `GeminiAgent` e telemetria Eco/Auto-Game Boost attiva anche quando minimizzata nella System Tray.
+- Griglia dinamica per i dischi con diffing UI su `_RichTelemetryRow` e badge Gaming per evitare ridisegni superflui, indicatore persistente `🛡 Admin` (verde se Admin, spento se Standard) con auto-elevazione UAC sicura all'avvio (`eleva_avvio_admin_se_necessario`), guardia anti doppio-click e chunk coalescing sullo streaming AI.
+- Inizializzazione non bloccante di `GeminiAgent` e telemetria Eco/Auto-Game Boost + throttle dinamico CPU/RAM attivo anche quando minimizzata nella System Tray.

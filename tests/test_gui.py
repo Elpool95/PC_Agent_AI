@@ -877,6 +877,17 @@ def test_gui_admin_zero_uac_e_bonifica_lhm(gui_app):
     mock_bon.assert_called_once()
     assert "Admin (Zero UAC)" in app.lbl_footer.cget("text")
     assert "Bonifica LHM test OK" in app.chat_area.get("1.0", tk.END)
+    assert app.btn_admin is not None
+    assert app.btn_admin.cget("bg") == "#2e7d32"
+    assert "Admin" in app.btn_admin.cget("text")
+
+    # 3b. Click su Admin quando già Admin vs Standard + stato spento in Utente Standard
+    with patch("modules.tools.e_amministratore", return_value=True):
+        assert app._on_click_admin() is True
+    assert "già in esecuzione con privilegi di Amministratore" in app.chat_area.get("1.0", tk.END)
+    app._aggiorna_stato_btn_admin(False)
+    root.update()
+    assert app.btn_admin.cget("bg") == "#2d2d30"
 
     # 4. riavvia_come_admin: annullato e confermato
     with patch("ctypes.windll.shell32.ShellExecuteW", return_value=5):
@@ -1049,6 +1060,32 @@ def test_gui_ottimizzazioni_diff_streaming_placeholder_e_azione_unica(gui_app):
         root.update()
     txt_b = app.chat_area.get("1.0", tk.END)
     assert "LHM Bloccato" in txt_b and "HAGS ON" in txt_b
+
+
+def test_eleva_avvio_admin_se_necessario():
+    from modules import agent_win11
+
+    with patch("modules.tools.e_amministratore", return_value=True), \
+         patch("ctypes.windll.shell32.ShellExecuteW") as mock_uac:
+        assert agent_win11.eleva_avvio_admin_se_necessario([]) is False
+        mock_uac.assert_not_called()
+
+    with patch("modules.tools.e_amministratore", return_value=False), \
+         patch("ctypes.windll.shell32.ShellExecuteW") as mock_uac:
+        assert agent_win11.eleva_avvio_admin_se_necessario(["--no-admin-auto"]) is False
+        mock_uac.assert_not_called()
+
+    with patch("modules.tools.e_amministratore", return_value=False), \
+         patch("ctypes.windll.shell32.ShellExecuteW", return_value=42) as mock_uac:
+        assert agent_win11.eleva_avvio_admin_se_necessario(["--minimized"]) is True
+        args_uac = mock_uac.call_args[0]
+        assert args_uac[1] == "runas"
+        assert "--minimized" in args_uac[3]
+        assert "--no-admin-auto" in args_uac[3]
+
+    with patch("modules.tools.e_amministratore", return_value=False), \
+         patch("ctypes.windll.shell32.ShellExecuteW", return_value=5):
+        assert agent_win11.eleva_avvio_admin_se_necessario([]) is False
 
 
 

@@ -106,6 +106,7 @@ from modules.win_gaming_tuning import (
     ha_defender_scan_tuning_attivo,
     rileva_processi_gioco_attivi,
     applica_boost_processi_gioco,
+    ottimizza_cpu_background_dinamico,
 )
 
 def _trova_nvidia_smi() -> str:
@@ -929,6 +930,10 @@ _POWERCFG_GAMING_TWEAKS = (
     ("PCIe Power Mgmt OFF", "501a4d13-42af-4429-9fd1-a8218c268e20", "ee12f906-d277-404b-b6da-e5fa1a576df5", "0"),
     ("Disk Standby OFF", "0012ee47-9041-4b5d-9b77-535fba8b1442", "6738e2c4-e8a5-4a42-b16a-e040e769756e", "0"),
     ("CPU Core Unpark 100%", "54533251-82be-4824-96c1-47b60b740d00", "0cc5b647-c1df-4637-891a-dec35c318583", "100"),
+    ("CPU Min State 100%", "54533251-82be-4824-96c1-47b60b740d00", "893dee8e-2bef-41e0-89c6-b55d0929964c", "100"),
+    ("CPU Max State 100%", "54533251-82be-4824-96c1-47b60b740d00", "bc5038f7-23e0-4960-96da-33abaf5935ec", "100"),
+    ("CPU Boost Aggressive", "54533251-82be-4824-96c1-47b60b740d00", "be337238-0d82-4146-a960-4f3749d470c7", "2"),
+    ("Active Cooling", "54533251-82be-4824-96c1-47b60b740d00", "94d3a615-a995-4ac5-82bf-8722f5b41aa8", "1"),
 )
 
 _GAMING_REG_SETTINGS = (
@@ -1324,8 +1329,9 @@ def disattiva_fps_cap_gaming() -> dict:
 
 
 def imposta_priorita_background_gaming(bassa: bool) -> list[str]:
-    """Abbassa a BELOW_NORMAL + Windows 11 Efficiency Mode EcoQoS (o ripristina a NORMAL) i processi background in GAMING_THROTTLE_PROCESSES senza chiuderli."""
+    """Abbassa a BELOW_NORMAL + I/O Low + Windows 11 Efficiency Mode EcoQoS (o ripristina a NORMAL) i processi background in GAMING_THROTTLE_PROCESSES senza chiuderli."""
     target = psutil.BELOW_NORMAL_PRIORITY_CLASS if bassa else psutil.NORMAL_PRIORITY_CLASS
+    io_target = getattr(psutil, "IOPRIO_LOW" if bassa else "IOPRIO_NORMAL", None)
     esclusi = _PROCESSI_SISTEMA_PROTETTI | _ANTICHEAT_MAI_TOCCARE
     modificati = set()
     for p in psutil.process_iter(['pid', 'name']):
@@ -1338,6 +1344,11 @@ def imposta_priorita_background_gaming(bassa: bool) -> list[str]:
                 continue
             if nome_lower in GAMING_THROTTLE_PROCESSES:
                 p.nice(target)
+                if io_target is not None:
+                    try:
+                        p.ionice(io_target)
+                    except Exception:
+                        pass
                 pid = p.info.get('pid') or getattr(p, 'pid', 0)
                 if pid:
                     imposta_efficiency_mode_processo(pid, abilita=bassa)
@@ -1422,6 +1433,7 @@ def avvia_guardiano_islc() -> bool:
         is_admin_fn=e_amministratore,
         leggi_fn=leggi_memoria_standby,
         svuota_fn=_svuota_standby_list_in_process,
+        trim_bg_fn=riduci_working_set_background,
     )
 
 
@@ -1522,9 +1534,18 @@ def _attiva_modalita_prestazioni_tx() -> str:
     fps_cap = applica_fps_cap_gaming()
     nv_tuning = applica_tuning_nvidia_gaming()
     timer_res = imposta_timer_resolution_gaming(True)
+    standby_auto_msg = ""
+    if e_amministratore():
+        mem_sb_now = leggi_memoria_standby()
+        sb_now = mem_sb_now.get("standby_mb")
+        if sb_now is not None and sb_now >= 512:
+            res_sb = pulisci_standby_list_ram(consenti_uac=False)
+            if res_sb.get("eseguito") and res_sb.get("messaggio"):
+                standby_auto_msg = res_sb["messaggio"]
     islc_guard = avvia_guardiano_islc()
     imposta_priorita_processo_corrente(True)
     throttled = imposta_priorita_background_gaming(True)
+    dyn_throttle = ottimizza_cpu_background_dinamico(True)
     auto_boost = (
         applica_boost_processi_gioco(True)
         if bool(getattr(_cfg_mod, "GAMING_AUTO_GAME_BOOST", GAMING_AUTO_GAME_BOOST))
@@ -1583,6 +1604,8 @@ def _attiva_modalita_prestazioni_tx() -> str:
         righe.append(nv_tuning["messaggio"])
     if timer_res.get("messaggio"):
         righe.append(timer_res["messaggio"])
+    if standby_auto_msg:
+        righe.append(standby_auto_msg)
     if islc_guard:
         righe.append(
             f"Guardiano Standby RAM (ISLC) attivo: svuotamento automatico se Standby >= {ISLC_STANDBY_THRESHOLD_MB} MB "
@@ -1597,6 +1620,8 @@ def _attiva_modalita_prestazioni_tx() -> str:
         righe.append(f"App background mantenute in EcoQoS + BELOW_NORMAL: {', '.join(throttled_safe)}.")
     if throttled:
         righe.append(f"Priorità CPU ridotta (BELOW_NORMAL): {', '.join(throttled)}.")
+    if dyn_throttle.get("messaggio"):
+        righe.append(dyn_throttle["messaggio"])
     if auto_boost.get("messaggio"):
         righe.append(auto_boost["messaggio"])
     righe.append(
@@ -1631,6 +1656,7 @@ def _ripristina_modalita_bilanciata_tx() -> str:
     ferma_guardiano_islc()
     imposta_priorita_processo_corrente(False)
     imposta_priorita_background_gaming(False)
+    ottimizza_cpu_background_dinamico(False)
     _throttle_safe_background_apps(False)
     boost_rest = applica_boost_processi_gioco(False)
     extra_boost = f" {boost_rest['messaggio']}" if boost_rest.get("messaggio") else ""
@@ -2686,6 +2712,18 @@ def diagnostica_pre_partita(ram_info: dict | None = None, dischi_info: dict | No
             "svuotarla (stile ISLC) riduce micro-stutter durante il gioco."
         )
 
+    ram_now = psutil.virtual_memory()
+    ram_pct = float(getattr(ram_now, "percent", 0.0) or 0.0)
+    ram_crit_thr = int(getattr(_cfg_mod, "RAM_CRIT", 85))
+    lite_st = stato_ram_windows_lite()
+    ram_lite_attivo = bool(lite_st.get("attivo", False))
+    if ram_pct >= ram_crit_thr:
+        avvisi.append(
+            f"Utilizzo RAM critico prima del gioco ({ram_pct:.0f}%): "
+            "attiva 'RAM & Windows Lite' o chiudi app pesanti in background."
+        )
+    consiglia_ram_lite = (ram_pct >= 75.0 or bool(standby_alta)) and not ram_lite_attivo
+
     # 6. Bilanciamento CPU-bound / DLDSR su GPU NVIDIA RTX con margine di risoluzione
     consiglia_dldsr = None
     mon = info_monitor_principale()
@@ -2731,6 +2769,9 @@ def diagnostica_pre_partita(ram_info: dict | None = None, dischi_info: dict | No
         "standby_mb": standby_mb,
         "free_mb": free_mb,
         "standby_alta": standby_alta,
+        "ram_percent": ram_pct,
+        "ram_lite_attivo": ram_lite_attivo,
+        "consiglia_ram_lite": consiglia_ram_lite,
     }
 
 def pulisci_file_temporanei() -> str:

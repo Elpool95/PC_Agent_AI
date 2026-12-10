@@ -272,15 +272,14 @@ class PCAgentGUI:
         )
         self.btn_settings.pack(side=tk.RIGHT, padx=4)
 
-        self.btn_admin = None
-        if not tools.e_amministratore():
-            self.btn_admin = tk.Button(
-                btn_frame, text="🛡 Admin", bg="#2d3b2d", fg="#81c784",
-                activebackground="#3b4f3b", activeforeground="#ffffff",
-                relief=tk.FLAT, padx=10, pady=5,
-                command=self.riavvia_come_admin
-            )
-            self.btn_admin.pack(side=tk.RIGHT, padx=4)
+        self.btn_admin = tk.Button(
+            btn_frame, text="🛡 Admin", bg="#2d2d30", fg="#9e9e9e",
+            activebackground="#3e3e42", activeforeground="#ffffff",
+            relief=tk.FLAT, padx=10, pady=5,
+            command=self._on_click_admin
+        )
+        self.btn_admin.pack(side=tk.RIGHT, padx=4)
+        self._aggiorna_stato_btn_admin(tools.e_amministratore())
 
         # --- BARRA INFERIORE VERSIONI SISTEMA (ancorata in basso) ---
         footer_frame = tk.Frame(root, bg="#141414", bd=1, relief=tk.SOLID)
@@ -405,11 +404,40 @@ class PCAgentGUI:
             if self.tray:
                 self.tray.stop()
 
+    def _aggiorna_stato_btn_admin(self, is_admin: bool) -> None:
+        """Aggiorna aspetto e stato del pulsante Admin (verde acceso se Admin, spento se Standard)."""
+        if self.btn_admin is None:
+            return
+        if is_admin:
+            self.btn_admin.config(
+                text="🛡 Admin ●", bg="#2e7d32", fg="#ffffff",
+                activebackground="#388e3c", activeforeground="#ffffff",
+            )
+        else:
+            self.btn_admin.config(
+                text="🛡 Admin", bg="#2d2d30", fg="#9e9e9e",
+                activebackground="#3e3e42", activeforeground="#ffffff",
+            )
+
+    def _on_click_admin(self) -> bool:
+        """Mostra lo stato se già Admin oppure avvia il riavvio elevato con UAC."""
+        if tools.e_amministratore():
+            self._aggiorna_stato_btn_admin(True)
+            self.aggiungi_testo(
+                "Sistema",
+                "PC Agent AI è già in esecuzione con privilegi di Amministratore (Zero UAC) ●.\n",
+            )
+            return True
+        return self.riavvia_come_admin()
+
     def riavvia_come_admin(self) -> bool:
         """Riavvia PC Agent AI con privilegi di Amministratore (1 solo prompt UAC per tutta la sessione)."""
+        params = "-m modules.agent_win11 --no-admin-auto"
+        if self._window_minimized:
+            params += " --minimized"
         try:
             ret = ctypes.windll.shell32.ShellExecuteW(
-                None, "runas", sys.executable, "-m modules.agent_win11", config.BASE_DIR, 1
+                None, "runas", sys.executable, params, config.BASE_DIR, 1
             )
         except Exception as exc:
             self.aggiungi_testo("Sistema", f"Impossibile avviare come Amministratore: {exc}\n")
@@ -518,7 +546,7 @@ class PCAgentGUI:
             info = tools.info_versioni_sistema()
             priv = "Admin (Zero UAC)" if is_admin else "Utente Standard"
             testo_footer = f"OS: {info['windows']}   |   Driver Grafico NVIDIA: {info['driver_gpu']}   |   {priv}"
-            self.root.after(0, lambda: self.lbl_footer.config(text=testo_footer))
+            self.root.after(0, lambda: (self.lbl_footer.config(text=testo_footer), self._aggiorna_stato_btn_admin(is_admin)))
 
             gpu_info = tools.monitora_gpu()
             self._hw_info_cache = {
@@ -916,13 +944,19 @@ class PCAgentGUI:
         return lettere_correnti, mappa_info, mappa_dischi
 
     def _gestisci_boost_background_gaming(self) -> None:
-        """Applica l'auto-boost sui processi di gioco rilevati in modalità Gaming attiva."""
+        """Applica l'auto-boost sui processi di gioco e il throttle dinamico CPU/RAM sui processi background."""
         if not (self._in_gaming_mode and bool(getattr(config, "GAMING_AUTO_GAME_BOOST", True))):
             return
         try:
             res_boost = tools.applica_boost_processi_gioco(True)
             if res_boost.get("nuovi") and res_boost.get("messaggio"):
                 self._log_sistema(f"{res_boost['messaggio']}\n")
+        except Exception:
+            pass
+        try:
+            res_dyn = tools.ottimizza_cpu_background_dinamico(True)
+            if res_dyn.get("nuovi") and res_dyn.get("messaggio"):
+                self._log_sistema(f"{res_dyn['messaggio']}\n")
         except Exception:
             pass
 
@@ -1432,6 +1466,19 @@ class PCAgentGUI:
             else:
                 self._log_sistema("VBS / Integrità della memoria (Isolamento core) lasciato attivo su scelta utente ○.\n")
 
+        if checkup.get("consiglia_ram_lite"):
+            ram_pct = checkup.get("ram_percent")
+            ram_info_str = f" (RAM al {ram_pct:.0f}%)" if isinstance(ram_pct, (int, float)) else ""
+            if self._chiedi_conferma_utente(
+                f"Rilevato consumo RAM elevato{ram_info_str} con servizi Widget/UWP/Edge Preload ancora attivi.\n\n"
+                "Vuoi attivare 'RAM & Windows Lite' (disattiva Widget, App UWP in background e preload Edge — "
+                "100% reversibile da badge/AI)?"
+            ):
+                res_lite = tools.attiva_ram_windows_lite(includi_policy_sistema=tools.e_amministratore())
+                self._log_sistema(f"{res_lite}\n")
+            else:
+                self._log_sistema("RAM & Windows Lite lasciato invariato su scelta utente ○.\n")
+
     def _raccogli_scelte_gaming_uac(self, is_admin: bool, checkup: dict) -> dict:
         """Interroga lo stato delle opzioni gaming elevate e raccoglie le conferme utente per il batch UAC."""
         scelte = {
@@ -1780,7 +1827,29 @@ class PCAgentGUI:
         self.send_btn.config(state=tk.NORMAL)
 
 
+def eleva_avvio_admin_se_necessario(argv: list[str] | None = None) -> bool:
+    """Richiede l'elevazione UAC all'avvio se l'app è lanciata da Utente Standard; False se già Admin o annullato."""
+    if os.name != "nt":
+        return False
+    args = list(sys.argv[1:] if argv is None else argv)
+    if "--no-admin-auto" in args or tools.e_amministratore():
+        return False
+    params = "-m modules.agent_win11"
+    if "--minimized" in args:
+        params += " --minimized"
+    params += " --no-admin-auto"
+    try:
+        ret = ctypes.windll.shell32.ShellExecuteW(
+            None, "runas", sys.executable, params, config.BASE_DIR, 1
+        )
+        return bool(ret > 32)
+    except Exception:
+        return False
+
+
 if __name__ == "__main__":
+    if eleva_avvio_admin_se_necessario(sys.argv[1:]):
+        sys.exit(0)
     root = tk.Tk()
     start_min_cli = True if "--minimized" in sys.argv else None
     app = PCAgentGUI(root, start_minimized=start_min_cli)

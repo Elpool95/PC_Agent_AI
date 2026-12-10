@@ -88,6 +88,8 @@ def test_attiva_ripristina_win_gaming_e_toggle_mpo(tmp_path):
         assert "CPMINCORES 100" in cmd_on
         assert "GPU Priority" in cmd_on
         assert "Win32PrioritySeparation" in cmd_on
+        assert "SystemResponsiveness" in cmd_on
+        assert "PowerThrottlingOff" in cmd_on
         assert "OverlayTestMode" in cmd_on
 
         msg_off = wgt.ripristina_win_gaming_tuning()
@@ -96,6 +98,7 @@ def test_attiva_ripristina_win_gaming_e_toggle_mpo(tmp_path):
         assert cmd_off.count('"') == 2
         assert "CPMINCORES 5" in cmd_off
         assert "Win32PrioritySeparation" in cmd_off
+        assert "SystemResponsiveness" in cmd_off
         assert "delete 'HKLM\\" in cmd_off
 
     # UAC annullato + eccezione + toggle_mpo_windows
@@ -177,11 +180,12 @@ def test_riduci_working_set_background_protegge_processi():
 
     p_prot = SimpleNamespace(info={"pid": 100, "name": "vgc.exe", "memory_info": SimpleNamespace(rss=100 * 1024 * 1024)})
     p_sys = SimpleNamespace(info={"pid": 200, "name": "explorer.exe", "memory_info": SimpleNamespace(rss=200 * 1024 * 1024)})
+    p_game = SimpleNamespace(info={"pid": 250, "name": "cs2.exe", "memory_info": SimpleNamespace(rss=2500 * 1024 * 1024)})
     p_bg = MagicMock()
     p_bg.info = {"pid": 300, "name": "somebgapp.exe", "memory_info": SimpleNamespace(rss=100 * 1024 * 1024)}
     p_bg.memory_info.return_value = SimpleNamespace(rss=40 * 1024 * 1024)
 
-    with patch("psutil.process_iter", return_value=[p_prot, p_sys, p_bg]), \
+    with patch("psutil.process_iter", return_value=[p_prot, p_sys, p_game, p_bg]), \
          patch("ctypes.windll.kernel32.OpenProcess", return_value=999) as mock_open, \
          patch("ctypes.windll.psapi.EmptyWorkingSet", return_value=1), \
          patch("ctypes.windll.kernel32.CloseHandle"):
@@ -433,6 +437,42 @@ def test_win11_timer_ignore_procthrottlemax_e_mouse_accel():
 
     max_cpu = wgt.leggi_max_processor_state_ac_win32()
     assert max_cpu is None or (isinstance(max_cpu, int) and 0 <= max_cpu <= 100)
+
+
+def test_ottimizza_cpu_background_dinamico_attiva_e_ripristina():
+    from types import SimpleNamespace
+    from unittest.mock import MagicMock
+    import psutil
+
+    wgt._DYNAMIC_THROTTLED_PIDS.clear()
+    wgt._BOOSTED_GAME_PIDS.clear()
+    p_game = SimpleNamespace(info={"pid": 1001, "name": "cs2.exe", "cpu_percent": 45.0, "memory_info": SimpleNamespace(rss=2 * 1024**3)})
+    p_prot = SimpleNamespace(info={"pid": 1002, "name": "vgc.exe", "cpu_percent": 8.0, "memory_info": SimpleNamespace(rss=50 * 1024**2)})
+    p_hog = SimpleNamespace(info={"pid": 1003, "name": "rgb_updater.exe", "cpu_percent": 6.5, "memory_info": SimpleNamespace(rss=200 * 1024**2)})
+
+    mock_hog_proc = MagicMock()
+    mock_hog_proc.nice.return_value = psutil.NORMAL_PRIORITY_CLASS
+
+    with patch.object(wgt, "_pid_finestra_attiva", return_value=0), \
+         patch("psutil.process_iter", return_value=[p_game, p_prot, p_hog]), \
+         patch("psutil.Process", return_value=mock_hog_proc) as mock_ps_proc, \
+         patch.object(wgt, "imposta_efficiency_mode_processo") as mock_eco:
+        res_on = wgt.ottimizza_cpu_background_dinamico(True)
+
+    assert res_on["nuovi"] == ["rgb_updater.exe"]
+    assert 1003 in wgt._DYNAMIC_THROTTLED_PIDS
+    mock_ps_proc.assert_called_once_with(1003)
+    mock_hog_proc.nice.assert_any_call(psutil.BELOW_NORMAL_PRIORITY_CLASS)
+    mock_eco.assert_called_once_with(1003, abilita=True)
+
+    with patch("psutil.Process", return_value=mock_hog_proc), \
+         patch.object(wgt, "imposta_efficiency_mode_processo") as mock_eco_off:
+        res_off = wgt.ottimizza_cpu_background_dinamico(False)
+
+    assert res_off["ripristinati"] == 1
+    assert wgt._DYNAMIC_THROTTLED_PIDS == {}
+    mock_hog_proc.nice.assert_any_call(psutil.NORMAL_PRIORITY_CLASS)
+    mock_eco_off.assert_called_once_with(1003, abilita=False)
 
     mouse_acc = wgt.leggi_accelerazione_mouse_windows()
     assert mouse_acc is None or isinstance(mouse_acc, bool)
