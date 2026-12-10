@@ -499,6 +499,302 @@ def pulisci_cache_mirata_c(
     }
 
 
+def _valida_lettera_disco(
+    lettera: str,
+    elenca_lettere_fn: Callable[[], list[str]] | None = None,
+) -> tuple[str | None, str]:
+    """Valida la lettera unità montata (es. 'C', 'D:') restituendo (lettera_pulita, messaggio_errore)."""
+    raw = str(lettera or "").strip()
+    if not raw:
+        return None, "Lettera di unità non valida: specificare una singola lettera di disco (es. 'C')."
+    if not re.fullmatch(r"[A-Za-z](?::(?:\\)?)?", raw):
+        return None, f"Lettera di unità non valida: '{raw}'. Specificare una singola lettera di disco (es. 'C')."
+
+    lettera_clean = raw[0].upper()
+    lettere_montate = (elenca_lettere_fn or elenca_lettere_dischi)()
+    if lettera_clean not in lettere_montate:
+        disponibili = ", ".join(lettere_montate) if lettere_montate else "nessuna"
+        return None, f"L'unità {lettera_clean}: non è presente o non è montata. Unità disponibili: {disponibili}."
+    return lettera_clean, ""
+
+
+def _esegui_defrag_elevato(
+    args: list[str],
+    parametri_uac: str,
+    etichetta_op: str,
+    is_admin: bool,
+    timeout_sec: int = 300,
+) -> str:
+    """Esegue defrag.exe direttamente se Admin (zero UAC) oppure tramite ShellExecuteW runas (1 UAC)."""
+    if is_admin:
+        try:
+            res = subprocess.run(
+                ["defrag", *args],
+                capture_output=True,
+                text=True,
+                encoding="cp850",
+                errors="ignore",
+                timeout=timeout_sec,
+                creationflags=NO_WINDOW,
+            )
+            if res.returncode == 0:
+                righe = [r.strip() for r in (res.stdout or "").splitlines() if r.strip()]
+                riepilogo = " | ".join(righe[-3:]) if righe else "Operazione completata."
+                return f"{etichetta_op} completata (Admin, zero UAC). {riepilogo}"
+            dettaglio = (res.stderr or res.stdout or "").strip() or f"codice {res.returncode}"
+            return f"Errore durante {etichetta_op}: {dettaglio}"
+        except subprocess.TimeoutExpired:
+            return f"Timeout durante {etichetta_op}."
+        except Exception as e:
+            return f"Errore durante {etichetta_op}: {e}"
+
+    try:
+        ret = ctypes.windll.shell32.ShellExecuteW(None, "runas", "defrag.exe", parametri_uac, None, 0)
+        if ret > 32:
+            return (
+                f"Richiesta UAC confermata: {etichetta_op} avviata tramite defrag.exe ({parametri_uac}). "
+                "L'operazione procederà in background."
+            )
+        return "Operazione annullata dall'utente nella finestra UAC di Windows."
+    except Exception as e:
+        return f"Errore durante l'avvio elevato ({etichetta_op}): {e}"
+
+
+def _estrai_frammentazione_pct(stdout: str) -> int | None:
+    """Estrae la percentuale di frammentazione totale dall'output di defrag /A /V (IT/EN)."""
+    for riga in (stdout or "").splitlines():
+        low = riga.lower()
+        if "framm" in low or "fragm" in low:
+            m = re.search(r"(\d+)\s*%", riga)
+            if m:
+                return int(m.group(1))
+    return None
+
+
+def _media_e_azione(info: dict) -> tuple[str, str, str]:
+    tipo = str(info.get("tipo") or "").upper()
+    bus = str(info.get("bus") or "").upper()
+    modello = str(info.get("modello") or "").strip()
+    is_ssd = tipo == "SSD" or bus == "NVME"
+    azione = "TRIM (ReTrim)" if is_ssd else ("Deframmentazione" if tipo == "HDD" else "Ottimizzazione (/O)")
+    return tipo, modello, azione
+
+
+def _analizza_singola_unita(
+    lettera_clean: str,
+    info: dict,
+    is_admin: bool,
+) -> dict:
+    tipo, modello, azione = _media_e_azione(info)
+    mod_label = modello or f"unità {lettera_clean}:"
+    if not is_admin:
+        return {
+            "ok": True,
+            "unita": lettera_clean,
+            "tipo": tipo or "N/D",
+            "modello": mod_label,
+            "azione_consigliata": azione,
+            "frammentazione_pct": None,
+            "messaggio": (
+                f"{lettera_clean}: ({mod_label}, {tipo or 'N/D'}) — Azione consigliata: {azione}. "
+                "L'analisi dettagliata della frammentazione (defrag /A) richiede privilegi Admin."
+            ),
+        }
+
+    try:
+        res = subprocess.run(
+            ["defrag", f"{lettera_clean}:", "/A", "/V"],
+            capture_output=True,
+            text=True,
+            encoding="cp850",
+            errors="ignore",
+            timeout=120,
+            creationflags=NO_WINDOW,
+        )
+        if res.returncode != 0:
+            err = (res.stderr or res.stdout or f"codice {res.returncode}").strip()
+            return {
+                "ok": False,
+                "unita": lettera_clean,
+                "tipo": tipo or "N/D",
+                "modello": mod_label,
+                "azione_consigliata": azione,
+                "frammentazione_pct": None,
+                "messaggio": f"Errore analisi {lettera_clean}: ({mod_label}): {err}",
+            }
+        pct = _estrai_frammentazione_pct(res.stdout or "")
+        pct_str = f" | Frammentazione rilevata: {pct}%" if pct is not None else ""
+        righe = [r.strip() for r in (res.stdout or "").splitlines() if r.strip()]
+        dettaglio = " | ".join(righe[-2:]) if righe else "Analisi completata."
+        return {
+            "ok": True,
+            "unita": lettera_clean,
+            "tipo": tipo or "N/D",
+            "modello": mod_label,
+            "azione_consigliata": azione,
+            "frammentazione_pct": pct,
+            "messaggio": f"{lettera_clean}: ({mod_label}, {tipo or 'N/D'}){pct_str} — Consigliato: {azione}. {dettaglio}",
+        }
+    except Exception as exc:
+        return {
+            "ok": False,
+            "unita": lettera_clean,
+            "tipo": tipo or "N/D",
+            "modello": mod_label,
+            "azione_consigliata": azione,
+            "frammentazione_pct": None,
+            "messaggio": f"Errore analisi {lettera_clean}: ({mod_label}): {exc}",
+        }
+
+
+def analizza_ottimizzazione_disco(
+    lettera: str = "C",
+    elenca_lettere_fn: Callable[[], list[str]] | None = None,
+    mappa_info_fn: Callable[[list[str]], dict] | None = None,
+    is_admin_fn: Callable[[], bool] | None = None,
+) -> dict:
+    """Analizza lo stato di frammentazione/ottimizzazione di una o tutte le unità montate."""
+    raw = str(lettera or "").strip().upper()
+    is_admin = is_admin_fn() if is_admin_fn is not None else state_store.e_amministratore()
+    if raw in ("TUTTI", "ALL", "*"):
+        lettere = (elenca_lettere_fn or elenca_lettere_dischi)()
+        if not lettere:
+            return {"ok": False, "messaggio": "Nessuna unità disco montata rilevata."}
+        info_map = (mappa_info_fn or mappa_info_dischi_fisici)(lettere)
+        dettagli = [_analizza_singola_unita(l, info_map.get(l, {}), is_admin) for l in lettere]
+        return {
+            "ok": all(d["ok"] for d in dettagli),
+            "unita": "TUTTI",
+            "dettagli": dettagli,
+            "messaggio": "\n".join(d["messaggio"] for d in dettagli),
+        }
+
+    lettera_clean, err = _valida_lettera_disco(lettera, elenca_lettere_fn=elenca_lettere_fn)
+    if not lettera_clean:
+        return {"ok": False, "unita": raw, "messaggio": err}
+    info_map = (mappa_info_fn or mappa_info_dischi_fisici)([lettera_clean])
+    return _analizza_singola_unita(lettera_clean, info_map.get(lettera_clean, {}), is_admin)
+
+
+def _ottimizza_singola_media(
+    lettera_clean: str,
+    mod: str,
+    info: dict,
+    is_admin: bool,
+    elenca_lettere_fn,
+    mappa_info_fn,
+    is_admin_fn,
+) -> str:
+    tipo = str(info.get("tipo") or "").upper()
+    bus = str(info.get("bus") or "").upper()
+    modello = info.get("modello") or f"unità {lettera_clean}:"
+    is_ssd = bool(info and (tipo == "SSD" or bus == "NVME"))
+
+    if mod == "trim":
+        return esegui_trim_ssd(
+            lettera_clean,
+            elenca_lettere_fn=elenca_lettere_fn,
+            mappa_info_fn=mappa_info_fn,
+            is_admin_fn=is_admin_fn,
+        )
+    if mod == "defrag":
+        if is_ssd:
+            return (
+                f"Operazione bloccata: l'unità {lettera_clean}: ({modello}) è un SSD/NVMe. "
+                "La deframmentazione tradizionale è sconsigliata sugli SSD: usa TRIM/ReTrim (modalita='trim' o 'auto')."
+            )
+        return _esegui_defrag_elevato(
+            [f"{lettera_clean}:", "/D", "/V"],
+            f"{lettera_clean}: /D /V",
+            f"Deframmentazione su {lettera_clean}: ({modello})",
+            is_admin,
+            timeout_sec=600,
+        )
+
+    # Modalità 'auto' media-aware
+    if is_ssd:
+        return esegui_trim_ssd(
+            lettera_clean,
+            elenca_lettere_fn=elenca_lettere_fn,
+            mappa_info_fn=mappa_info_fn,
+            is_admin_fn=is_admin_fn,
+        )
+    if tipo == "HDD":
+        return _esegui_defrag_elevato(
+            [f"{lettera_clean}:", "/D", "/V"],
+            f"{lettera_clean}: /D /V",
+            f"Deframmentazione su {lettera_clean}: ({modello})",
+            is_admin,
+            timeout_sec=600,
+        )
+    return _esegui_defrag_elevato(
+        [f"{lettera_clean}:", "/O", "/V"],
+        f"{lettera_clean}: /O /V",
+        f"Ottimizzazione disco (/O) su {lettera_clean}: ({modello})",
+        is_admin,
+        timeout_sec=600,
+    )
+
+
+def ottimizza_disco(
+    lettera: str = "C",
+    modalita: str = "auto",
+    elenca_lettere_fn: Callable[[], list[str]] | None = None,
+    mappa_info_fn: Callable[[list[str]], dict] | None = None,
+    is_admin_fn: Callable[[], bool] | None = None,
+) -> str:
+    """Ottimizza in modo sicuro dischi HDD (deframmentazione /D) o SSD (TRIM /L).
+
+    lettera: singola lettera ('C', 'D') oppure 'TUTTI'.
+    modalita: 'auto' (media-aware), 'defrag' (solo HDD), 'trim' (solo SSD) o 'analizza'.
+    """
+    mod = str(modalita or "auto").strip().lower()
+    if mod not in ("auto", "defrag", "trim", "analizza"):
+        return f"Modalità non valida: '{modalita}'. Usa 'auto', 'defrag', 'trim' oppure 'analizza'."
+    if mod == "analizza":
+        return analizza_ottimizzazione_disco(
+            lettera=lettera,
+            elenca_lettere_fn=elenca_lettere_fn,
+            mappa_info_fn=mappa_info_fn,
+            is_admin_fn=is_admin_fn,
+        )["messaggio"]
+
+    raw = str(lettera or "").strip().upper()
+    is_admin = is_admin_fn() if is_admin_fn is not None else state_store.e_amministratore()
+    if raw in ("TUTTI", "ALL", "*"):
+        lettere = (elenca_lettere_fn or elenca_lettere_dischi)()
+        if not lettere:
+            return "Nessuna unità disco montata da ottimizzare."
+        if not is_admin and mod == "auto":
+            return _esegui_defrag_elevato(
+                ["/C", "/O", "/V"],
+                "/C /O /V",
+                "Ottimizzazione automatica di tutti i dischi (/C /O)",
+                False,
+                timeout_sec=600,
+            )
+        info_map = (mappa_info_fn or mappa_info_dischi_fisici)(lettere)
+        risultati = [
+            _ottimizza_singola_media(l, mod, info_map.get(l, {}), is_admin, elenca_lettere_fn, mappa_info_fn, is_admin_fn)
+            for l in lettere
+        ]
+        return "\n".join(risultati)
+
+    lettera_clean, err = _valida_lettera_disco(lettera, elenca_lettere_fn=elenca_lettere_fn)
+    if not lettera_clean:
+        return err
+    info_map = (mappa_info_fn or mappa_info_dischi_fisici)([lettera_clean])
+    return _ottimizza_singola_media(
+        lettera_clean,
+        mod,
+        info_map.get(lettera_clean, {}),
+        is_admin,
+        elenca_lettere_fn,
+        mappa_info_fn,
+        is_admin_fn,
+    )
+
+
 def _esegui_trim_elevato_in_process(lettera_clean: str, modello: str) -> str:
     """Esegue defrag.exe /L /V direttamente quando il processo dispone già di privilegi amministrativi."""
     try:
@@ -530,17 +826,9 @@ def esegui_trim_ssd(
     is_admin_fn: Callable[[], bool] | None = None,
 ) -> str:
     """Esegue il comando TRIM (ReTrim) su un'unità SSD Windows tramite defrag.exe /L (richiede privilegi Admin o UAC)."""
-    raw = str(lettera or "").strip()
-    if not raw:
-        return "Lettera di unità non valida: specificare una singola lettera di disco (es. 'C')."
-    if not re.fullmatch(r"[A-Za-z](?::(?:\\)?)?", raw):
-        return f"Lettera di unità non valida: '{raw}'. Specificare una singola lettera di disco (es. 'C')."
-
-    lettera_clean = raw[0].upper()
-    lettere_montate = (elenca_lettere_fn or elenca_lettere_dischi)()
-    if lettera_clean not in lettere_montate:
-        disponibili = ", ".join(lettere_montate) if lettere_montate else "nessuna"
-        return f"L'unità {lettera_clean}: non è presente o non è montata. Unità disponibili: {disponibili}."
+    lettera_clean, err = _valida_lettera_disco(lettera, elenca_lettere_fn=elenca_lettere_fn)
+    if not lettera_clean:
+        return err
 
     info_dischi = (mappa_info_fn or mappa_info_dischi_fisici)([lettera_clean])
     info = info_dischi.get(lettera_clean, {})

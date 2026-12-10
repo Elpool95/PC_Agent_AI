@@ -28,7 +28,7 @@ PC_Agent_AI/
 ├── modules/
 │   ├── __init__.py
 │   ├── agent_win11.py          # GUI Tkinter (PCAgentGUI, _RichTelemetryRow)
-│   ├── ai_agent.py             # Client Google Gemini (lazy-init on-demand, 31 tool consolidati, HITL, fallback modelli)
+│   ├── ai_agent.py             # Client Google Gemini (lazy-init on-demand, 32 tool consolidati, HITL, fallback modelli)
 │   ├── hardware_ports.py       # Scanner scheda madre PnP e disabilitazione/ripristino porte e controller inutilizzati
 │   ├── installer.py            # Installer grafico/CLI (.venv, dipendenze, LHM, icona Desktop, check/download Python)
 │   ├── islc_memory.py          # Timer Resolution 0.50 ms, PDH Standby List, MemoryPurge e guardiano ISLC
@@ -37,7 +37,7 @@ PC_Agent_AI/
 │   ├── nvapi_drs.py            # Interfaccia in-process NVAPI DRS, rilevamento monitor/DLDSR e Pannello NVIDIA
 │   ├── settings_dialog.py      # Finestra modale SettingsDialog (API key + soglie + profilo Gaming Mode)
 │   ├── state_store.py          # Persistenza JSON atomica (transazione_json + os.replace) e helper privilegi/UAC
-│   ├── storage_tools.py        # Analisi dischi/cache, stato salute S.M.A.R.T. Windows+LHM e TRIM SSD
+│   ├── storage_tools.py        # Analisi dischi/cache, salute S.M.A.R.T., TRIM SSD e deframmentazione HDD media-aware
 │   ├── tools.py                # Facciata orchestratrice telemetria, Gaming Mode, servizi BG, firewall e compatibilità
 │   ├── tray.py                 # Icona nativa Windows System Tray (Shell_NotifyIconW + IPC risveglio istanza singola, zero dipendenze)
 │   └── win_gaming_tuning.py    # Ottimizzazioni Windows Gaming (MMCSS Tasks\Games, Core Parking, GameDVR, MPO, MSI Mode, EcoQoS, Win11 Timer)

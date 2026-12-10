@@ -1353,6 +1353,90 @@ def test_esegui_trim_ssd_admin_and_uac():
         assert "annullata" in res_cancel.lower()
 
 
+def test_ottimizza_disco_defrag_hdd_blocco_ssd_e_analisi():
+    disk_map = {
+        "C": {"modello": "Samsung SSD 990 1TB", "tipo": "SSD", "bus": "NVME"},
+        "D": {"modello": "WDC WD2500JS", "tipo": "HDD", "bus": "SATA"},
+        "E": {"modello": "Disco Esterno", "tipo": "", "bus": ""},
+    }
+
+    # 1. Deframmentazione HDD (D:) da Admin (defrag D: /D /V, zero UAC) + Standard (1 UAC)
+    fake_defrag_ok = SimpleNamespace(returncode=0, stdout="Frammentazione totale = 14%\nOperazione completata.", stderr="")
+    with patch("modules.tools.elenca_lettere_dischi", return_value=["C", "D", "E"]), \
+         patch("modules.tools.mappa_info_dischi_fisici", return_value=disk_map), \
+         patch("modules.tools.e_amministratore", return_value=True), \
+         patch("subprocess.run", return_value=fake_defrag_ok) as m_run:
+        res_d = tools.ottimizza_disco("D:", "defrag")
+    assert "completata" in res_d.lower()
+    assert m_run.call_args[0][0] == ["defrag", "D:", "/D", "/V"]
+
+    with patch("modules.tools.elenca_lettere_dischi", return_value=["C", "D"]), \
+         patch("modules.tools.mappa_info_dischi_fisici", return_value=disk_map), \
+         patch("modules.tools.e_amministratore", return_value=False), \
+         patch("ctypes.windll.shell32.ShellExecuteW", return_value=42) as m_uac:
+        res_uac = tools.ottimizza_disco("d", "defrag")
+    assert "uac confermata" in res_uac.lower()
+    assert m_uac.call_args[0][2] == "defrag.exe"
+    assert m_uac.call_args[0][3] == "D: /D /V"
+
+    # 2. Blocco di sicurezza su deframmentazione tradizionale verso SSD/NVMe
+    with patch("modules.tools.elenca_lettere_dischi", return_value=["C", "D"]), \
+         patch("modules.tools.mappa_info_dischi_fisici", return_value=disk_map):
+        res_blk = tools.ottimizza_disco("C", "defrag")
+    assert "bloccata" in res_blk.lower()
+    assert "ssd" in res_blk.lower()
+
+    # 3. Modalita' auto media-aware: SSD -> /L, HDD -> /D, ignoto -> /O
+    with patch("modules.tools.elenca_lettere_dischi", return_value=["C", "D", "E"]), \
+         patch("modules.tools.mappa_info_dischi_fisici", return_value=disk_map), \
+         patch("modules.tools.e_amministratore", return_value=True), \
+         patch("subprocess.run", return_value=fake_defrag_ok) as m_auto:
+        tools.ottimizza_disco("C", "auto")
+        tools.ottimizza_disco("D", "auto")
+        tools.ottimizza_disco("E", "auto")
+    cmds_auto = [c.args[0] for c in m_auto.call_args_list]
+    assert ["defrag", "C:", "/L", "/V"] in cmds_auto
+    assert ["defrag", "D:", "/D", "/V"] in cmds_auto
+    assert ["defrag", "E:", "/O", "/V"] in cmds_auto
+
+    # 4. Analisi frammentazione (Admin con parsing % vs Standard)
+    with patch("modules.tools.elenca_lettere_dischi", return_value=["C", "D"]), \
+         patch("modules.tools.mappa_info_dischi_fisici", return_value=disk_map), \
+         patch("modules.tools.e_amministratore", return_value=True), \
+         patch("subprocess.run", return_value=fake_defrag_ok) as m_ana:
+        ana = tools.analizza_ottimizzazione_disco("D")
+    assert ana["ok"] is True
+    assert ana["frammentazione_pct"] == 14
+    assert m_ana.call_args[0][0] == ["defrag", "D:", "/A", "/V"]
+
+    with patch("modules.tools.elenca_lettere_dischi", return_value=["C", "D"]), \
+         patch("modules.tools.mappa_info_dischi_fisici", return_value=disk_map), \
+         patch("modules.tools.e_amministratore", return_value=False):
+        ana_std = tools.analizza_ottimizzazione_disco("D")
+    assert "admin" in ana_std["messaggio"].lower()
+
+    # 5. TUTTI (Admin multi-disco + Standard /C /O /V 1 UAC) e guardie DAST
+    with patch("modules.tools.elenca_lettere_dischi", return_value=["C", "D"]), \
+         patch("modules.tools.mappa_info_dischi_fisici", return_value=disk_map), \
+         patch("modules.tools.e_amministratore", return_value=True), \
+         patch("subprocess.run", return_value=fake_defrag_ok) as m_all:
+        res_all = tools.ottimizza_disco("TUTTI", "auto")
+    assert "trim" in res_all.lower() and "deframmentazione" in res_all.lower()
+    assert len(m_all.call_args_list) == 2
+
+    with patch("modules.tools.elenca_lettere_dischi", return_value=["C", "D"]), \
+         patch("modules.tools.e_amministratore", return_value=False), \
+         patch("ctypes.windll.shell32.ShellExecuteW", return_value=42) as m_all_uac:
+        res_all_uac = tools.ottimizza_disco("TUTTI", "auto")
+    assert "uac confermata" in res_all_uac.lower()
+    assert m_all_uac.call_args[0][3] == "/C /O /V"
+
+    assert "modalità non valida" in tools.ottimizza_disco("C", "erase").lower()
+    assert "non valida" in tools.ottimizza_disco("C & calc", "auto").lower()
+    with patch("modules.tools.elenca_lettere_dischi", return_value=["C"]):
+        assert "non è presente" in tools.ottimizza_disco("Z", "defrag").lower()
+
+
 def test_ottimizzazione_rete_anti_jitter_e_dast(tmp_path):
     state_file = str(tmp_path / "gaming_state.json")
     valid_guid = "{12345678-1234-5678-9ABC-1234567890AB}"

@@ -3143,3 +3143,24 @@ def esegui_trim_ssd(lettera: str = "C") -> str:
         mappa_info_fn=mappa_info_dischi_fisici,
         is_admin_fn=e_amministratore,
     )
+
+
+def analizza_ottimizzazione_disco(lettera: str = "C") -> dict:
+    """Analizza lo stato di frammentazione/ottimizzazione di una o tutte le unità montate."""
+    return _storage_tools.analizza_ottimizzazione_disco(
+        lettera=lettera,
+        elenca_lettere_fn=elenca_lettere_dischi,
+        mappa_info_fn=mappa_info_dischi_fisici,
+        is_admin_fn=e_amministratore,
+    )
+
+
+def ottimizza_disco(lettera: str = "C", modalita: str = "auto") -> str:
+    """Ottimizza dischi HDD (deframmentazione /D) o SSD (TRIM /L) in modo sicuro e media-aware."""
+    return _storage_tools.ottimizza_disco(
+        lettera=lettera,
+        modalita=modalita,
+        elenca_lettere_fn=elenca_lettere_dischi,
+        mappa_info_fn=mappa_info_dischi_fisici,
+        is_admin_fn=e_amministratore,
+    )

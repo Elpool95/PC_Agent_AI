@@ -264,6 +264,28 @@ class GeminiAgent:
                 )
             return tools.scansiona_porte_inutilizzate()
 
+        def ottimizza_disco(lettera: str = "C", modalita: str = "auto") -> str | dict:
+            """Analizza o ottimizza uno o tutti i dischi Windows (deframmentazione HDD, TRIM SSD, auto media-aware). lettera: es. 'D', 'C' o 'TUTTI'; modalita: 'auto', 'defrag', 'trim' o 'analizza'."""
+            mod = str(modalita or "auto").strip().lower()
+            if mod == "analizza":
+                return tools.analizza_ottimizzazione_disco(lettera)
+            raw_l = str(lettera or "C").strip().upper()
+            target_desc = (
+                "tutti i dischi montati"
+                if raw_l in ("TUTTI", "ALL", "*")
+                else f"unità {raw_l.rstrip(':\\\\') or '?'}:"
+            )
+            op_desc = {
+                "defrag": "deframmentazione (HDD)",
+                "trim": "TRIM / ReTrim (SSD)",
+            }.get(mod, "ottimizzazione automatica media-aware (TRIM su SSD / deframmentazione su HDD)")
+            return self._esegui_con_hitl(
+                f"Eseguire {op_desc} su {target_desc}?\n{self._nota_uac()}",
+                tools.ottimizza_disco,
+                lettera=lettera,
+                modalita=modalita,
+            )
+
         return [
             tools.analizza_sistema,
             tools.leggi_sensori_cpu,
@@ -296,6 +318,7 @@ class GeminiAgent:
             gestisci_componenti_background_uwp,
             gestisci_defender_scan_tuning,
             gestisci_porte_inutilizzate,
+            ottimizza_disco,
         ]
 
     def _costruisci_config(self):
@@ -309,7 +332,7 @@ class GeminiAgent:
             f"Sei un Agent AI di ottimizzazione per {win_ver} su un PC con {cpu_nome} ({cpu_core} core), "
             f"{ram_gb} GB di RAM e {gpu_nome}. Rispondi in italiano in modo conciso e pratico. "
             "Usa gli strumenti disponibili per analizzare CPU/RAM/banchi RAM/ventole, monitorare la GPU, "
-            "controllare dischi, salute S.M.A.R.T., cache/temp (gestisci_cache_e_temp) ed eseguire TRIM sugli SSD, "
+            "controllare dischi, salute S.M.A.R.T., cache/temp (gestisci_cache_e_temp) ed eseguire analisi frammentazione, TRIM SSD o deframmentazione HDD (ottimizza_disco / esegui_trim_ssd), "
             "verificare rete, ping, jitter, processi che usano la rete, stato aggregato gaming (stato_ottimizzazioni_gaming), "
             "Net Tuning (gestisci_rete_gaming), Game Mode Windows (gestisci_game_mode_windows), Win Gaming/MPO (gestisci_win_gaming_tuning), "
             "RAM & Windows Lite / Working Set (gestisci_ram_windows_lite), componenti UWP (gestisci_componenti_background_uwp), Defender (gestisci_defender_scan_tuning) "

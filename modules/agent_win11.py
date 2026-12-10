@@ -1507,6 +1507,23 @@ class PCAgentGUI:
             for item in cache_c["cartelle"]:
                 if item["mb"] > 0:
                     righe.append(f"  - {item['nome']}: {item['mb']} MB ({item['percorso']})")
+        consigli_opt = []
+        for d in dischi:
+            lettera = str(d["unita"])[0].upper() if d.get("unita") else ""
+            s = salute_map.get(lettera, {})
+            tipo_d = str(s.get("tipo") or "").upper()
+            bus_d = str(s.get("bus") or "").upper()
+            if not lettera:
+                continue
+            if tipo_d == "SSD" or bus_d == "NVME":
+                consigli_opt.append(f"{lettera}: TRIM (SSD)")
+            elif tipo_d == "HDD":
+                consigli_opt.append(f"{lettera}: Deframmentazione (HDD)")
+        if consigli_opt:
+            righe.append(
+                "Ottimizzazione dischi consigliata (chiedi all'Agent es. 'deframmenta D:' o 'ottimizza tutti i dischi'):"
+            )
+            righe.append("  - " + " | ".join(consigli_opt))
         righe.append("")
         self.root.after(0, self.aggiungi_testo, "Sistema", "\n".join(righe))
 
