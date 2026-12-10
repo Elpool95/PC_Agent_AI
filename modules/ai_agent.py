@@ -72,9 +72,9 @@ class GeminiAgent:
 
     def _costruisci_tools(self) -> list:
         def disabilita_app_avvio(nome_app: str) -> str:
-            """Rimuove un'app dall'avvio automatico dell'utente corrente (HKCU Run) previa conferma utente."""
+            """Rimuove un'app dall'avvio automatico di Windows (utente HKCU o sistema HKLM) previa conferma utente."""
             return self._esegui_con_hitl(
-                f"Rimuovere '{nome_app}' dalle app all'avvio automatico?",
+                f"Rimuovere '{nome_app}' dalle app all'avvio automatico (HKCU/HKLM)?\n{self._nota_uac()}",
                 tools.disabilita_app_avvio,
                 nome_app,
             )

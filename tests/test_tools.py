@@ -454,6 +454,7 @@ def test_analizza_spazio_disco_and_pulisci_temp(tmp_path):
 
 
 def test_app_avvio_e_piano_eccellenti():
+    import winreg
     mock_key = MagicMock()
     mock_key.__enter__.return_value = mock_key
     with patch("winreg.OpenKey", return_value=mock_key), \
@@ -465,6 +466,51 @@ def test_app_avvio_e_piano_eccellenti():
         assert "rimossa correttamente" in tools.disabilita_app_avvio("MyApp")
     with patch("winreg.OpenKey", return_value=mock_key), patch("winreg.DeleteValue", side_effect=FileNotFoundError()):
         assert "non trovata" in tools.disabilita_app_avvio("MissingApp")
+
+    # Rimozione HKLM diretta da Admin (zero UAC) per AdobeAAMUpdater-1.0
+    def _fake_query_hklm(key_info, nome):
+        hive, subkey, _sam = key_info
+        if hive == winreg.HKEY_LOCAL_MACHINE and subkey == tools._STARTUP_RUN_SUBKEY and nome == "AdobeAAMUpdater-1.0":
+            return ('"C:\\Program Files (x86)\\Common Files\\Adobe\\OOBE\\UpdaterStartupUtility.exe"', 1)
+        raise FileNotFoundError()
+
+    def _fake_del_hklm(key_info, nome):
+        hive, subkey, _sam = key_info
+        if hive == winreg.HKEY_LOCAL_MACHINE and subkey == tools._STARTUP_RUN_SUBKEY and nome == "AdobeAAMUpdater-1.0":
+            return None
+        raise FileNotFoundError()
+
+    with patch("winreg.OpenKey") as m_open, \
+         patch("winreg.QueryValueEx", side_effect=_fake_query_hklm), \
+         patch("winreg.DeleteValue", side_effect=_fake_del_hklm):
+        m_open.side_effect = lambda h, s, r=0, sam=0: MagicMock(__enter__=lambda _s: (h, s, sam), __exit__=lambda *_a: False)
+        msg_hklm = tools.disabilita_app_avvio("AdobeAAMUpdater-1.0")
+    assert "hklm, admin zero uac" in msg_hklm.lower()
+
+    # Fallback UAC reg.exe quando HKLM restituisce PermissionError
+    def _fake_open_perm(hive, subkey, _res=0, sam=0):
+        if hive == winreg.HKEY_LOCAL_MACHINE and sam == winreg.KEY_SET_VALUE:
+            raise PermissionError("access denied")
+        return MagicMock(__enter__=lambda _s: (hive, subkey, sam), __exit__=lambda *_a: False)
+
+    with patch("winreg.OpenKey", side_effect=_fake_open_perm), \
+         patch("winreg.QueryValueEx", side_effect=_fake_query_hklm), \
+         patch("winreg.DeleteValue", side_effect=FileNotFoundError()), \
+         patch("modules.tools.esegui_comando_elevato", return_value=(True, True, "")) as m_reg:
+        msg_uac = tools.disabilita_app_avvio("AdobeAAMUpdater-1.0")
+    assert "1 uac" in msg_uac.lower()
+    m_reg.assert_called_once()
+    assert m_reg.call_args[0][0] == "reg.exe"
+    assert "/v" in m_reg.call_args[0][1]
+
+    # Guardie DAST: input vuoto, app protette (nome/comando) e metacaratteri shell
+    assert "specificare" in tools.disabilita_app_avvio("").lower()
+    assert "bloccata" in tools.disabilita_app_avvio("SecurityHealth").lower()
+    assert "bloccata" in tools.disabilita_app_avvio("Riot Vanguard").lower()
+    with patch("winreg.OpenKey", side_effect=lambda h, s, r=0, sam=0: MagicMock(__enter__=lambda _s: (h, s, sam), __exit__=lambda *_a: False)), \
+         patch("winreg.QueryValueEx", return_value=('"C:\\Program Files\\Riot Vanguard\\vgtray.exe"', 1)):
+        assert "bloccata" in tools.disabilita_app_avvio("CustomTray").lower()
+    assert "non valido" in tools._rimuovi_startup_hklm_elevato(tools._STARTUP_RUN_SUBKEY, "BadApp & calc").lower()
 
     guid = "12345678-1234-1234-1234-123456789abc"
     with patch("subprocess.check_output", return_value=f"GUID: {guid} (Prestazioni eccellenti)"):

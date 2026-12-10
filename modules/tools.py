@@ -888,17 +888,101 @@ def elenca_app_avvio() -> dict:
             pass
     return risultato
 
-def disabilita_app_avvio(nome_app: str) -> str:
-    """Rimuove un'app dall'avvio automatico dell'utente corrente (HKCU Run) usando il nome esatto."""
-    percorso = r"Software\Microsoft\Windows\CurrentVersion\Run"
+_STARTUP_RUN_SUBKEY = r"Software\Microsoft\Windows\CurrentVersion\Run"
+_STARTUP_RUN_WOW64_SUBKEY = r"Software\WOW6432Node\Microsoft\Windows\CurrentVersion\Run"
+_STARTUP_PROTECTED_NAMES = frozenset({"securityhealth", "windowsdefender", "riot vanguard", "vgc", "vgtray"})
+_STARTUP_NAME_SAFE_RE = re.compile(r"^[\w .\-()+]{1,160}$")
+
+
+def _leggi_valore_startup(hive, subkey: str, nome_app: str) -> str | None:
+    """Legge in sola lettura il comando associato a una voce Run in HKCU o HKLM."""
     try:
-        with winreg.OpenKey(winreg.HKEY_CURRENT_USER, percorso, 0, winreg.KEY_SET_VALUE) as key:
+        with winreg.OpenKey(hive, subkey, 0, winreg.KEY_READ) as key:
+            val, _ = winreg.QueryValueEx(key, nome_app)
+            return str(val) if isinstance(val, str) else None
+    except Exception:
+        return None
+
+
+def _estrai_exe_startup(valore_comando: str) -> str:
+    """Estrae il nome file dell'eseguibile principale da una riga di comando Run."""
+    txt = str(valore_comando or "").strip()
+    if not txt:
+        return ""
+    if txt.startswith('"') and '"' in txt[1:]:
+        exe_path = txt[1:].split('"', 1)[0]
+    else:
+        m = re.match(r"^(.*?\.exe)(?:\s|$)", txt, flags=re.IGNORECASE)
+        exe_path = m.group(1) if m else txt.split(None, 1)[0]
+    return os.path.basename(exe_path.strip()).lower()
+
+
+def _e_app_avvio_protetta(nome_app: str, valore_comando: str = "") -> bool:
+    """Impedisce di rimuovere dall'avvio automatico sicurezza Windows e anti-cheat/app protette."""
+    nome_low = str(nome_app or "").strip().lower()
+    protetti_exe = PROTECTED_PROCESSES | {"securityhealthsystray.exe", "msmpeng.exe"}
+    if nome_low in _STARTUP_PROTECTED_NAMES or nome_low in protetti_exe:
+        return True
+    exe_base = _estrai_exe_startup(valore_comando)
+    return bool(exe_base and exe_base in protetti_exe)
+
+
+def _rimuovi_startup_hklm_elevato(subkey: str, nome_app: str) -> str:
+    """Rimuove una voce Run da HKLM tramite reg.exe elevato con validazione stretta del nome."""
+    if not _STARTUP_NAME_SAFE_RE.fullmatch(nome_app):
+        return f"Impossibile rimuovere '{nome_app}': nome voce non valido."
+    reg_path = rf"HKLM\{subkey}"
+    args = ["delete", reg_path, "/v", nome_app, "/f"]
+    parametri = f'delete "{reg_path}" /v "{nome_app}" /f'
+    try:
+        ok, usato_uac, dettaglio = esegui_comando_elevato("reg.exe", args, parametri)
+        if ok:
+            tag = "1 UAC" if usato_uac else "Admin, zero UAC"
+            return f"'{nome_app}' rimossa correttamente dall'avvio automatico di sistema (HKLM, {tag}) ●."
+        if usato_uac:
+            return f"Rimozione di '{nome_app}' dall'avvio automatico annullata nella finestra UAC."
+        return f"Errore durante la rimozione di '{nome_app}' da HKLM: {dettaglio or 'reg.exe fallito'}"
+    except Exception as exc:
+        return f"Errore durante la rimozione di '{nome_app}' da HKLM: {exc}"
+
+
+def _tenta_rimozione_run_chiave(hive, subkey: str, nome_app: str, etichetta: str) -> tuple[bool, str]:
+    """Tenta la rimozione da una specifica chiave Run; ritorna (gestito, messaggio)."""
+    cmd_val = _leggi_valore_startup(hive, subkey, nome_app) or ""
+    if _e_app_avvio_protetta(nome_app, cmd_val):
+        return True, f"Azione bloccata: '{nome_app}' è un componente di sistema o protetto."
+    try:
+        with winreg.OpenKey(hive, subkey, 0, winreg.KEY_SET_VALUE) as key:
             winreg.DeleteValue(key, nome_app)
-        return f"'{nome_app}' rimossa correttamente dall'avvio automatico."
+        return True, f"'{nome_app}' rimossa correttamente dall'avvio automatico ({etichetta}) ●."
     except FileNotFoundError:
-        return f"'{nome_app}' non trovata tra le app utente. Se è un'app di sistema (HKLM), disattivala da Gestione Attività > App di avvio."
+        return False, ""
+    except PermissionError:
+        if hive == winreg.HKEY_LOCAL_MACHINE and cmd_val:
+            return True, _rimuovi_startup_hklm_elevato(subkey, nome_app)
+        return True, f"Permessi insufficienti per rimuovere '{nome_app}' da {etichetta}."
+
+
+def disabilita_app_avvio(nome_app: str) -> str:
+    """Rimuove un'app dall'avvio automatico Windows (HKCU o HKLM sistema) usando il nome esatto."""
+    nome_clean = str(nome_app or "").strip()
+    if not nome_clean:
+        return "Specificare il nome esatto dell'applicazione all'avvio da rimuovere."
+    if _e_app_avvio_protetta(nome_clean):
+        return f"Azione bloccata: '{nome_clean}' è un componente di sistema o protetto."
+    try:
+        gestito, msg = _tenta_rimozione_run_chiave(winreg.HKEY_CURRENT_USER, _STARTUP_RUN_SUBKEY, nome_clean, "HKCU")
+        if gestito:
+            return msg
+        for subkey in (_STARTUP_RUN_SUBKEY, _STARTUP_RUN_WOW64_SUBKEY):
+            gestito_sys, msg_sys = _tenta_rimozione_run_chiave(
+                winreg.HKEY_LOCAL_MACHINE, subkey, nome_clean, "HKLM, Admin zero UAC"
+            )
+            if gestito_sys:
+                return msg_sys
+        return f"'{nome_clean}' non trovata tra le app all'avvio automatico (HKCU/HKLM)."
     except Exception as e:
-        return f"Errore durante la rimozione di '{nome_app}': {e}"
+        return f"Errore durante la rimozione di '{nome_clean}': {e}"
 
 def _trova_o_crea_prestazioni_eccellenti() -> str | None:
     """Trova il GUID del piano 'Prestazioni eccellenti' o lo sblocca se nascosto."""
