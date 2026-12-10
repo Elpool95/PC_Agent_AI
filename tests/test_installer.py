@@ -908,29 +908,37 @@ def test_auto_upgrade_venv_e_rollback(tmp_path):
     assert up_cmd[0].endswith("pythonw.exe")
     assert "--upgrade-venv" in up_cmd and "--wait-pid" in up_cmd and "1234" in up_cmd
 
-    # 4. esegui_upgrade_venv: successo con backup rimosso + relaunch
+    # 4. esegui_upgrade_venv: successo con backup esterno in %TEMP% rimosso + relaunch
     (venv_dir / "old_marker.txt").write_text("old", encoding="utf-8")
+    fake_temp = tmp_path / "sys_temp"
+    fake_temp.mkdir()
 
     def _fake_create_venv(cmd, **_kwargs):
         os.makedirs(venv_dir / "Scripts", exist_ok=True)
         (venv_dir / "Scripts" / "pythonw.exe").write_text("", encoding="utf-8")
         return SimpleNamespace(returncode=0, stdout="", stderr="")
 
-    with patch("subprocess.run", side_effect=_fake_create_venv), \
+    with patch("tempfile.gettempdir", return_value=str(fake_temp)), \
+         patch("subprocess.run", side_effect=_fake_create_venv), \
          patch.object(installer, "step_installa_dipendenze", return_value=(True, "Deps OK")), \
          patch("subprocess.Popen") as mock_relaunch:
+        bak_atteso = installer._percorso_backup_venv(str(tmp_path))
         ok_up, _ = installer.esegui_upgrade_venv(base_dir=str(tmp_path), wait_pid=None, relaunch=True)
     assert ok_up is True
+    assert not os.path.exists(bak_atteso)
     assert not (tmp_path / ".venv.bak").exists()
     mock_relaunch.assert_called_once()
 
     # 5. esegui_upgrade_venv: rollback automatico se step_installa_dipendenze fallisce
     (venv_dir / "marker_ok.txt").write_text("keep", encoding="utf-8")
-    with patch("subprocess.run", side_effect=_fake_create_venv), \
+    with patch("tempfile.gettempdir", return_value=str(fake_temp)), \
+         patch("subprocess.run", side_effect=_fake_create_venv), \
          patch.object(installer, "step_installa_dipendenze", return_value=(False, "pip offline")):
+        bak_rb = installer._percorso_backup_venv(str(tmp_path))
         ok_rb, msg_rb = installer.esegui_upgrade_venv(base_dir=str(tmp_path), wait_pid=None, relaunch=True)
     assert ok_rb is False and "rollback" in msg_rb.lower()
     assert (venv_dir / "marker_ok.txt").exists()
+    assert not os.path.exists(bak_rb)
     assert not (tmp_path / ".venv.bak").exists()
 
     # 6. Copertura helper di discovery, version check, mismatch step_crea_venv e CLI/GUI --upgrade-venv
@@ -963,6 +971,50 @@ def test_auto_upgrade_venv_e_rollback(tmp_path):
          patch.object(installer, "esegui_upgrade_venv", return_value=(True, "OK")) as mock_cli_up:
         assert installer.main(["--upgrade-venv", "--wait-pid", "4242", "--no-relaunch"]) == 0
     mock_cli_up.assert_called_once()
+
+
+def test_protezione_venv_bak_gitignore_e_pulizia(tmp_path):
+    import stat
+
+    repo_root = os.path.dirname(os.path.dirname(__file__))
+    gitignore = (os.path.join(repo_root, ".gitignore"))
+    with open(gitignore, "r", encoding="utf-8") as f:
+        regole = [line.strip() for line in f if line.strip() and not line.strip().startswith("#")]
+    for pattern in (".venv/", ".venv.bak/", ".venv.*/", "venv.*/", "*.bak/"):
+        assert pattern in regole
+
+    # _e_dentro_venv deve bloccare anche .venv.bak\Scripts\python.exe oltre a .venv
+    bak_py = tmp_path / ".venv.bak" / "Scripts" / "python.exe"
+    bak_py.parent.mkdir(parents=True)
+    bak_py.write_text("", encoding="utf-8")
+    ext_py = tmp_path / "Python315" / "python.exe"
+    ext_py.parent.mkdir(parents=True)
+    ext_py.write_text("", encoding="utf-8")
+    assert installer._e_dentro_venv(str(bak_py), base_dir=str(tmp_path)) is True
+    assert installer._e_dentro_venv(str(ext_py), base_dir=str(tmp_path)) is False
+
+    # _percorso_backup_venv usa TEMP sullo stesso drive e .venv.bak su drive diversi
+    with patch("tempfile.gettempdir", return_value=r"C:\Temp"):
+        assert installer._percorso_backup_venv(r"C:\PC_Agent_AI").startswith(r"C:\Temp")
+        assert installer._percorso_backup_venv(r"D:\PC_Agent_AI") == r"D:\PC_Agent_AI\.venv.bak"
+
+    # _rimuovi_dir_con_retry rimuove anche file read-only
+    ro_dir = tmp_path / "ro_bak" / "Scripts"
+    ro_dir.mkdir(parents=True)
+    ro_file = ro_dir / "python.exe"
+    ro_file.write_bytes(b"MZ")
+    os.chmod(ro_file, stat.S_IREAD)
+    assert installer._rimuovi_dir_con_retry(str(tmp_path / "ro_bak"), tentativi=2) is True
+    assert not (tmp_path / "ro_bak").exists()
+
+    # pulisci_backup_venv_residuo rimuove .venv.bak solo se .venv\Scripts\python.exe esiste
+    assert installer.pulisci_backup_venv_residuo(str(tmp_path)) is False
+    assert bak_py.exists()
+    venv_py = tmp_path / ".venv" / "Scripts" / "python.exe"
+    venv_py.parent.mkdir(parents=True)
+    venv_py.write_bytes(b"MZ")
+    assert installer.pulisci_backup_venv_residuo(str(tmp_path)) is True
+    assert not (tmp_path / ".venv.bak").exists()
 
 
 def test_upgrade_venv_gui_progress_e_rollback_error(tk_root, tmp_path):

@@ -2028,6 +2028,10 @@ def avvia_applicazione_principale(argv: list[str] | None = None) -> int:
             return 0
 
     atexit.register(rilascia_istanza_singola)
+    try:
+        installer.pulisci_backup_venv_residuo(config.BASE_DIR)
+    except Exception:
+        pass
     root = tk.Tk()
     start_min_cli = True if "--minimized" in args else None
     PCAgentGUI(root, start_minimized=start_min_cli)

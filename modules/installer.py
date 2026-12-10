@@ -12,6 +12,7 @@ import json
 import os
 import re
 import shutil
+import stat
 import subprocess
 import sys
 import tempfile
@@ -296,13 +297,17 @@ def scarica_e_avvia_installer_python(
 
 
 def _e_dentro_venv(exe_path: str, base_dir: str = BASE_DIR) -> bool:
-    """Verifica se un eseguibile risiede dentro la cartella .venv del progetto."""
+    """Verifica se un eseguibile risiede in .venv o in qualsiasi cartella .venv* del progetto."""
     if not exe_path:
         return False
     try:
-        venv_root = os.path.normcase(os.path.abspath(os.path.join(base_dir, ".venv")))
+        base_norm = os.path.normcase(os.path.abspath(base_dir))
         exe_norm = os.path.normcase(os.path.abspath(exe_path))
-        return exe_norm.startswith(venv_root + os.sep) or exe_norm == venv_root
+        rel = os.path.relpath(exe_norm, base_norm)
+        if rel == ".." or rel.startswith(".." + os.sep):
+            return False
+        primo_seg = rel.split(os.sep, 1)[0]
+        return primo_seg.startswith(".venv")
     except Exception:
         return False
 
@@ -663,9 +668,9 @@ def step_crea_venv(
                 f"Rilevato cambio versione Python in .venv ({venv_ver[0]}.{venv_ver[1]} → "
                 f"{sys.version_info[0]}.{sys.version_info[1]}): ricreazione .venv..."
             )
-        shutil.rmtree(venv_dir, ignore_errors=True)
+        _rimuovi_dir_con_retry(venv_dir, tentativi=6)
     elif os.path.isdir(venv_dir) and forza_ricreazione:
-        shutil.rmtree(venv_dir, ignore_errors=True)
+        _rimuovi_dir_con_retry(venv_dir, tentativi=6)
 
     if log_cb:
         log_cb(f"Creazione ambiente virtuale con {py_cmd}...")
@@ -1805,10 +1810,62 @@ def _rinomina_con_retry(src: str, dst: str, tentativi: int = 12) -> None:
         raise ultimo_err
 
 
+def _rimuovi_readonly_e_riprova(func, path: str, _exc_info) -> None:
+    """Rimuove il flag read-only su file/cartelle protetti e ritenta la rimozione."""
+    try:
+        os.chmod(path, stat.S_IWRITE)
+        func(path)
+    except Exception:
+        pass
+
+
+def _rimuovi_dir_con_retry(percorso: str, tentativi: int = 10) -> bool:
+    """Rimuove una directory gestendo file read-only e brevi lock Windows."""
+    if not percorso or not os.path.exists(percorso):
+        return True
+    kw = (
+        {"onexc": _rimuovi_readonly_e_riprova}
+        if sys.version_info >= (3, 12)
+        else {"onerror": _rimuovi_readonly_e_riprova}
+    )
+    n_tentativi = max(1, int(tentativi))
+    for idx in range(n_tentativi):
+        try:
+            shutil.rmtree(percorso, **kw)
+        except Exception:
+            pass
+        if not os.path.exists(percorso):
+            return True
+        if idx < n_tentativi - 1:
+            time.sleep(0.25)
+    return not os.path.exists(percorso)
+
+
+def _percorso_backup_venv(base_dir: str) -> str:
+    """Restituisce un percorso di backup fuori dal repo sullo stesso drive, con fallback a .venv.bak."""
+    temp_dir = tempfile.gettempdir()
+    base_drive = os.path.splitdrive(os.path.abspath(base_dir))[0].lower()
+    temp_drive = os.path.splitdrive(os.path.abspath(temp_dir))[0].lower()
+    if base_drive and base_drive == temp_drive:
+        return os.path.join(temp_dir, f"pc_agent_ai_venv_bak_{os.getpid()}")
+    return os.path.join(base_dir, ".venv.bak")
+
+
+def pulisci_backup_venv_residuo(base_dir: str = BASE_DIR) -> bool:
+    """Rimuove eventuale .venv.bak residuo nel repository se .venv principale è integro."""
+    bak_dir = os.path.join(base_dir, ".venv.bak")
+    if not os.path.isdir(bak_dir):
+        return True
+    venv_python = os.path.join(base_dir, ".venv", "Scripts", "python.exe")
+    if not os.path.isfile(venv_python):
+        return False
+    return _rimuovi_dir_con_retry(bak_dir, tentativi=4)
+
+
 def _ripristina_backup_venv(venv_dir: str, bak_dir: str) -> None:
-    """Ripristina .venv.bak -> .venv in caso di fallimento dell'aggiornamento."""
+    """Ripristina il backup -> .venv in caso di fallimento dell'aggiornamento."""
     if os.path.isdir(venv_dir):
-        shutil.rmtree(venv_dir, ignore_errors=True)
+        _rimuovi_dir_con_retry(venv_dir, tentativi=6)
     if os.path.isdir(bak_dir):
         try:
             _rinomina_con_retry(bak_dir, venv_dir, tentativi=8)
@@ -1839,7 +1896,8 @@ def esegui_upgrade_venv(
 ) -> tuple[bool, str]:
     """Ricrea atomicamente .venv con l'interprete Python corrente, reinstalla le dipendenze e riavvia l'app."""
     venv_dir = os.path.join(base_dir, ".venv")
-    bak_dir = os.path.join(base_dir, ".venv.bak")
+    bak_dir = _percorso_backup_venv(base_dir)
+    repo_bak_dir = os.path.join(base_dir, ".venv.bak")
 
     def _prog(pct: int, msg: str) -> None:
         if progress_cb:
@@ -1851,7 +1909,12 @@ def esegui_upgrade_venv(
     _attendi_chiusura_pid(wait_pid, timeout_sec=15.0)
 
     if os.path.isdir(bak_dir):
-        shutil.rmtree(bak_dir, ignore_errors=True)
+        _rimuovi_dir_con_retry(bak_dir, tentativi=4)
+    if (
+        os.path.normcase(os.path.abspath(repo_bak_dir)) != os.path.normcase(os.path.abspath(bak_dir))
+        and os.path.isdir(repo_bak_dir)
+    ):
+        _rimuovi_dir_con_retry(repo_bak_dir, tentativi=4)
 
     ha_backup = False
     if os.path.isdir(venv_dir):
@@ -1890,7 +1953,7 @@ def esegui_upgrade_venv(
         return False, f"Installazione dipendenze fallita (rollback eseguito): {msg_deps}"
 
     if ha_backup:
-        shutil.rmtree(bak_dir, ignore_errors=True)
+        _rimuovi_dir_con_retry(bak_dir, tentativi=10)
 
     _prog(95, "Riavvio automatico di PC Agent AI...")
     if relaunch:
