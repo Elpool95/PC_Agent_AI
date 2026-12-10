@@ -6,8 +6,6 @@ description: >-
   una nuova feature, si modifica modules/ o config/, o quando Sonar segnala errori.
 ---
 
-
-
 > **PC Agent AI — Workspace Skill** | **Categoria:** Quality & Security | **Versione:** 1.0.0 | **Autore:** Elpool95
 
 ---
@@ -30,6 +28,7 @@ Procedura standard per prevenire, rilevare e correggere issue SonarQube / SonarL
    - **Security Hotspots**: verificare assenza di `shell=True`, validazione input su comandi OS/registro e timeout su chiamate di rete.
 
 3. **Verifica SAST e Coverage locale (obbligatoria)**:
+
    ```bash
    python -m py_compile config/settings.py modules/tools.py modules/ai_agent.py modules/agent_win11.py modules/installer.py modules/tray.py
    python -m bandit -r modules config -ll

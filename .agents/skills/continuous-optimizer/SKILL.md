@@ -7,8 +7,6 @@ description: >-
   cosa ottimizzare ancora, un audit di performance o miglioramenti continui del software.
 ---
 
-
-
 > **PC Agent AI — Workspace Skill** | **Categoria:** Performance & Architecture | **Versione:** 1.0.0 | **Autore:** Elpool95
 
 ---
@@ -37,11 +35,13 @@ Procedura strutturata per analizzare in modo ricorrente `PC_Agent_AI` e proporre
 ## Verifica dopo ogni ottimizzazione
 
 - Eseguire sempre il Quality Gate completo:
+
   ```bash
   python -m py_compile config/settings.py modules/tools.py modules/win_gaming_tuning.py modules/ai_agent.py modules/agent_win11.py
   python -m pytest -c config/pytest.ini --rootdir=.
   bandit -r config modules -ll
   ```
+
 - Aggiornare la documentazione tramite la skill `docs-sync`.
 
 ---

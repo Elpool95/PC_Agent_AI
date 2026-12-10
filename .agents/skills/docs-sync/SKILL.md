@@ -7,8 +7,6 @@ description: >-
   aggiornare la documentazione del progetto.
 ---
 
-
-
 > **PC Agent AI — Workspace Skill** | **Categoria:** Documentation & Governance | **Versione:** 1.0.0 | **Autore:** Elpool95
 
 ---

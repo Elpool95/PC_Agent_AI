@@ -10,6 +10,7 @@
 ## 1. Quality Gate, Test Suite & Coverage
 
 Comando eseguito:
+
 ```powershell
 python -m py_compile config/settings.py modules/tools.py modules/ai_agent.py modules/agent_win11.py
 python -m pytest -c config/pytest.ini --rootdir=.
@@ -39,6 +40,7 @@ python .agents/skills/skill-evaluator/scripts/evaluate_skills.py
 ## 2. SAST (Static Application Security Testing — Bandit AST)
 
 Analisi statica AST eseguita con **Bandit (`bandit>=1.7.0`)** su `config/` e `modules/` (`2.413` righe di codice) + verifica file tracciati su Git (`git ls-files`):
+
 ```powershell
 .\.venv\Scripts\python.exe -m bandit -r config modules -ll
 ```
@@ -94,6 +96,7 @@ Test dinamici con input malevoli e scenari di fault injection eseguiti automatic
 ## 6. SCA / CVE Audit (Dipendenze Python)
 
 Scansione eseguita sull'ambiente `.venv` contro il database ufficiale **OSV / PyPA Advisory Database (CVE & GHSA)**:
+
 ```powershell
 .\.venv\Scripts\python.exe -m pip_audit
 ```
