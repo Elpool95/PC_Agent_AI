@@ -328,7 +328,11 @@ class GeminiAgent:
     def _inizializza(self, modello: str, history=None):
         try:
             if self.client is None:
-                self.client = genai.Client(http_options=types.HttpOptions(timeout=settings.GEMINI_TIMEOUT_MS))
+                http_kwargs: dict = {"timeout": settings.GEMINI_TIMEOUT_MS}
+                retry_cls = getattr(types, "HttpRetryOptions", None)
+                if retry_cls is not None:
+                    http_kwargs["retry_options"] = retry_cls(attempts=1)
+                self.client = genai.Client(http_options=types.HttpOptions(**http_kwargs))
             if self._config_chat is None:
                 self._config_chat = self._costruisci_config()
             kwargs = {"model": modello, "config": self._config_chat}
@@ -342,9 +346,10 @@ class GeminiAgent:
             self.errore_init = str(e)
 
     _FALLBACK_ERROR_TOKENS = (
-        "503", "504", "429", "404",
-        "UNAVAILABLE", "OVERLOADED", "NOT_FOUND",
+        "500", "502", "503", "504", "429", "404",
+        "UNAVAILABLE", "OVERLOADED", "NOT_FOUND", "INTERNAL",
         "RESOURCE_EXHAUSTED", "DEADLINE_EXCEEDED",
+        "TIMED OUT", "TIMEOUT", "READERROR", "REMOTEPROTOCOLERROR", "CONNECTION RESET",
     )
 
     def _esegui_con_fallback(self, invia_fn, on_retry=None) -> str:
@@ -378,7 +383,8 @@ class GeminiAgent:
             if ok:
                 return risultato
             ultimo_errore = risultato
-            if puo_fallback and any(cod in risultato for cod in self._FALLBACK_ERROR_TOKENS):
+            err_up = str(risultato).upper()
+            if puo_fallback and any(cod in err_up for cod in self._FALLBACK_ERROR_TOKENS):
                 continue
             return f"Errore: {risultato}"
 

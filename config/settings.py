@@ -44,7 +44,7 @@ GEMINI_FALLBACK_MODELS = [
     "gemini-3.5-flash-lite",
     "gemini-3.1-flash-lite",
 ]
-GEMINI_TIMEOUT_MS = 30000
+GEMINI_TIMEOUT_MS = 15000
 
 # Soglie di allerta per la telemetria live
 CPU_WARN = 70

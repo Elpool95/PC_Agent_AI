@@ -267,3 +267,34 @@ def test_gemini_agent_lazy_defers_init_even_with_api_key(monkeypatch):
         assert ag_real.chat is not None
 
 
+def test_gemini_agent_fallback_on_read_timeout():
+    from config import settings
+    from modules import ai_agent
+
+    mock_client = MagicMock()
+    chat_timeout = MagicMock()
+    chat_timeout.send_message_stream.side_effect = TimeoutError("The read operation timed out")
+    chat_timeout.get_history.return_value = []
+
+    chat_ok = MagicMock()
+    chat_ok.send_message_stream.return_value = [SimpleNamespace(text="Fallback timeout OK")]
+
+    mock_client.chats.create.side_effect = [chat_timeout, chat_ok]
+    retries = []
+
+    p1, p2, p3, p4 = _patch_hw_and_client(mock_client)
+    with p1 as m_client, p2, p3, p4:
+        ag = GeminiAgent()
+        out = ag.invia_stream("test timeout", on_retry=retries.append)
+
+    assert out == "Fallback timeout OK"
+    assert len(retries) == 1
+    assert ag.modello_corrente == settings.GEMINI_FALLBACK_MODELS[0]
+    http_opts = m_client.call_args.kwargs.get("http_options")
+    assert http_opts is not None
+    assert http_opts.timeout == settings.GEMINI_TIMEOUT_MS
+    if getattr(ai_agent.types, "HttpRetryOptions", None) is not None:
+        assert http_opts.retry_options.attempts == 1
+
+
+
