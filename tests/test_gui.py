@@ -1088,6 +1088,67 @@ def test_eleva_avvio_admin_se_necessario():
         assert agent_win11.eleva_avvio_admin_se_necessario([]) is False
 
 
+def test_gui_controlla_aggiornamento_python_avvio(gui_app):
+    app, root, _ = gui_app
+
+    # 1. Nessun aggiornamento -> silenzioso
+    app.pulisci_console()
+    with patch("modules.installer.verifica_aggiornamento_python", return_value={
+        "controllato": True, "aggiornamento_disponibile": False,
+        "versione_corrente": "3.15.3", "ultima_versione": "3.15.3",
+        "installer_url": "", "pagina_url": "https://www.python.org/downloads/windows/",
+    }), patch.object(app, "_chiedi_conferma_utente") as mock_ask:
+        app._controlla_aggiornamento_python_avvio()
+        root.update()
+    mock_ask.assert_not_called()
+
+    # 2. Aggiornamento disponibile e confermato -> scarica e avvia installer ufficiale
+    update_info = {
+        "controllato": True, "aggiornamento_disponibile": True,
+        "versione_corrente": "3.12.10", "ultima_versione": "3.15.3",
+        "installer_url": "https://www.python.org/ftp/python/3.15.3/python-3.15.3-amd64.exe",
+        "pagina_url": "https://www.python.org/downloads/release/python-3153/",
+    }
+    with patch("modules.installer.verifica_aggiornamento_python", return_value=update_info), \
+         patch.object(app, "_chiedi_conferma_utente", return_value=True), \
+         patch("modules.installer.scarica_e_avvia_installer_python", return_value=(True, "Installer Python 3.15.3 avviato ●")) as mock_dl:
+        app._controlla_aggiornamento_python_avvio()
+        root.update()
+    mock_dl.assert_called_once_with(update_info["installer_url"], versione="3.15.3")
+    txt = app.chat_area.get("1.0", tk.END)
+    assert "3.12.10" in txt and "3.15.3" in txt and "Installer Python 3.15.3 avviato" in txt
+
+    # 3. Confermato ma download fallito -> apre pagina ufficiale nel browser
+    with patch("modules.installer.verifica_aggiornamento_python", return_value=update_info), \
+         patch.object(app, "_chiedi_conferma_utente", return_value=True), \
+         patch("modules.installer.scarica_e_avvia_installer_python", return_value=(False, "Errore rete")), \
+         patch("webbrowser.open") as mock_web:
+        app._controlla_aggiornamento_python_avvio()
+        root.update()
+    mock_web.assert_called_once_with(update_info["pagina_url"])
+
+    # 4. Rifiutato dall'utente -> registra avviso in console senza scaricare
+    app.pulisci_console()
+    with patch("modules.installer.verifica_aggiornamento_python", return_value=update_info), \
+         patch.object(app, "_chiedi_conferma_utente", return_value=False), \
+         patch("modules.installer.scarica_e_avvia_installer_python") as mock_dl_no:
+        app._controlla_aggiornamento_python_avvio()
+        root.update()
+    mock_dl_no.assert_not_called()
+    assert "rimandato" in app.chat_area.get("1.0", tk.END).lower()
+
+    # 5. Finestra minimizzata in tray -> avvisa in console senza popup modale
+    app._window_minimized = True
+    try:
+        with patch("modules.installer.verifica_aggiornamento_python", return_value=update_info), \
+             patch.object(app, "_chiedi_conferma_utente") as mock_ask_min:
+            app._controlla_aggiornamento_python_avvio()
+            root.update()
+        mock_ask_min.assert_not_called()
+    finally:
+        app._window_minimized = False
+
+
 
 
 

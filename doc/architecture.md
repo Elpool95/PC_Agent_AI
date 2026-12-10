@@ -29,7 +29,7 @@ PC_Agent_AI/
 │   ├── __init__.py
 │   ├── agent_win11.py          # GUI Tkinter (PCAgentGUI, _RichTelemetryRow)
 │   ├── ai_agent.py             # Client Google Gemini (lazy-init on-demand, 30 tool consolidati, HITL, fallback modelli)
-│   ├── installer.py            # Installer grafico/CLI (.venv, dipendenze, LHM, icona Desktop)
+│   ├── installer.py            # Installer grafico/CLI (.venv, dipendenze, LHM, icona Desktop, check/download Python)
 │   ├── islc_memory.py          # Timer Resolution 0.50 ms, PDH Standby List, MemoryPurge e guardiano ISLC
 │   ├── lhm_sensors.py          # Client HTTP Keep-Alive e parser single-pass sensori LibreHardwareMonitor
 │   ├── net_tuning.py           # Ping ICMP nativo (IcmpSendEcho), nic info, diagnostica lag e Net Tuning

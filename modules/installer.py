@@ -66,6 +66,17 @@ HTTP_TIMEOUT_SEC = 15
 LHM_DOWNLOAD_TIMEOUT_SEC = 60
 LHM_MAX_DOWNLOAD_BYTES = 100 * 1024 * 1024  # 100 MB
 
+PYTHON_RELEASES_API = (
+    "https://www.python.org/api/v2/downloads/release/"
+    "?is_published=true&pre_release=false&version=3"
+)
+PYTHON_DOWNLOADS_PAGE = "https://www.python.org/downloads/windows/"
+PYTHON_TRUSTED_HOSTS = frozenset({"www.python.org"})
+PYTHON_MIN_VERSION = (3, 10, 0)
+_PYTHON_REL_NAME_RE = re.compile(r"^Python (\d+\.\d+\.\d+)$")
+_PYTHON_VER_RE = re.compile(r"(\d+)\.(\d+)\.(\d+)")
+_PYTHON_SLUG_RE = re.compile(r"^[a-z0-9-]+$")
+
 INSTALL_STEPS = [
     ("venv", "Creazione ambiente virtuale (.venv)"),
     ("deps", "Installazione dipendenze (requirements.txt)"),
@@ -85,6 +96,184 @@ def _is_trusted_https_url(url: str) -> bool:
         return False
     host = (parsed.hostname or "").lower()
     return parsed.scheme == "https" and host in LHM_TRUSTED_HOSTS
+
+
+def _parse_version_tuple(ver_str: str) -> tuple[int, int, int] | None:
+    """Estrae una tupla semantica (major, minor, patch) da una stringa versione Python."""
+    m = _PYTHON_VER_RE.search(str(ver_str or ""))
+    if not m:
+        return None
+    return int(m.group(1)), int(m.group(2)), int(m.group(3))
+
+
+def _is_trusted_python_url(url: str) -> bool:
+    """Verifica che l'URL usi HTTPS e punti esclusivamente al dominio ufficiale python.org."""
+    if not isinstance(url, str) or not url.strip():
+        return False
+    try:
+        parsed = urllib.parse.urlparse(url.strip())
+    except ValueError:
+        return False
+    host = (parsed.hostname or "").lower()
+    return parsed.scheme == "https" and host in PYTHON_TRUSTED_HOSTS
+
+
+def _python_installer_suffix() -> str:
+    """Restituisce il suffisso installer ufficiale di Python per l'architettura Windows corrente."""
+    arch = os.environ.get("PROCESSOR_ARCHITECTURE", "").strip().upper()
+    return "-arm64.exe" if arch == "ARM64" else "-amd64.exe"
+
+
+def _seleziona_release_python(dati: list) -> tuple[tuple[int, int, int], str, dict] | None:
+    """Seleziona l'ultima release stabile Python 3 dall'elenco JSON restituito da python.org."""
+    candidati: list[tuple[tuple[int, int, int], str, dict]] = []
+    for item in dati:
+        if not isinstance(item, dict) or not item.get("is_published") or item.get("pre_release"):
+            continue
+        m = _PYTHON_REL_NAME_RE.fullmatch(str(item.get("name") or "").strip())
+        if not m:
+            continue
+        ver_str = m.group(1)
+        tupla = _parse_version_tuple(ver_str)
+        if tupla:
+            candidati.append((tupla, ver_str, item))
+    if not candidati:
+        return None
+    latest_flags = [c for c in candidati if c[2].get("is_latest")]
+    pool = latest_flags or candidati
+    return max(pool, key=lambda c: c[0])
+
+
+def ottieni_ultima_versione_python(timeout: int = 8) -> dict | None:
+    """Interroga python.org per ottenere l'ultima release stabile di Python 3 e il relativo installer Windows."""
+    if not _is_trusted_python_url(PYTHON_RELEASES_API):
+        return None
+    try:
+        req = urllib.request.Request(
+            PYTHON_RELEASES_API,
+            headers={"User-Agent": f"PC_Agent_AI/{APP_VERSION}"},
+        )
+        # URL verificato contro allowlist HTTPS PYTHON_TRUSTED_HOSTS (www.python.org)
+        with urllib.request.urlopen(req, timeout=timeout) as resp:  # nosec B310
+            dati = json.loads(resp.read(2 * 1024 * 1024).decode("utf-8", errors="ignore"))
+    except Exception:
+        return None
+
+    if not isinstance(dati, list):
+        return None
+    scelta = _seleziona_release_python(dati)
+    if not scelta:
+        return None
+
+    tupla, ver_str, item = scelta
+    installer_url = f"https://www.python.org/ftp/python/{ver_str}/python-{ver_str}{_python_installer_suffix()}"
+    slug = str(item.get("slug") or "").strip().lower()
+    pagina_url = (
+        f"https://www.python.org/downloads/release/{slug}/"
+        if _PYTHON_SLUG_RE.fullmatch(slug)
+        else PYTHON_DOWNLOADS_PAGE
+    )
+    if not (_is_trusted_python_url(installer_url) and _is_trusted_python_url(pagina_url)):
+        return None
+
+    return {
+        "versione": ver_str,
+        "tupla": tupla,
+        "installer_url": installer_url,
+        "pagina_url": pagina_url,
+    }
+
+
+def verifica_aggiornamento_python(
+    versione_corrente: tuple[int, int, int] | None = None,
+    timeout: int = 6,
+) -> dict:
+    """Confronta la versione Python in uso con l'ultima stabile disponibile su python.org."""
+    if versione_corrente is not None:
+        curr = (int(versione_corrente[0]), int(versione_corrente[1]), int(versione_corrente[2]))
+    else:
+        curr = (int(sys.version_info[0]), int(sys.version_info[1]), int(sys.version_info[2]))
+    curr_str = f"{curr[0]}.{curr[1]}.{curr[2]}"
+
+    latest = ottieni_ultima_versione_python(timeout=timeout)
+    if not latest:
+        return {
+            "controllato": False,
+            "aggiornamento_disponibile": False,
+            "versione_corrente": curr_str,
+            "ultima_versione": None,
+            "installer_url": "",
+            "pagina_url": PYTHON_DOWNLOADS_PAGE,
+        }
+
+    return {
+        "controllato": True,
+        "aggiornamento_disponibile": latest["tupla"] > curr,
+        "versione_corrente": curr_str,
+        "ultima_versione": latest["versione"],
+        "installer_url": latest["installer_url"],
+        "pagina_url": latest["pagina_url"],
+    }
+
+
+def scarica_e_avvia_installer_python(
+    installer_url: str,
+    versione: str = "",
+    log_cb=None,
+) -> tuple[bool, str]:
+    """Scarica in sicurezza l'installer ufficiale di Python da python.org e lo avvia con PrependPath=1."""
+    url_clean = str(installer_url or "").strip()
+    if not (_is_trusted_python_url(url_clean) and url_clean.lower().endswith(".exe")):
+        return False, "URL installer Python non valido o host non affidabile."
+
+    ver_clean = str(versione or "").strip()
+    ver_safe = ver_clean if re.fullmatch(r"\d+(?:\.\d+){1,2}", ver_clean) else "latest"
+    dest_path = os.path.join(tempfile.gettempdir(), f"python-{ver_safe}-installer.exe")
+
+    try:
+        if log_cb:
+            log_cb(f"Download installer ufficiale Python {ver_safe}...")
+        req = urllib.request.Request(url_clean, headers={"User-Agent": f"PC_Agent_AI/{APP_VERSION}"})
+        # URL verificato contro allowlist HTTPS PYTHON_TRUSTED_HOSTS (www.python.org)
+        with urllib.request.urlopen(req, timeout=LHM_DOWNLOAD_TIMEOUT_SEC) as resp:  # nosec B310
+            cl_raw = resp.headers.get("Content-Length") if hasattr(resp, "headers") and resp.headers else None
+            if cl_raw and str(cl_raw).isdigit() and int(cl_raw) > LHM_MAX_DOWNLOAD_BYTES:
+                return False, "Installer Python troppo grande (> 100 MB): download bloccato per sicurezza."
+            scaricati = 0
+            with open(dest_path, "wb") as out_f:
+                while True:
+                    chunk = resp.read(65536)
+                    if not chunk:
+                        break
+                    scaricati += len(chunk)
+                    if scaricati > LHM_MAX_DOWNLOAD_BYTES:
+                        raise ValueError("Installer Python oltre il limite di sicurezza (100 MB).")
+                    out_f.write(chunk)
+    except Exception as exc:
+        try:
+            if os.path.isfile(dest_path):
+                os.remove(dest_path)
+        except Exception:
+            pass
+        return False, f"Errore durante il download di Python {ver_safe}: {exc}"
+
+    try:
+        subprocess.Popen([
+            dest_path,
+            "/passive",
+            "PrependPath=1",
+            "Include_pip=1",
+            "Include_tcltk=1",
+            "Include_test=0",
+        ])
+    except Exception as exc:
+        return False, f"Download completato ma avvio installer Python fallito: {exc}"
+
+    return (
+        True,
+        f"Installer ufficiale Python {ver_safe} scaricato e avviato (con 'Add Python to PATH') ●. "
+        "Al termine dell'installazione, riesegui install.bat per aggiornare .venv.",
+    )
 
 
 def _lhm_web_server_attivo() -> bool:

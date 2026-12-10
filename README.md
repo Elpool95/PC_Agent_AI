@@ -51,7 +51,7 @@ Su PC con componenti non più recentissimi ogni singolo ciclo di CPU, picco di I
 ## Requisiti
 
 - **Windows 10 / 11**
-- **Python 3.10+** (con `Add Python to PATH` abilitato)
+- **Python 3.10+** (con `Add Python to PATH` abilitato) — *opzionale alla prima installazione: se assente, **`install.bat`** scarica e installa automaticamente l'ultima versione stabile ufficiale da `python.org`; inoltre all'avvio PC Agent AI verifica se è disponibile una versione Python più recente e propone di scaricarla*
 - **Chiave API Gemini** (gratuita su [Google AI Studio](https://aistudio.google.com/apikey)) — *opzionale: senza chiave la telemetria e i pulsanti locali funzionano comunque*
 - *(Opzionale)* **[LibreHardwareMonitor](https://github.com/LibreHardwareMonitor/LibreHardwareMonitor)** con Web Server attivo su `http://localhost:8085` per leggere temperatura CPU, Watt CPU e ventole scheda madre
 - *(Opzionale)* GPU **NVIDIA** con driver installati per la telemetria GPU (via NVML `nvidia-ml-py` in-process con fallback `nvidia-smi`)
@@ -65,7 +65,7 @@ Su PC con componenti non più recentissimi ogni singolo ciclo di CPU, picco di I
    cd PC_Agent_AI
    ```
 
-2. Fai doppio clic su **`install.bat`**: si apre una piccola interfaccia grafica con barra di avanzamento, stato dei singoli passaggi e log in tempo reale che esegue automaticamente:
+2. Fai doppio clic su **`install.bat`**: se Python 3.10+ non è presente sul PC, scarica e installa automaticamente l'ultima versione stabile da `python.org` (con `Add Python to PATH`), poi apre una piccola interfaccia grafica con barra di avanzamento, stato dei singoli passaggi e log in tempo reale che esegue automaticamente:
    - Creazione dell'ambiente virtuale isolato (`.venv`)
    - Installazione delle dipendenze da `requirements.txt`
    - **Verifica di LibreHardwareMonitor**: controlla se è già installato o attivo sul PC, altrimenti scarica automaticamente l'ultima release ufficiale da GitHub in `tools/LibreHardwareMonitor/`

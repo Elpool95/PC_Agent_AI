@@ -780,3 +780,75 @@ def test_ha_task_lhm_da_bonificare_e_bonifica_uac(tmp_path):
         for c in mock_run_fb.call_args_list
     )
 
+
+def test_python_version_check_e_download_ufficiale(tmp_path):
+    assert installer._parse_version_tuple("Python 3.15.3") == (3, 15, 3)
+    assert installer._parse_version_tuple("invalido") is None
+
+    # Allowlist URL Python (solo HTTPS su www.python.org)
+    assert installer._is_trusted_python_url("https://www.python.org/ftp/python/3.15.3/python-3.15.3-amd64.exe") is True
+    assert installer._is_trusted_python_url("http://www.python.org/ftp/python/3.15.3/python-3.15.3-amd64.exe") is False
+    assert installer._is_trusted_python_url("https://evil.example.com/python.exe") is False
+    assert installer._is_trusted_python_url("") is False
+
+    # Selezione ultima release stabile Python 3 (scarta pre-release)
+    payload = [
+        {"name": "Python 3.16.0a1", "slug": "python-3160a1", "is_published": True, "pre_release": True, "is_latest": False},
+        {"name": "Python 3.14.11", "slug": "python-31411", "is_published": True, "pre_release": False, "is_latest": False},
+        {"name": "Python 3.15.3", "slug": "python-3153", "is_published": True, "pre_release": False, "is_latest": True},
+    ]
+    fake_resp = _FakeHTTPResponse(json.dumps(payload).encode("utf-8"), url=installer.PYTHON_RELEASES_API)
+    with patch("urllib.request.urlopen", return_value=fake_resp), \
+         patch.dict(os.environ, {"PROCESSOR_ARCHITECTURE": "AMD64"}):
+        info = installer.ottieni_ultima_versione_python()
+    assert info is not None
+    assert info["versione"] == "3.15.3"
+    assert info["tupla"] == (3, 15, 3)
+    assert info["installer_url"] == "https://www.python.org/ftp/python/3.15.3/python-3.15.3-amd64.exe"
+    assert info["pagina_url"] == "https://www.python.org/downloads/release/python-3153/"
+
+    # Confronto aggiornamento disponibile vs aggiornato vs offline
+    with patch.object(installer, "ottieni_ultima_versione_python", return_value=info):
+        up = installer.verifica_aggiornamento_python(versione_corrente=(3, 12, 10))
+        same = installer.verifica_aggiornamento_python(versione_corrente=(3, 15, 3))
+    assert up["controllato"] is True and up["aggiornamento_disponibile"] is True
+    assert same["controllato"] is True and same["aggiornamento_disponibile"] is False
+
+    with patch.object(installer, "ottieni_ultima_versione_python", return_value=None):
+        off = installer.verifica_aggiornamento_python(versione_corrente=(3, 12, 10))
+    assert off["controllato"] is False and off["aggiornamento_disponibile"] is False
+
+    # Blocco URL non affidabile + blocco dimensione > 100 MB
+    ok_bad, msg_bad = installer.scarica_e_avvia_installer_python("https://evil.example.com/p.exe", "3.15.3")
+    assert ok_bad is False and "non valido" in msg_bad.lower()
+
+    big_resp = _FakeHTTPResponse(b"x")
+    big_resp.headers = {"Content-Length": str(installer.LHM_MAX_DOWNLOAD_BYTES + 1)}
+    with patch("urllib.request.urlopen", return_value=big_resp):
+        ok_big, msg_big = installer.scarica_e_avvia_installer_python(info["installer_url"], "3.15.3")
+    assert ok_big is False and "100 mb" in msg_big.lower()
+
+    # Download valido -> salva in temp e avvia con PrependPath=1 senza shell=True
+    exe_resp = _FakeHTTPResponse(b"MZ_FAKE_PYTHON_INSTALLER", url=info["installer_url"])
+    with patch("tempfile.gettempdir", return_value=str(tmp_path)), \
+         patch("urllib.request.urlopen", return_value=exe_resp), \
+         patch("subprocess.Popen") as mock_popen:
+        ok_dl, msg_dl = installer.scarica_e_avvia_installer_python(info["installer_url"], "3.15.3")
+    assert ok_dl is True
+    assert "3.15.3" in msg_dl
+    mock_popen.assert_called_once()
+    popen_args = mock_popen.call_args[0][0]
+    assert popen_args[0].endswith("python-3.15.3-installer.exe")
+    assert "/passive" in popen_args and "PrependPath=1" in popen_args
+    assert os.path.isfile(popen_args[0])
+
+
+def test_install_bat_auto_download_python():
+    bat_path = os.path.join(os.path.dirname(os.path.dirname(__file__)), "install.bat")
+    with open(bat_path, "r", encoding="utf-8") as f:
+        contenuto = f.read()
+    assert "sys.version_info >= (3, 10)" in contenuto
+    assert "https://www.python.org/api/v2/downloads/release/" in contenuto
+    assert "PrependPath=1" in contenuto
+    assert ":detect_python" in contenuto
+

@@ -10,6 +10,7 @@ import threading
 import time
 import tkinter as tk
 from tkinter import messagebox, scrolledtext
+import webbrowser
 import psutil
 from config import settings as config
 from modules import installer, lhm_sensors, tools
@@ -353,6 +354,7 @@ class PCAgentGUI:
         psutil.cpu_percent(interval=None)
         threading.Thread(target=self._carica_info_hw, daemon=True).start()
         threading.Thread(target=self._loop_telemetria, daemon=True).start()
+        threading.Thread(target=self._controlla_aggiornamento_python_avvio, daemon=True).start()
 
     def _avvia_azione_unica(self, chiave: str, fn) -> bool:
         """Avvia un'azione locale in background impedendo esecuzioni concorrenti sullo stesso gruppo."""
@@ -592,6 +594,50 @@ class PCAgentGUI:
                 if msg_bon:
                     self.root.after(0, self.aggiungi_testo, "Sistema", f"{msg_bon}\n")
                     self._telemetry_wake.set()
+
+    def _controlla_aggiornamento_python_avvio(self) -> None:
+        """Verifica in background se su python.org è disponibile una versione più recente di Python."""
+        try:
+            info = installer.verifica_aggiornamento_python(timeout=6)
+        except Exception:
+            return
+        if not isinstance(info, dict) or not info.get("aggiornamento_disponibile"):
+            return
+
+        curr = info.get("versione_corrente") or ""
+        latest = info.get("ultima_versione") or ""
+        pagina = info.get("pagina_url") or installer.PYTHON_DOWNLOADS_PAGE
+        url_exe = info.get("installer_url") or ""
+
+        self._log_sistema(
+            f"Aggiornamento Python disponibile: in uso Python {curr} → disponibile Python {latest} ({pagina}).\n"
+        )
+        if self._window_minimized:
+            return
+
+        prompt = (
+            f"È disponibile una nuova versione ufficiale di Python: Python {latest} "
+            f"(versione attualmente in uso: {curr}).\n\n"
+            "Vuoi scaricare e avviare l'installer ufficiale da python.org "
+            "(con 'Add Python to PATH' abilitato)?"
+        )
+        if not self._chiedi_conferma_utente("Aggiornamento Python disponibile", prompt):
+            self._log_sistema(
+                f"Aggiornamento Python {latest} rimandato ○. Puoi scaricarlo in qualsiasi momento da {pagina}.\n"
+            )
+            return
+
+        if url_exe:
+            self._log_sistema(f"Download installer ufficiale Python {latest} da python.org in corso...\n")
+            ok, msg = installer.scarica_e_avvia_installer_python(url_exe, versione=latest)
+            self._log_sistema(f"{msg}\n")
+            if ok:
+                return
+
+        try:
+            webbrowser.open(pagina)
+        except Exception:
+            pass
 
     def _aggiorna_barra_gaming_async(self):
         """Aggiorna la griglia di stato Gaming (FPS Cap, Timer, Standby, Servizi, HAGS, DLDSR, PhysX, VBS) in modo non bloccante."""
