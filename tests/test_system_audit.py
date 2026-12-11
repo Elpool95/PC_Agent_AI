@@ -302,3 +302,107 @@ def test_punto_ripristino_creazione_dast_e_lista(tmp_path):
     assert len(res_adm["punti"]) == 1
     assert res_adm["punti"][0]["seq"] == 42
     assert isinstance(tools.elenca_task_avvio_pianificati(), list) or True
+
+
+# ---------------------------------------------------------------------------
+# Feature 5-7: MSI Mode Toggle, DNS Switcher/Flush & System Fixes
+# ---------------------------------------------------------------------------
+
+
+def test_msi_mode_toggle_ripristino_e_dast(tmp_path):
+    from modules import win_gaming_tuning as wgt
+
+    state_file = tmp_path / "state.json"
+    fake_msi = {
+        "gpu": [{
+            "nome": "NVIDIA GeForce RTX 3070",
+            "msi_attivo": False,
+            "msi_valore": 0,
+            "pci_id": "VEN_10DE",
+            "reg_path": r"SYSTEM\CurrentControlSet\Enum\PCI\VEN_10DE&DEV_2484\1234\Device Parameters\Interrupt Management\MessageSignaledInterruptProperties",
+        }],
+        "nic": [{
+            "nome": "Realtek PCIe GbE",
+            "msi_attivo": True,
+            "msi_valore": 1,
+            "pci_id": "VEN_10EC",
+            "reg_path": r"SYSTEM\CurrentControlSet\Enum\PCI\VEN_10EC&DEV_8168\5678\Device Parameters\Interrupt Management\MessageSignaledInterruptProperties",
+        }],
+        "tutti_ottimizzati": False,
+    }
+
+    # DAST: target non valido
+    assert "non valido" in wgt.attiva_msi_mode_dispositivi("cpu").lower()
+
+    # Attivazione su GPU
+    with patch("modules.state_store.esegui_comando_elevato", return_value=(True, False, "")) as m_on:
+        msg_on = wgt.attiva_msi_mode_dispositivi(
+            target="gpu",
+            state_file=str(state_file),
+            msi_info_fn=lambda: fake_msi,
+        )
+    assert "msi mode abilitato" in msg_on.lower()
+    assert m_on.call_args[0][0] == "powershell.exe"
+    assert "-EncodedCommand" in m_on.call_args[0][1]
+    saved = json.loads(state_file.read_text(encoding="utf-8"))
+    assert len(saved["msi_mode_snapshot"]) == 1
+
+    # NIC già attiva
+    assert "già attivo" in wgt.attiva_msi_mode_dispositivi(target="nic", msi_info_fn=lambda: fake_msi).lower()
+
+    # Ripristino
+    with patch("modules.state_store.esegui_comando_elevato", return_value=(True, True, "")):
+        msg_off = wgt.ripristina_msi_mode_dispositivi(state_file=str(state_file))
+    assert "ripristinato" in msg_off.lower()
+    assert not state_file.exists()
+
+
+def test_dns_rapido_flush_e_dast():
+    from modules import net_tuning
+
+    # DAST: preset non valido e nome interfaccia con metacaratteri
+    assert "non valido" in net_tuning.imposta_dns_rapido("evil;calc").lower()
+    assert "non valido" in net_tuning.imposta_dns_rapido("cloudflare", info_rete_fn=lambda: {"nome": "Wi-Fi;calc"}).lower()
+    assert "nessuna connessione" in net_tuning.imposta_dns_rapido("cloudflare", info_rete_fn=lambda: {"nome": "Offline"}).lower()
+
+    # Switcher Cloudflare + DHCP
+    with patch("modules.state_store.esegui_comando_elevato", return_value=(True, False, "")) as m_dns:
+        msg_cf = net_tuning.imposta_dns_rapido("cloudflare", info_rete_fn=lambda: {"nome": "Ethernet"})
+    assert "cloudflare" in msg_cf.lower()
+    assert "1.1.1.1" in msg_cf
+    assert m_dns.call_args[0][0] == "powershell.exe"
+
+    with patch("modules.state_store.esegui_comando_elevato", return_value=(True, True, "")):
+        msg_dhcp = net_tuning.imposta_dns_rapido("dhcp", flush_dns=False, info_rete_fn=lambda: {"nome": "Ethernet"})
+    assert "dhcp" in msg_dhcp.lower()
+
+    # Flush DNS & Stato DNS
+    with patch("subprocess.run", return_value=SimpleNamespace(returncode=0, stdout="OK", stderr="")):
+        assert "svuotata" in net_tuning.svuota_cache_dns().lower()
+    with patch("subprocess.check_output", return_value="1.1.1.1\n1.0.0.1\n"):
+        st = net_tuning.stato_dns_attivo(info_rete_fn=lambda: {"nome": "Ethernet"})
+    assert st["ok"] is True
+    assert st["dns"] == ["1.1.1.1", "1.0.0.1"]
+
+
+def test_esegui_fix_sistema_e_dast():
+    # DAST: azione non consentita
+    res_bad = system_audit.esegui_fix_sistema("format_c")
+    assert res_bad["ok"] is False
+    assert "non valida" in res_bad["messaggio"].lower()
+
+    with patch("modules.state_store.esegui_comando_elevato", return_value=(True, False, "")) as m_chk:
+        res_chk = system_audit.esegui_fix_sistema("check_health")
+    assert res_chk["ok"] is True
+    assert m_chk.call_args[0][0] == "dism.exe"
+
+    with patch("modules.state_store.esegui_comando_elevato", return_value=(True, True, "")) as m_ws:
+        res_ws = system_audit.esegui_fix_sistema("winsock_reset")
+    assert res_ws["ok"] is True
+    assert "riavvia" in res_ws["messaggio"].lower()
+    assert m_ws.call_args[0][0] == "powershell.exe"
+
+    with patch("modules.state_store.esegui_comando_elevato", return_value=(False, True, "annullato")):
+        res_uac = system_audit.esegui_fix_sistema("sfc")
+    assert res_uac["ok"] is False
+    assert "annullato" in res_uac["messaggio"].lower()

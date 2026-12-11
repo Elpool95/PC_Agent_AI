@@ -988,3 +988,92 @@ def elenca_punti_ripristino(
             "richiede_admin": False,
             "messaggio": f"Impossibile leggere i punti di ripristino: {exc}",
         }
+
+
+# ---------------------------------------------------------------------------
+# Feature 5 (WinUtil-style Fixes): Ripristino integrità Windows & Stack Rete
+# ---------------------------------------------------------------------------
+
+_SYSTEM_FIX_ACTIONS: dict[str, tuple[str, list[str], str, int, str]] = {
+    "check_health": (
+        "dism.exe",
+        ["/Online", "/Cleanup-Image", "/CheckHealth"],
+        "/Online /Cleanup-Image /CheckHealth",
+        120,
+        "Verifica rapida immagine Windows (DISM /CheckHealth)",
+    ),
+    "scan_health": (
+        "dism.exe",
+        ["/Online", "/Cleanup-Image", "/ScanHealth"],
+        "/Online /Cleanup-Image /ScanHealth",
+        600,
+        "Scansione integrità immagine Windows (DISM /ScanHealth)",
+    ),
+    "restore_health": (
+        "dism.exe",
+        ["/Online", "/Cleanup-Image", "/RestoreHealth"],
+        "/Online /Cleanup-Image /RestoreHealth",
+        600,
+        "Riparazione immagine Windows (DISM /RestoreHealth)",
+    ),
+    "sfc": (
+        "sfc.exe",
+        ["/scannow"],
+        "/scannow",
+        600,
+        "Verifica e riparazione file di sistema (sfc /scannow)",
+    ),
+    "winsock_reset": (
+        _POWERSHELL_EXE,
+        ["-NoProfile", "-Command", "netsh.exe winsock reset; ipconfig.exe /flushdns"],
+        '-NoProfile -Command "netsh.exe winsock reset; ipconfig.exe /flushdns"',
+        60,
+        "Reset stack di rete Winsock + Flush DNS",
+    ),
+}
+
+
+def esegui_fix_sistema(
+    azione: str = "check_health",
+    is_admin_fn: Callable[[], bool] | None = None,
+    esegui_elevato_fn: Callable | None = None,
+) -> dict:
+    """Esegue un fix di sistema guidato e non distruttivo da allowlist fissa (DISM, SFC, Winsock)."""
+    act = str(azione or "check_health").strip().lower()
+    if act not in _SYSTEM_FIX_ACTIONS:
+        validi = ", ".join(_SYSTEM_FIX_ACTIONS.keys())
+        return {
+            "ok": False,
+            "azione": act,
+            "messaggio": f"Azione fix non valida: '{azione}'. Azioni consentite: {validi}.",
+        }
+
+    exe, args, param_uac, timeout_sec, label = _SYSTEM_FIX_ACTIONS[act]
+    try:
+        if esegui_elevato_fn is not None:
+            ok, usato_uac, dettaglio = esegui_elevato_fn(exe, args, param_uac, timeout=timeout_sec)
+        else:
+            ok, usato_uac, dettaglio = state_store.esegui_comando_elevato(
+                exe, args, param_uac, timeout=timeout_sec, is_admin_fn=is_admin_fn
+            )
+    except OSError as exc:
+        return {"ok": False, "azione": act, "messaggio": f"Errore durante {label}: {exc}"}
+
+    if ok:
+        tag = "1 UAC" if usato_uac else "Admin, zero UAC"
+        extra = " Riavvia il PC per completare il reset di rete." if act == "winsock_reset" else ""
+        det_str = f" {dettaglio}" if (not usato_uac and dettaglio) else ""
+        return {
+            "ok": True,
+            "azione": act,
+            "usato_uac": usato_uac,
+            "messaggio": f"{label} completato/avviato ({tag}) ●.{extra}{det_str}",
+        }
+    if usato_uac and dettaglio == "annullato":
+        return {"ok": False, "azione": act, "usato_uac": True, "messaggio": f"{label} annullato nella finestra UAC."}
+    return {
+        "ok": False,
+        "azione": act,
+        "usato_uac": usato_uac,
+        "messaggio": f"Errore durante {label}: {dettaglio or 'comando fallito'}.",
+    }

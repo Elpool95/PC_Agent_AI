@@ -217,6 +217,31 @@ class SettingsDialog(tk.Toplevel):
         )
         sec_gaming.pack(fill=tk.X, pady=(8, 0))
 
+        preset_row = tk.Frame(sec_gaming, bg=_BG_PANEL)
+        preset_row.pack(fill=tk.X, pady=(0, 5))
+        tk.Label(
+            preset_row, text="Preset rapidi:", bg=_BG_PANEL, fg="#b0b0b0",
+            font=("Segoe UI", 8), anchor="w"
+        ).pack(side=tk.LEFT, padx=(0, 6))
+        self.preset_buttons: dict[str, tk.Button] = {}
+        for nome_preset in config.GAMING_PRESETS:
+            btn = tk.Button(
+                preset_row,
+                text=nome_preset,
+                bg="#2d2d30",
+                fg="#e0e0e0",
+                activebackground="#3e3e42",
+                activeforeground="#ffffff",
+                font=("Segoe UI", 8),
+                relief=tk.FLAT,
+                padx=8,
+                pady=1,
+                cursor="hand2",
+                command=lambda p=nome_preset: self.applica_preset_gaming(p),
+            )
+            btn.pack(side=tk.LEFT, padx=(0, 5))
+            self.preset_buttons[nome_preset] = btn
+
         gaming_opts = (
             ("GAMING_INCLUDE_SERVICES", "Pausa servizi background"),
             ("GAMING_INCLUDE_NET_TUNING", "Net Tuning (anti-jitter)"),
@@ -263,6 +288,17 @@ class SettingsDialog(tk.Toplevel):
     def _apri_aistudio(self):
         """Apre la pagina ufficiale di Google AI Studio nel browser predefinito."""
         webbrowser.open_new_tab("https://aistudio.google.com/apikey")
+
+    def applica_preset_gaming(self, nome_preset: str) -> bool:
+        """Applica uno dei preset Gaming Mode ai checkbox correnti (richiede Save per persistere)."""
+        preset = config.GAMING_PRESETS.get(nome_preset)
+        if not isinstance(preset, dict):
+            return False
+        for chiave, val in preset.items():
+            if chiave in self.bool_vars:
+                self.bool_vars[chiave].set(bool(val))
+        self._mostra_messaggio(f"Preset '{nome_preset}' caricato (clicca Save per applicare).", "#ffb74d")
+        return True
 
     def ripristina_default(self):
         for chiave, ent in self.entries.items():

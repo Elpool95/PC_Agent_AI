@@ -88,6 +88,36 @@ GAMING_CLOSE_BACKGROUND_APPS = True
 GAMING_AUTO_GAME_BOOST = True
 GAMING_CREATE_RESTORE_POINT = False
 
+GAMING_PRESETS: dict[str, dict[str, bool]] = {
+    "Competitivo": {
+        "GAMING_INCLUDE_SERVICES": True,
+        "GAMING_INCLUDE_NET_TUNING": True,
+        "GAMING_INCLUDE_WIN_TUNING": True,
+        "GAMING_INCLUDE_DEFENDER_CAP": True,
+        "GAMING_CLOSE_BACKGROUND_APPS": True,
+        "GAMING_AUTO_GAME_BOOST": True,
+        "GAMING_CREATE_RESTORE_POINT": False,
+    },
+    "Bilanciato": {
+        "GAMING_INCLUDE_SERVICES": True,
+        "GAMING_INCLUDE_NET_TUNING": True,
+        "GAMING_INCLUDE_WIN_TUNING": True,
+        "GAMING_INCLUDE_DEFENDER_CAP": False,
+        "GAMING_CLOSE_BACKGROUND_APPS": True,
+        "GAMING_AUTO_GAME_BOOST": True,
+        "GAMING_CREATE_RESTORE_POINT": False,
+    },
+    "Leggero": {
+        "GAMING_INCLUDE_SERVICES": False,
+        "GAMING_INCLUDE_NET_TUNING": True,
+        "GAMING_INCLUDE_WIN_TUNING": False,
+        "GAMING_INCLUDE_DEFENDER_CAP": False,
+        "GAMING_CLOSE_BACKGROUND_APPS": False,
+        "GAMING_AUTO_GAME_BOOST": True,
+        "GAMING_CREATE_RESTORE_POINT": False,
+    },
+}
+
 KNOWN_GAME_PROCESSES = frozenset({
     "valorant-win64-shipping.exe",
     "tslgame.exe",

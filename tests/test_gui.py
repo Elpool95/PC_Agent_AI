@@ -1331,11 +1331,17 @@ def test_gui_startup_storage_avanzato_hw_audit_e_restore_point(gui_app):
     assert "Gigabyte B550" in txt_ram
     assert "USB Controller" in txt_ram
 
-    # 4. SettingsDialog + Punto di Ripristino pre-tuning in Gaming Mode
+    # 4. SettingsDialog (preset rapidi + checkbox) + Punto di Ripristino pre-tuning in Gaming Mode
     dlg = app.apri_settings()
     dlg.withdraw()
     dlg.update_idletasks()
     assert "GAMING_CREATE_RESTORE_POINT" in dlg.bool_vars
+    assert {"Competitivo", "Bilanciato", "Leggero"}.issubset(set(dlg.preset_buttons.keys()))
+    assert dlg.applica_preset_gaming("Competitivo") is True
+    assert dlg.bool_vars["GAMING_INCLUDE_DEFENDER_CAP"].get() is True
+    assert dlg.applica_preset_gaming("Leggero") is True
+    assert dlg.bool_vars["GAMING_INCLUDE_SERVICES"].get() is False
+    assert dlg.bool_vars["GAMING_CLOSE_BACKGROUND_APPS"].get() is False
     dlg.destroy()
 
     app.pulisci_console()

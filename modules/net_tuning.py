@@ -4,6 +4,7 @@
 """Diagnostica rete in-process (ICMP, gateway, connessioni) e Net Tuning anti-jitter."""
 
 import atexit
+import base64
 import ctypes
 from ctypes import wintypes
 import re
@@ -30,7 +31,16 @@ _TCPIP_INTERFACES_SUBKEY = r"SYSTEM\CurrentControlSet\Services\Tcpip\Parameters\
 _NET_GUID_RE = re.compile(
     r"^\{[0-9A-Fa-f]{8}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{12}\}$"
 )
+_ADAPTER_NAME_RE = re.compile(r"^[A-Za-z0-9 _.\-()]{1,120}$")
 _NET_THROTTLING_DISABLED = 0xFFFFFFFF
+_DNS_PRESETS: dict[str, tuple[str, list[str]]] = {
+    "cloudflare": ("Cloudflare", ["1.1.1.1", "1.0.0.1"]),
+    "google": ("Google", ["8.8.8.8", "8.8.4.4"]),
+    "quad9": ("Quad9", ["9.9.9.9", "149.112.112.112"]),
+    "opendns": ("OpenDNS", ["208.67.222.222", "208.67.220.220"]),
+    "dhcp": ("DHCP (Automatico ISP)", []),
+    "auto": ("DHCP (Automatico ISP)", []),
+}
 
 
 def info_rete_attiva() -> dict:
@@ -545,7 +555,7 @@ def _prepara_comandi_ottimizzazione_rete(
             "ForEach-Object { "
             "Disable-NetAdapterPowerManagement -Name $_.Name -ErrorAction SilentlyContinue; "
             "Set-NetAdapterAdvancedProperty -Name $_.Name "
-            "-RegistryKeyword '*EEE','EEE','AdvancedEEE','GreenEthernet','PowerSavingMode','UltraLowPowerMode' "
+            "-RegistryKeyword '*EEE','EEE','AdvancedEEE','GreenEthernet','PowerSavingMode','UltraLowPowerMode','*InterruptModeration' "
             "-RegistryValue 0 -NoRestart -ErrorAction SilentlyContinue }"
         )
         return comandi, snapshot
@@ -589,7 +599,10 @@ def _prepara_comandi_ottimizzazione_rete(
 
     comandi.append(
         "Get-NetAdapter -Physical -ErrorAction SilentlyContinue | Where-Object { $_.Status -eq 'Up' } | "
-        "ForEach-Object { Enable-NetAdapterPowerManagement -Name $_.Name -ErrorAction SilentlyContinue }"
+        "ForEach-Object { "
+        "Enable-NetAdapterPowerManagement -Name $_.Name -ErrorAction SilentlyContinue; "
+        "Set-NetAdapterAdvancedProperty -Name $_.Name "
+        "-RegistryKeyword '*InterruptModeration' -RegistryValue 1 -NoRestart -ErrorAction SilentlyContinue }"
     )
     return comandi, snapshot
 
@@ -663,3 +676,103 @@ def ripristina_ottimizzazione_rete(
         return f"Errore durante il ripristino del Net Tuning: {dettaglio or 'comando fallito'}"
     except Exception as exc:
         return f"Errore durante il ripristino del Net Tuning: {exc}"
+
+
+def svuota_cache_dns() -> str:
+    """Svuota la cache locale del resolver DNS di Windows (ipconfig /flushdns, zero UAC)."""
+    try:
+        res = subprocess.run(
+            ["ipconfig.exe", "/flushdns"],
+            capture_output=True,
+            text=True,
+            encoding="cp850",
+            errors="ignore",
+            timeout=10,
+            creationflags=NO_WINDOW,
+        )
+        if res.returncode == 0:
+            return "Cache DNS locale svuotata correttamente (ipconfig /flushdns) ●."
+        err = (res.stderr or res.stdout or "").strip() or f"codice {res.returncode}"
+        return f"Errore svuotamento cache DNS: {err}"
+    except (OSError, subprocess.SubprocessError) as exc:
+        return f"Errore svuotamento cache DNS: {exc}"
+
+
+def stato_dns_attivo(info_rete_fn=None) -> dict:
+    """Legge i server DNS IPv4 configurati sull'interfaccia di rete attiva."""
+    rete = (info_rete_fn or info_rete_attiva)()
+    nome = str(rete.get("nome") or "Offline").strip()
+    if nome == "Offline" or not _ADAPTER_NAME_RE.fullmatch(nome):
+        return {"ok": False, "interfaccia": nome, "dns": [], "messaggio": "Nessuna interfaccia di rete attiva valida."}
+
+    ps_script = (
+        f"(Get-DnsClientServerAddress -InterfaceAlias '{nome}' -AddressFamily IPv4 "
+        "-ErrorAction SilentlyContinue).ServerAddresses"
+    )
+    b64 = base64.b64encode(ps_script.encode("utf-16-le")).decode("ascii")
+    try:
+        out = subprocess.check_output(
+            ["powershell", "-NoProfile", "-EncodedCommand", b64],
+            encoding="utf-8",
+            errors="ignore",
+            stderr=subprocess.DEVNULL,
+            timeout=8,
+            creationflags=NO_WINDOW,
+        ).strip()
+        dns_list = [r.strip() for r in out.splitlines() if r.strip()]
+        dns_str = ", ".join(dns_list) if dns_list else "Automatico (DHCP)"
+        return {"ok": True, "interfaccia": nome, "dns": dns_list, "messaggio": f"DNS su '{nome}': {dns_str}"}
+    except (OSError, subprocess.SubprocessError) as exc:
+        return {"ok": False, "interfaccia": nome, "dns": [], "messaggio": f"Impossibile leggere i DNS: {exc}"}
+
+
+def imposta_dns_rapido(
+    preset: str = "cloudflare",
+    flush_dns: bool = True,
+    info_rete_fn=None,
+    is_admin_fn=None,
+    esegui_elevato_fn=None,
+) -> str:
+    """Imposta rapidamente un preset DNS sicuro ('cloudflare', 'google', 'quad9', 'opendns', 'dhcp') sulla NIC attiva."""
+    key = str(preset or "").strip().lower()
+    if key not in _DNS_PRESETS:
+        validi = ", ".join(("cloudflare", "google", "quad9", "opendns", "dhcp"))
+        return f"Preset DNS non valido: '{preset}'. Usa uno tra: {validi}."
+
+    rete = (info_rete_fn or info_rete_attiva)()
+    nome = str(rete.get("nome") or "Offline").strip()
+    if nome == "Offline":
+        return "Impossibile cambiare DNS: nessuna connessione di rete attiva rilevata."
+    if not _ADAPTER_NAME_RE.fullmatch(nome):
+        return f"Nome interfaccia di rete non valido per il cambio DNS: '{nome}'."
+
+    label, servers = _DNS_PRESETS[key]
+    if servers:
+        addr_ps = ",".join(f"'{ip}'" for ip in servers)
+        ps_cmd = f"Set-DnsClientServerAddress -InterfaceAlias '{nome}' -ServerAddresses @({addr_ps}) -ErrorAction Stop"
+    else:
+        ps_cmd = f"Set-DnsClientServerAddress -InterfaceAlias '{nome}' -ResetServerAddresses -ErrorAction Stop"
+    if flush_dns:
+        ps_cmd += "; ipconfig.exe /flushdns | Out-Null"
+
+    b64 = base64.b64encode(ps_cmd.encode("utf-16-le")).decode("ascii")
+    args = ["-NoProfile", "-NonInteractive", "-EncodedCommand", b64]
+    param_uac = f"-NoProfile -NonInteractive -EncodedCommand {b64}"
+    try:
+        if esegui_elevato_fn is not None:
+            ok, usato_uac, dettaglio = esegui_elevato_fn("powershell.exe", args, param_uac, timeout=20)
+        else:
+            ok, usato_uac, dettaglio = state_store.esegui_comando_elevato(
+                "powershell.exe", args, param_uac, timeout=20, is_admin_fn=is_admin_fn
+            )
+    except OSError as exc:
+        return f"Errore cambio DNS: {exc}"
+
+    if ok:
+        tag = "1 UAC" if usato_uac else "Admin, zero UAC"
+        ip_info = f" ({', '.join(servers)})" if servers else ""
+        flush_nota = " + Flush DNS" if flush_dns else ""
+        return f"DNS impostati su {label}{ip_info} per '{nome}'{flush_nota} ({tag}) ●."
+    if usato_uac and dettaglio == "annullato":
+        return "Cambio DNS annullato nella finestra UAC."
+    return f"Errore durante il cambio DNS: {dettaglio or 'comando fallito'}"

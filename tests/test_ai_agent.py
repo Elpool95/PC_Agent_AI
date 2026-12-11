@@ -100,7 +100,8 @@ def test_gemini_agent_hitl_confirmation_blocks_and_allows():
             "imposta_componenti_background_mai", "ripristina_componenti_background_uwp",
             "attiva_defender_scan_tuning", "ripristina_defender_scan_tuning",
             "disabilita_porte_inutilizzate", "ripristina_porte_inutilizzate",
-            "crea_punto_ripristino",
+            "crea_punto_ripristino", "imposta_dns_rapido", "attiva_msi_mode_dispositivi",
+            "ripristina_msi_mode_dispositivi", "esegui_fix_sistema",
             "ottimizza_disco",
         ]
         with ExitStack() as stack:
@@ -132,9 +133,13 @@ def test_gemini_agent_hitl_confirmation_blocks_and_allows():
             assert "annullata" in tools_map["esegui_trim_ssd"]("C").lower()
             assert "annullata" in tools_map["gestisci_rete_gaming"]("attiva").lower()
             assert "annullata" in tools_map["gestisci_rete_gaming"]("ripristina").lower()
+            assert "annullata" in tools_map["gestisci_rete_gaming"]("imposta_dns", dns_preset="cloudflare").lower()
             assert "annullata" in tools_map["gestisci_win_gaming_tuning"]("attiva").lower()
             assert "annullata" in tools_map["gestisci_win_gaming_tuning"]("ripristina").lower()
             assert "annullata" in tools_map["gestisci_win_gaming_tuning"]("mpo_off").lower()
+            assert "annullata" in tools_map["gestisci_win_gaming_tuning"]("msi_attiva", msi_target="gpu").lower()
+            assert "annullata" in tools_map["gestisci_win_gaming_tuning"]("msi_ripristina").lower()
+            assert "annullata" in tools_map["esegui_fix_sistema"]("sfc").lower()
             assert "annullata" in tools_map["gestisci_ram_windows_lite"]("attiva").lower()
             assert "annullata" in tools_map["gestisci_ram_windows_lite"]("ripristina").lower()
             assert "annullata" in tools_map["gestisci_ram_windows_lite"]("working_set").lower()
@@ -166,8 +171,14 @@ def test_gemini_agent_hitl_confirmation_blocks_and_allows():
             "esegui_trim_ssd": "OK_TRIM",
             "attiva_ottimizzazione_rete": "OK_NET_ON",
             "ripristina_ottimizzazione_rete": "OK_NET_OFF",
+            "stato_dns_attivo": {"ok": True, "dns": ["1.1.1.1"]},
+            "svuota_cache_dns": "OK_FLUSH_DNS",
+            "imposta_dns_rapido": "OK_DNS_CF",
             "attiva_win_gaming_tuning": "OK_WG_ON",
             "toggle_mpo_windows": "OK_MPO",
+            "attiva_msi_mode_dispositivi": "OK_MSI_ON",
+            "ripristina_msi_mode_dispositivi": "OK_MSI_OFF",
+            "esegui_fix_sistema": {"messaggio": "OK_FIX_SFC"},
             "riduci_working_set_background": {"messaggio": "OK_WS"},
             "attiva_defender_scan_tuning": "OK_DEF",
             "disabilita_porte_inutilizzate": "OK_PORTS_DIS",
@@ -198,8 +209,14 @@ def test_gemini_agent_hitl_confirmation_blocks_and_allows():
             assert tools_allow["esegui_trim_ssd"]("C") == "OK_TRIM"
             assert tools_allow["gestisci_rete_gaming"]("attiva") == "OK_NET_ON"
             assert tools_allow["gestisci_rete_gaming"]("ripristina") == "OK_NET_OFF"
+            assert tools_allow["gestisci_rete_gaming"]("stato_dns") == {"ok": True, "dns": ["1.1.1.1"]}
+            assert tools_allow["gestisci_rete_gaming"]("flush_dns") == "OK_FLUSH_DNS"
+            assert tools_allow["gestisci_rete_gaming"]("imposta_dns", dns_preset="cloudflare") == "OK_DNS_CF"
             assert tools_allow["gestisci_win_gaming_tuning"]("attiva", disabilita_mpo=True) == "OK_WG_ON"
             assert tools_allow["gestisci_win_gaming_tuning"]("mpo_off") == "OK_MPO"
+            assert tools_allow["gestisci_win_gaming_tuning"]("msi_attiva", msi_target="gpu") == "OK_MSI_ON"
+            assert tools_allow["gestisci_win_gaming_tuning"]("msi_ripristina") == "OK_MSI_OFF"
+            assert tools_allow["esegui_fix_sistema"]("sfc") == "OK_FIX_SFC"
             assert tools_allow["gestisci_ram_windows_lite"]("working_set") == "OK_WS"
             assert tools_allow["gestisci_defender_scan_tuning"]("attiva", max_cpu_pct=25) == "OK_DEF"
             assert tools_allow["gestisci_porte_inutilizzate"]("disabilita", includi_opzionali=True) == "OK_PORTS_DIS"
@@ -222,8 +239,14 @@ def test_gemini_agent_hitl_confirmation_blocks_and_allows():
             m_allow["esegui_trim_ssd"].assert_called_once_with("C")
             m_allow["attiva_ottimizzazione_rete"].assert_called_once()
             m_allow["ripristina_ottimizzazione_rete"].assert_called_once()
+            m_allow["stato_dns_attivo"].assert_called_once()
+            m_allow["svuota_cache_dns"].assert_called_once()
+            m_allow["imposta_dns_rapido"].assert_called_once_with(preset="cloudflare")
             m_allow["attiva_win_gaming_tuning"].assert_called_once_with(disabilita_mpo=True)
             m_allow["toggle_mpo_windows"].assert_called_once_with(disabilita=True)
+            m_allow["attiva_msi_mode_dispositivi"].assert_called_once_with(target="gpu")
+            m_allow["ripristina_msi_mode_dispositivi"].assert_called_once()
+            m_allow["esegui_fix_sistema"].assert_called_once_with(azione="sfc")
             m_allow["riduci_working_set_background"].assert_called_once()
             m_allow["attiva_defender_scan_tuning"].assert_called_once_with(max_cpu_pct=25)
             m_allow["disabilita_porte_inutilizzate"].assert_called_once_with(includi_opzionali=True)
@@ -258,7 +281,7 @@ def test_gemini_agent_stream_fallback_e_nuovi_tool():
 
         # Verifica nuovi tool consolidati e wrapper HITL Game Mode
         tools_map = {getattr(fn, "__name__", ""): fn for fn in ag._config_chat.tools}
-        assert len(ag._config_chat.tools) == 35
+        assert len(ag._config_chat.tools) == 36
         assert "stato_ottimizzazioni_gaming" in tools_map
         assert "gestisci_game_mode_windows" in tools_map
         with patch("modules.tools.stato_game_mode_windows", return_value={"attivo": False}) as m_gm_st, \

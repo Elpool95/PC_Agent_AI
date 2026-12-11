@@ -3,6 +3,7 @@
 
 """Ottimizzazioni avanzate Windows Gaming (MMCSS Tasks\\Games, CPU Core Parking, GameDVR, MPO, MSI Mode)."""
 
+import base64
 import ctypes
 from ctypes import wintypes
 import gc
@@ -32,6 +33,12 @@ _GAME_CONFIG_STORE_SUBKEY = r"System\GameConfigStore"
 _GAMEDVR_SUBKEY = r"SOFTWARE\Microsoft\Windows\CurrentVersion\GameDVR"
 _DWM_SUBKEY = r"SOFTWARE\Microsoft\Windows\Dwm"
 _PCI_ENUM_SUBKEY = r"SYSTEM\CurrentControlSet\Enum\PCI"
+_PCI_MSI_PATH_RE = re.compile(
+    r"^SYSTEM\\CurrentControlSet\\Enum\\PCI\\[A-Za-z0-9&_\-{}]+\\"
+    r"[A-Za-z0-9&_\-{}]+\\Device Parameters\\Interrupt Management\\"
+    r"MessageSignaledInterruptProperties$"
+)
+_MSI_SNAPSHOT_KEY = "msi_mode_snapshot"
 _EXPLORER_SUBKEY = r"Software\Microsoft\Windows\CurrentVersion\Explorer"
 _EXPLORER_ADV_SUBKEY = r"Software\Microsoft\Windows\CurrentVersion\Explorer\Advanced"
 _DEFENDER_SCAN_SUBKEY = r"SOFTWARE\Microsoft\Windows Defender\Scan"
@@ -318,6 +325,7 @@ def stato_msi_mode_dispositivi() -> dict:
                                 "msi_attivo": msi_val == 1,
                                 "msi_valore": int(msi_val) if isinstance(msi_val, int) else 0,
                                 "pci_id": dev_id,
+                                "reg_path": msi_path,
                             }
                             if is_display and ("VEN_10DE" in dev_upper or "nvidia" in nome.lower()):
                                 gpu_list.append(entry)
@@ -344,6 +352,137 @@ def stato_msi_mode_dispositivi() -> dict:
         "tutti_ottimizzati": tutti_ok,
         "riepilogo": " | ".join(parti) if parti else "Nessun dispositivo PCI GPU/NIC rilevato",
     }
+
+
+def _seleziona_target_msi(info_msi: dict, target: str) -> list[dict]:
+    if target == "gpu":
+        return list(info_msi.get("gpu") or [])
+    if target == "nic":
+        return list(info_msi.get("nic") or [])
+    return list(info_msi.get("gpu") or []) + list(info_msi.get("nic") or [])
+
+
+def attiva_msi_mode_dispositivi(
+    target: str = "tutti",
+    state_file: str | None = None,
+    msi_info_fn=None,
+    is_admin_fn=None,
+    esegui_elevato_fn=None,
+) -> str:
+    """Abilita MSI Mode (MSISupported=1) su GPU NVIDIA e/o NIC PCI con snapshot reversibile."""
+    tgt = str(target or "tutti").strip().lower()
+    if tgt not in ("tutti", "gpu", "nic"):
+        return f"Target MSI Mode non valido: '{target}'. Usa 'tutti', 'gpu' o 'nic'."
+
+    info_msi = (msi_info_fn or stato_msi_mode_dispositivi)()
+    candidati = _seleziona_target_msi(info_msi, tgt)
+    if not candidati:
+        return "Nessun dispositivo PCI GPU/NIC compatibile rilevato."
+
+    da_abilitare = [
+        d for d in candidati
+        if not d.get("msi_attivo") and _PCI_MSI_PATH_RE.fullmatch(str(d.get("reg_path") or ""))
+    ]
+    if not da_abilitare:
+        return "MSI Mode è già attivo su tutti i dispositivi selezionati ●."
+
+    comandi = [
+        f"reg.exe add 'HKLM\\{d['reg_path']}' /v MSISupported /t REG_DWORD /d 1 /f | Out-Null"
+        for d in da_abilitare
+    ]
+    b64 = base64.b64encode("; ".join(comandi).encode("utf-16-le")).decode("ascii")
+    args = ["-NoProfile", "-NonInteractive", "-EncodedCommand", b64]
+    param_uac = f"-NoProfile -NonInteractive -EncodedCommand {b64}"
+    try:
+        if esegui_elevato_fn is not None:
+            ok, usato_uac, dettaglio = esegui_elevato_fn("powershell.exe", args, param_uac, timeout=30)
+        else:
+            ok, usato_uac, dettaglio = state_store.esegui_comando_elevato(
+                "powershell.exe", args, param_uac, timeout=30, is_admin_fn=is_admin_fn
+            )
+    except OSError as exc:
+        return f"Errore attivazione MSI Mode: {exc}"
+
+    if not ok:
+        if usato_uac and dettaglio == "annullato":
+            return "Attivazione MSI Mode annullata nella finestra UAC."
+        return f"Errore durante l'attivazione MSI Mode: {dettaglio or 'comando fallito'}"
+
+    target_file = state_file or GAMING_STATE_FILE
+    with state_store.transazione_json(target_file):
+        stato = state_store.carica_json_file(target_file)
+        snap = stato.get(_MSI_SNAPSHOT_KEY)
+        if not isinstance(snap, list):
+            snap = []
+        esistenti = {str(s.get("reg_path") or "") for s in snap if isinstance(s, dict)}
+        for d in da_abilitare:
+            if d["reg_path"] not in esistenti:
+                snap.append({
+                    "nome": d.get("nome", "Dispositivo PCI"),
+                    "reg_path": d["reg_path"],
+                    "valore_originale": int(d.get("msi_valore", 0)),
+                })
+        stato[_MSI_SNAPSHOT_KEY] = snap
+        state_store.salva_json_file(target_file, stato)
+
+    nomi = ", ".join(d["nome"] for d in da_abilitare)
+    tag = "1 UAC" if usato_uac else "Admin, zero UAC"
+    return (
+        f"MSI Mode abilitato su {nomi} ({tag}) ●. "
+        "Riavvia il PC per rendere effettiva la modifica sui driver PCI."
+    )
+
+
+def ripristina_msi_mode_dispositivi(
+    state_file: str | None = None,
+    is_admin_fn=None,
+    esegui_elevato_fn=None,
+) -> str:
+    """Ripristina i valori MSISupported originali salvati nello snapshot."""
+    target_file = state_file or GAMING_STATE_FILE
+    stato = state_store.carica_json_file(target_file)
+    snap = stato.get(_MSI_SNAPSHOT_KEY)
+    if not isinstance(snap, list) or not snap:
+        return "Nessuna modifica MSI Mode salvata da ripristinare."
+
+    voci_valide = [
+        s for s in snap
+        if isinstance(s, dict) and _PCI_MSI_PATH_RE.fullmatch(str(s.get("reg_path") or ""))
+    ]
+    if not voci_valide:
+        return "Nessuna voce MSI Mode valida nello snapshot."
+
+    comandi = []
+    for item in voci_valide:
+        val_orig = 1 if item.get("valore_originale") == 1 else 0
+        comandi.append(
+            f"reg.exe add 'HKLM\\{item['reg_path']}' /v MSISupported /t REG_DWORD /d {val_orig} /f | Out-Null"
+        )
+    b64 = base64.b64encode("; ".join(comandi).encode("utf-16-le")).decode("ascii")
+    args = ["-NoProfile", "-NonInteractive", "-EncodedCommand", b64]
+    param_uac = f"-NoProfile -NonInteractive -EncodedCommand {b64}"
+    try:
+        if esegui_elevato_fn is not None:
+            ok, usato_uac, dettaglio = esegui_elevato_fn("powershell.exe", args, param_uac, timeout=30)
+        else:
+            ok, usato_uac, dettaglio = state_store.esegui_comando_elevato(
+                "powershell.exe", args, param_uac, timeout=30, is_admin_fn=is_admin_fn
+            )
+    except OSError as exc:
+        return f"Errore ripristino MSI Mode: {exc}"
+
+    if not ok:
+        if usato_uac and dettaglio == "annullato":
+            return "Ripristino MSI Mode annullato nella finestra UAC."
+        return f"Errore durante il ripristino MSI Mode: {dettaglio or 'comando fallito'}"
+
+    with state_store.transazione_json(target_file):
+        stato_agg = state_store.carica_json_file(target_file)
+        stato_agg.pop(_MSI_SNAPSHOT_KEY, None)
+        state_store.salva_json_file(target_file, stato_agg, rimuovi_se_vuoto=True)
+
+    tag = "1 UAC" if usato_uac else "Admin, zero UAC"
+    return f"MSI Mode ripristinato su {len(voci_valide)} dispositivi ({tag}) ○. Riavvia il PC per applicare."
 
 
 def stato_win_gaming_tuning(includi_msi: bool = True) -> dict:

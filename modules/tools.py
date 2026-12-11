@@ -3173,6 +3173,57 @@ def crea_punto_ripristino(descrizione: str = "PC Agent AI - Pre-Tuning") -> dict
     )
 
 
+def attiva_msi_mode_dispositivi(target: str = "tutti") -> str:
+    """Abilita MSI Mode (MSISupported=1) su GPU NVIDIA e/o NIC PCI con snapshot reversibile."""
+    from modules import win_gaming_tuning as _wgt
+    res = _wgt.attiva_msi_mode_dispositivi(
+        target=target,
+        state_file=GAMING_STATE_FILE,
+        is_admin_fn=e_amministratore,
+    )
+    invalida_cache_stato_gaming()
+    return res
+
+
+def ripristina_msi_mode_dispositivi() -> str:
+    """Ripristina i valori MSISupported originali salvati nello snapshot."""
+    from modules import win_gaming_tuning as _wgt
+    res = _wgt.ripristina_msi_mode_dispositivi(
+        state_file=GAMING_STATE_FILE,
+        is_admin_fn=e_amministratore,
+    )
+    invalida_cache_stato_gaming()
+    return res
+
+
+def stato_dns_attivo() -> dict:
+    """Legge i server DNS IPv4 configurati sull'interfaccia di rete attiva."""
+    return _net_tuning.stato_dns_attivo(info_rete_fn=info_rete_attiva)
+
+
+def svuota_cache_dns() -> str:
+    """Svuota la cache locale del resolver DNS di Windows (ipconfig /flushdns)."""
+    return _net_tuning.svuota_cache_dns()
+
+
+def imposta_dns_rapido(preset: str = "cloudflare", flush_dns: bool = True) -> str:
+    """Imposta rapidamente un preset DNS ('cloudflare', 'google', 'quad9', 'opendns', 'dhcp') sulla NIC attiva."""
+    return _net_tuning.imposta_dns_rapido(
+        preset=preset,
+        flush_dns=flush_dns,
+        info_rete_fn=info_rete_attiva,
+        is_admin_fn=e_amministratore,
+    )
+
+
+def esegui_fix_sistema(azione: str = "check_health") -> dict:
+    """Esegue un fix di sistema guidato non distruttivo ('check_health', 'scan_health', 'restore_health', 'sfc', 'winsock_reset')."""
+    return _system_audit.esegui_fix_sistema(
+        azione=azione,
+        is_admin_fn=e_amministratore,
+    )
+
+
 def elenca_punti_ripristino() -> dict:
     """Elenca gli ultimi punti di ripristino Windows e l'ultimo salvato da PC Agent AI."""
     return _system_audit.elenca_punti_ripristino(

@@ -28,7 +28,7 @@ PC_Agent_AI/
 ├── modules/
 │   ├── __init__.py
 │   ├── agent_win11.py          # GUI Tkinter (PCAgentGUI, _RichTelemetryRow)
-│   ├── ai_agent.py             # Client Google Gemini (lazy-init on-demand, 35 tool consolidati, HITL, fallback modelli)
+│   ├── ai_agent.py             # Client Google Gemini (lazy-init on-demand, 36 tool consolidati, HITL, fallback modelli)
 │   ├── hardware_ports.py       # Scanner scheda madre PnP e disabilitazione/ripristino porte e controller inutilizzati
 │   ├── installer.py            # Installer grafico/CLI (.venv, dipendenze, LHM, icona Desktop, check/download Python)
 │   ├── islc_memory.py          # Timer Resolution 0.50 ms, PDH Standby List, MemoryPurge e guardiano ISLC
@@ -79,7 +79,7 @@ PC_Agent_AI/
 ### 3. Agent AI (`modules/ai_agent.py`)
 
 - Costruisce il prompt di sistema dinamicamente dall'hardware rilevato (`_hw_info_cache`) con **lazy-init reale** (nessun import `google-genai` all'avvio finché non si invia un messaggio).
-- Espone **35 tool consolidati**, gestisce il fallback automatico su errori `503`/`504`/`429`/`404` (limitando la cronologia ricreata) e applica conferma obbligatoria HITL su tutti i tool mutativi.
+- Espone **36 tool consolidati**, gestisce il fallback automatico su errori `503`/`504`/`429`/`404` (limitando la cronologia ricreata) e applica conferma obbligatoria HITL su tutti i tool mutativi.
 
 ### 4. Interfaccia Grafica (`modules/agent_win11.py` + `modules/settings_dialog.py`)
 

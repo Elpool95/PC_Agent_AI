@@ -158,12 +158,12 @@ class GeminiAgent:
                 return tools.pulisci_winsxs_dism()["messaggio"]
             return tools.analizza_cache_pulibili_c()
 
-        def gestisci_rete_gaming(azione: str = "stato") -> str | dict:
-            """Gestisce Net Tuning (No Network Throttling, Nagle OFF, NIC EEE OFF). azione: 'stato', 'attiva' o 'ripristina'."""
+        def gestisci_rete_gaming(azione: str = "stato", dns_preset: str = "cloudflare") -> str | dict:
+            """Gestisce Net Tuning (No Network Throttling, Nagle OFF, NIC EEE/Interrupt Moderation OFF) e DNS. azione: 'stato', 'attiva', 'ripristina', 'stato_dns', 'flush_dns', 'imposta_dns'."""
             act = str(azione or "stato").strip().lower()
             if act == "attiva":
                 return self._esegui_con_hitl(
-                    "Attivare Net Tuning (NetworkThrottlingIndex OFF, Nagle OFF, risparmio energetico/EEE scheda di rete OFF)?\n"
+                    "Attivare Net Tuning (NetworkThrottlingIndex OFF, Nagle OFF, EEE/Interrupt Moderation NIC OFF)?\n"
                     f"{self._nota_uac()} Modifica completamente reversibile.",
                     tools.attiva_ottimizzazione_rete,
                 )
@@ -173,10 +173,25 @@ class GeminiAgent:
                     f"{self._nota_uac()}",
                     tools.ripristina_ottimizzazione_rete,
                 )
+            if act == "stato_dns":
+                return tools.stato_dns_attivo()
+            if act == "flush_dns":
+                return tools.svuota_cache_dns()
+            if act == "imposta_dns":
+                return self._esegui_con_hitl(
+                    f"Impostare il DNS rapido '{dns_preset}' sulla scheda di rete attiva e svuotare la cache DNS?\n"
+                    f"{self._nota_uac()}",
+                    tools.imposta_dns_rapido,
+                    preset=dns_preset,
+                )
             return tools.stato_ottimizzazione_rete()
 
-        def gestisci_win_gaming_tuning(azione: str = "stato", disabilita_mpo: bool = False) -> str | dict:
-            """Gestisce MMCSS Tasks\\Games, CPU Core Parking OFF, GameDVR OFF e MPO. azione: 'stato', 'attiva', 'ripristina', 'mpo_off', 'mpo_on'."""
+        def gestisci_win_gaming_tuning(
+            azione: str = "stato",
+            disabilita_mpo: bool = False,
+            msi_target: str = "tutti",
+        ) -> str | dict:
+            """Gestisce MMCSS Tasks\\Games, CPU Core Parking OFF, GameDVR OFF, MPO e MSI Mode GPU/NIC. azione: 'stato', 'attiva', 'ripristina', 'mpo_off', 'mpo_on', 'msi_attiva', 'msi_ripristina'."""
             act = str(azione or "stato").strip().lower()
             if act == "attiva":
                 extra_mpo = " + MPO OFF (riavvio PC)" if disabilita_mpo else ""
@@ -199,6 +214,18 @@ class GeminiAgent:
                     f"{verbo} MPO (Multi-Plane Overlay) in Windows?\n{self._nota_uac()} Richiede un riavvio del PC.",
                     tools.toggle_mpo_windows,
                     disabilita=dis_mpo,
+                )
+            if act == "msi_attiva":
+                return self._esegui_con_hitl(
+                    f"Abilitare MSI Mode (Message Signaled Interrupts) su '{msi_target}' (GPU/NIC) per ridurre la latenza DPC?\n"
+                    f"{self._nota_uac()} Richiede un riavvio del PC ed è reversibile al 100%.",
+                    tools.attiva_msi_mode_dispositivi,
+                    target=msi_target,
+                )
+            if act == "msi_ripristina":
+                return self._esegui_con_hitl(
+                    f"Ripristinare i valori MSI Mode originali su GPU/NIC?\n{self._nota_uac()}",
+                    tools.ripristina_msi_mode_dispositivi,
                 )
             return tools.stato_win_gaming_tuning()
 
@@ -333,6 +360,14 @@ class GeminiAgent:
                 return tools.crea_punto_ripristino(descrizione)["messaggio"]
             return tools.elenca_punti_ripristino()
 
+        def esegui_fix_sistema(azione: str = "check_health") -> str:
+            """Esegue un fix guidato Windows non distruttivo ('check_health', 'scan_health', 'restore_health', 'sfc', 'winsock_reset') previa conferma utente."""
+            if not self._richiedi_conferma(
+                f"Eseguire il ripristino/verifica di sistema '{azione}'?\n{self._nota_uac()}"
+            ):
+                return "Operazione annullata dall'utente."
+            return tools.esegui_fix_sistema(azione=azione)["messaggio"]
+
         return [
             tools.analizza_sistema,
             tools.leggi_sensori_cpu,
@@ -368,6 +403,7 @@ class GeminiAgent:
             gestisci_defender_scan_tuning,
             gestisci_porte_inutilizzate,
             gestisci_punto_ripristino,
+            esegui_fix_sistema,
             ottimizza_disco,
         ]
 
@@ -385,9 +421,9 @@ class GeminiAgent:
             "controllare dischi, salute S.M.A.R.T., cache/temp/storage avanzato e WinSxS (gestisci_cache_e_temp) ed eseguire analisi frammentazione, TRIM SSD o deframmentazione HDD (ottimizza_disco / esegui_trim_ssd), "
             "eseguire l'audit driver/BIOS/Gestione Dispositivi/XMP RAM (audit_driver_e_hardware), gestire avvio automatico e ripristini (elenca_app_avvio, disabilita_app_avvio, ripristina_app_avvio), "
             "verificare rete, ping, jitter, processi che usano la rete, stato aggregato gaming (stato_ottimizzazioni_gaming), "
-            "Net Tuning (gestisci_rete_gaming), Game Mode Windows (gestisci_game_mode_windows), Win Gaming/MPO (gestisci_win_gaming_tuning), "
+            "Net Tuning e DNS rapido/Flush DNS (gestisci_rete_gaming), Game Mode Windows (gestisci_game_mode_windows), Win Gaming/MPO/MSI Mode GPU/NIC (gestisci_win_gaming_tuning), "
             "RAM & Windows Lite / Working Set (gestisci_ram_windows_lite), componenti UWP (gestisci_componenti_background_uwp), Defender (gestisci_defender_scan_tuning), "
-            "porte/controller scheda madre inutilizzati (gestisci_porte_inutilizzate) e punti di ripristino Windows (gestisci_punto_ripristino). "
+            "porte/controller scheda madre inutilizzati (gestisci_porte_inutilizzate), punti di ripristino Windows (gestisci_punto_ripristino) e fix integrità Windows/rete (esegui_fix_sistema). "
             "Prima di applicare modifiche profonde su registro, driver o porte, puoi proporre di creare un punto di ripristino con gestisci_punto_ripristino('crea'). "
             "Quando l'utente segnala lag o ping alto, usa diagnostica_latenza_rete, analizza_processi_rete e gestisci_rete_gaming('stato'); "
             "quando segnala stutter/micro-stutter, usa gestisci_win_gaming_tuning('stato'), gestisci_game_mode_windows('stato') e stato_msi_mode_dispositivi. "
