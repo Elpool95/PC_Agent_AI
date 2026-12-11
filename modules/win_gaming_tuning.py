@@ -48,6 +48,7 @@ _SEARCH_SETTINGS_SUBKEY = r"Software\Microsoft\Windows\CurrentVersion\SearchSett
 _EXPLORER_POL_SUBKEY = r"Software\Policies\Microsoft\Windows\Explorer"
 _DSH_POL_SUBKEY = r"SOFTWARE\Policies\Microsoft\Dsh"
 _EDGE_POL_SUBKEY = r"SOFTWARE\Policies\Microsoft\Edge"
+_CHROME_POL_SUBKEY = r"SOFTWARE\Policies\Google\Chrome"
 _GAMEBAR_SUBKEY = r"Software\Microsoft\GameBar"
 _DX_USER_GPU_SUBKEY = r"Software\Microsoft\DirectX\UserGpuPreferences"
 _BLOAT_RAM_PROCS = frozenset({"widgets.exe", "widgetservice.exe", "phoneexperiencehost.exe"})
@@ -80,6 +81,9 @@ _WORKING_SET_SKIP_PROCS = frozenset({
     "wininit.exe", "winlogon.exe", "services.exe", "lsass.exe", "svchost.exe",
     "dwm.exe", "explorer.exe", "msmpeng.exe", "audiodg.exe", "memory compression",
 })
+_WORKING_SET_TRIMMABLE_APP = frozenset({"discord.exe", "steamwebhelper.exe"}) | frozenset(
+    p for p in GAMING_THROTTLE_PROCESSES if "riot" not in p and "vgc" not in p and "vgtray" not in p
+)
 
 
 def _carica_stato_file(path: str | None = None) -> dict:
@@ -752,15 +756,19 @@ def stato_ram_windows_lite() -> dict:
     allow_news = _leggi_reg_valore(winreg.HKEY_LOCAL_MACHINE, _DSH_POL_SUBKEY, "AllowNewsAndInterests")
     edge_boost = _leggi_reg_valore(winreg.HKEY_LOCAL_MACHINE, _EDGE_POL_SUBKEY, "StartupBoostEnabled")
     edge_bg = _leggi_reg_valore(winreg.HKEY_LOCAL_MACHINE, _EDGE_POL_SUBKEY, "BackgroundModeEnabled")
+    edge_sleep = _leggi_reg_valore(winreg.HKEY_LOCAL_MACHINE, _EDGE_POL_SUBKEY, "SleepingTabsEnabled")
+    chrome_mem = _leggi_reg_valore(winreg.HKEY_LOCAL_MACHINE, _CHROME_POL_SUBKEY, "HighEfficiencyModeEnabled")
+    chrome_bg = _leggi_reg_valore(winreg.HKEY_LOCAL_MACHINE, _CHROME_POL_SUBKEY, "BackgroundModeEnabled")
 
     widgets_off = (taskbar_da == 0) or (allow_news == 0)
     bg_apps_off = (bg_global == 1) and (bg_search in (0, None))
     search_lite = (dyn_search == 0) or (no_web_sugg == 1)
     explorer_lite = (sync_notif == 0) and (show_rec in (0, None)) and (show_freq == 0) and (show_recent == 0)
     edge_preload_off = (edge_boost == 0) and (edge_bg == 0)
+    browser_memory_saver = (edge_sleep == 1) and (chrome_mem == 1) and (chrome_bg == 0)
 
     attivo = widgets_off and bg_apps_off and search_lite
-    parziale = widgets_off or bg_apps_off or search_lite or explorer_lite or edge_preload_off
+    parziale = widgets_off or bg_apps_off or search_lite or explorer_lite or edge_preload_off or browser_memory_saver
 
     return {
         "attivo": attivo,
@@ -770,6 +778,7 @@ def stato_ram_windows_lite() -> dict:
         "search_lite": search_lite,
         "explorer_lite": explorer_lite,
         "edge_preload_off": edge_preload_off,
+        "browser_memory_saver": browser_memory_saver,
         "TaskbarDa": taskbar_da,
         "GlobalUserDisabled": bg_global,
         "BackgroundAppGlobalToggle": bg_search,
@@ -782,6 +791,9 @@ def stato_ram_windows_lite() -> dict:
         "AllowNewsAndInterests": allow_news,
         "StartupBoostEnabled": edge_boost,
         "BackgroundModeEnabled": edge_bg,
+        "EdgeSleepingTabsEnabled": edge_sleep,
+        "ChromeHighEfficiencyModeEnabled": chrome_mem,
+        "ChromeBackgroundModeEnabled": chrome_bg,
     }
 
 
@@ -814,6 +826,7 @@ def attiva_ram_windows_lite(includi_policy_sistema: bool = True) -> str:
                 "ShowSyncProviderNotifications", "ShowRecommendations",
                 "ShowFrequent", "ShowRecent",
                 "AllowNewsAndInterests", "StartupBoostEnabled", "BackgroundModeEnabled",
+                "EdgeSleepingTabsEnabled", "ChromeHighEfficiencyModeEnabled", "ChromeBackgroundModeEnabled",
             )
         }
 
@@ -839,11 +852,14 @@ def attiva_ram_windows_lite(includi_policy_sistema: bool = True) -> str:
             f"Search Highlights OFF (chiusi {chiusi} processi bloat) ●."
         )
 
-    # Livello 2: Policy HKLM (blocco pre-caricamento Widget/WebView2 + Edge Startup Boost OFF)
+    # Livello 2: Policy HKLM (blocco pre-caricamento Widget/WebView2 + Edge/Chrome Memory Saver & Background OFF)
     comandi = [
         f"reg.exe add 'HKLM\\{_DSH_POL_SUBKEY}' /v AllowNewsAndInterests /t REG_DWORD /d 0 /f | Out-Null",
         f"reg.exe add 'HKLM\\{_EDGE_POL_SUBKEY}' /v StartupBoostEnabled /t REG_DWORD /d 0 /f | Out-Null",
         f"reg.exe add 'HKLM\\{_EDGE_POL_SUBKEY}' /v BackgroundModeEnabled /t REG_DWORD /d 0 /f | Out-Null",
+        f"reg.exe add 'HKLM\\{_EDGE_POL_SUBKEY}' /v SleepingTabsEnabled /t REG_DWORD /d 1 /f | Out-Null",
+        f"reg.exe add 'HKLM\\{_CHROME_POL_SUBKEY}' /v HighEfficiencyModeEnabled /t REG_DWORD /d 1 /f | Out-Null",
+        f"reg.exe add 'HKLM\\{_CHROME_POL_SUBKEY}' /v BackgroundModeEnabled /t REG_DWORD /d 0 /f | Out-Null",
     ]
     try:
         ok, usato_uac, dettaglio = _esegui_ps_elevato(comandi)
@@ -851,7 +867,7 @@ def attiva_ram_windows_lite(includi_policy_sistema: bool = True) -> str:
             tag = "1 UAC" if usato_uac else "Admin, zero UAC"
             return (
                 f"RAM & Windows Lite attivato (HKCU + Policy HKLM con {tag}): Widget e pre-caricamento WebView2 OFF, "
-                f"App UWP background OFF, Search Highlights OFF, Edge Startup Boost OFF (chiusi {chiusi} processi bloat) ●."
+                f"App UWP background OFF, Search Highlights OFF, Edge/Chrome Memory Saver ON (chiusi {chiusi} processi bloat) ●."
             )
         if usato_uac:
             return (
@@ -885,16 +901,19 @@ def ripristina_ram_windows_lite() -> str:
     ripristina_componenti_background_uwp()
 
     comandi = []
-    for subkey, key in (
-        (_DSH_POL_SUBKEY, "AllowNewsAndInterests"),
-        (_EDGE_POL_SUBKEY, "StartupBoostEnabled"),
-        (_EDGE_POL_SUBKEY, "BackgroundModeEnabled"),
+    for subkey, reg_val, snap_key in (
+        (_DSH_POL_SUBKEY, "AllowNewsAndInterests", "AllowNewsAndInterests"),
+        (_EDGE_POL_SUBKEY, "StartupBoostEnabled", "StartupBoostEnabled"),
+        (_EDGE_POL_SUBKEY, "BackgroundModeEnabled", "BackgroundModeEnabled"),
+        (_EDGE_POL_SUBKEY, "SleepingTabsEnabled", "EdgeSleepingTabsEnabled"),
+        (_CHROME_POL_SUBKEY, "HighEfficiencyModeEnabled", "ChromeHighEfficiencyModeEnabled"),
+        (_CHROME_POL_SUBKEY, "BackgroundModeEnabled", "ChromeBackgroundModeEnabled"),
     ):
-        prev = _int_or(key, None)
+        prev = _int_or(snap_key, None)
         if prev is not None and 0 <= prev <= 1:
-            comandi.append(f"reg.exe add 'HKLM\\{subkey}' /v {key} /t REG_DWORD /d {prev} /f | Out-Null")
+            comandi.append(f"reg.exe add 'HKLM\\{subkey}' /v {reg_val} /t REG_DWORD /d {prev} /f | Out-Null")
         else:
-            comandi.append(f"reg.exe delete 'HKLM\\{subkey}' /v {key} /f 2>$null | Out-Null")
+            comandi.append(f"reg.exe delete 'HKLM\\{subkey}' /v {reg_val} /f 2>$null | Out-Null")
 
     try:
         ok, usato_uac, dettaglio = _esegui_ps_elevato(comandi)
@@ -1048,7 +1067,8 @@ def riduci_working_set_background(min_rss_mb: int = 25) -> dict:
             mem = proc.info.get("memory_info")
             if not pid or pid <= 4 or pid in (my_pid, fg_pid) or not mem or mem.rss < min_bytes:
                 continue
-            if nome in PROTECTED_PROCESSES or nome in _WORKING_SET_SKIP_PROCS or nome in KNOWN_GAME_PROCESSES or pid in _BOOSTED_GAME_PIDS:
+            protetto = nome in PROTECTED_PROCESSES and nome not in _WORKING_SET_TRIMMABLE_APP
+            if protetto or nome in _WORKING_SET_SKIP_PROCS or nome in KNOWN_GAME_PROCESSES or pid in _BOOSTED_GAME_PIDS:
                 continue
 
             prima = mem.rss
@@ -1259,21 +1279,24 @@ def ripristina_componenti_background_uwp() -> str:
 
 
 def stato_defender_scan_tuning() -> dict:
-    """Legge da HKLM (zero UAC, zero subprocess) i limiti di scansione Windows Defender (AvgCPULoadFactor e ScanOnlyIfIdle)."""
+    """Legge da HKLM (zero UAC, zero subprocess) i limiti di scansione Windows Defender (AvgCPULoadFactor, ScanOnlyIfIdle, LowCpuPriority)."""
     cpu_raw = _leggi_reg_valore(winreg.HKEY_LOCAL_MACHINE, _DEFENDER_SCAN_SUBKEY, "AvgCPULoadFactor")
     idle_raw = _leggi_reg_valore(winreg.HKEY_LOCAL_MACHINE, _DEFENDER_SCAN_SUBKEY, "ScanOnlyIfIdle")
+    low_prio_raw = _leggi_reg_valore(winreg.HKEY_LOCAL_MACHINE, _DEFENDER_SCAN_SUBKEY, "LowCpuPriority")
 
     cpu_pct = int(cpu_raw) if isinstance(cpu_raw, int) else 50
     only_idle = (int(idle_raw) != 0) if isinstance(idle_raw, int) else True
+    low_prio = (int(low_prio_raw) != 0) if isinstance(low_prio_raw, int) else False
     return {
         "attivo": cpu_pct <= 25 and only_idle,
         "scan_avg_cpu_load_factor": cpu_pct,
         "scan_only_if_idle": only_idle,
+        "enable_low_cpu_priority": low_prio,
     }
 
 
 def attiva_defender_scan_tuning(max_cpu_pct: int = 20) -> str:
-    """Limita la CPU delle scansioni Windows Defender (10-50%, default 20%) e forza scansioni solo in idle senza disattivare l'antivirus (1 UAC)."""
+    """Limita la CPU delle scansioni Windows Defender (10-50%, default 20%), attiva LowCpuPriority e forza scansioni solo in idle (1 UAC)."""
     try:
         pct = max(10, min(int(max_cpu_pct), 50))
     except (TypeError, ValueError):
@@ -1285,17 +1308,18 @@ def attiva_defender_scan_tuning(max_cpu_pct: int = 20) -> str:
         stato_file["defender_scan_snapshot"] = {
             "scan_avg_cpu_load_factor": cur["scan_avg_cpu_load_factor"],
             "scan_only_if_idle": cur["scan_only_if_idle"],
+            "enable_low_cpu_priority": cur["enable_low_cpu_priority"],
         }
 
-    cmd = f"Set-MpPreference -ScanAvgCPULoadFactor {pct} -ScanOnlyIfIdleEnabled $true"
+    cmd = f"Set-MpPreference -ScanAvgCPULoadFactor {pct} -ScanOnlyIfIdleEnabled $true -EnableLowCpuPriority $true"
     try:
         ok, usato_uac, dettaglio = _esegui_ps_elevato([cmd])
         if ok:
             _salva_stato_file(stato_file)
             tag = "1 UAC" if usato_uac else "Admin, zero UAC"
             return (
-                f"Tuning sicuro Windows Defender attivato ({tag}): limite CPU scansioni {pct}% "
-                "e scansioni pianificate solo a PC inattivo (protezione in tempo reale sempre attiva) ●."
+                f"Tuning sicuro Windows Defender attivato ({tag}): limite CPU scansioni {pct}%, "
+                "priorità CPU bassa e scansioni solo a PC inattivo (protezione in tempo reale sempre attiva) ●."
             )
         if usato_uac:
             return "Ottimizzazione scansioni Windows Defender annullata nella finestra UAC ○."
@@ -1553,8 +1577,12 @@ def ripristina_defender_scan_tuning() -> str:
     orig_cpu = snapshot.get("scan_avg_cpu_load_factor", 50)
     orig_cpu_int = int(orig_cpu) if isinstance(orig_cpu, int) and 5 <= orig_cpu <= 100 else 50
     orig_idle = "$true" if snapshot.get("scan_only_if_idle", True) else "$false"
+    orig_low_prio = "$true" if snapshot.get("enable_low_cpu_priority", False) else "$false"
 
-    cmd = f"Set-MpPreference -ScanAvgCPULoadFactor {orig_cpu_int} -ScanOnlyIfIdleEnabled {orig_idle}"
+    cmd = (
+        f"Set-MpPreference -ScanAvgCPULoadFactor {orig_cpu_int} "
+        f"-ScanOnlyIfIdleEnabled {orig_idle} -EnableLowCpuPriority {orig_low_prio}"
+    )
     try:
         ok, usato_uac, dettaglio = _esegui_ps_elevato([cmd])
         if ok:
@@ -1567,3 +1595,134 @@ def ripristina_defender_scan_tuning() -> str:
         return f"Errore durante il ripristino di Windows Defender: {dettaglio or 'comando fallito'}"
     except Exception as exc:
         return f"Errore durante il ripristino di Windows Defender: {exc}"
+
+
+_DEFENDER_EXCLUSIONS_KEY = "defender_exclusions_added"
+_DEFENDER_PATH_FORBIDDEN_CHARS = frozenset(";&|$`'\"\r\n")
+_DEFENDER_FORBIDDEN_DIRS = frozenset({
+    "c:\\windows", "c:\\windows\\system32", "c:\\windows\\syswow64",
+    "c:\\program files", "c:\\program files (x86)", "c:\\programdata", "c:\\users",
+})
+
+
+def _valida_percorso_esclusione_defender(percorso: str, require_exists: bool = True) -> tuple[str | None, str]:
+    raw = str(percorso or "").strip().strip('"').strip("'")
+    if not raw or any(ch in _DEFENDER_PATH_FORBIDDEN_CHARS for ch in raw) or ".." in raw:
+        return None, "Percorso esclusione Defender non valido o contenente caratteri non consentiti."
+    norm = os.path.normpath(raw)
+    if len(norm) <= 3 or not re.match(r"^[A-Za-z]:\\", norm):
+        return None, "Specificare una sottocartella completa (mai una radice disco come C:\\)."
+    if norm.lower() in _DEFENDER_FORBIDDEN_DIRS:
+        return None, f"Azione bloccata: '{norm}' è una cartella di sistema protetta non escludibile."
+    if require_exists and not os.path.isdir(norm):
+        return None, f"Cartella non trovata sul disco: '{norm}'."
+    return norm, ""
+
+
+def stato_esclusioni_defender(state_file: str | None = None) -> dict:
+    """Legge le esclusioni cartella attive su Windows Defender e quelle aggiunte da PC Agent AI."""
+    target = state_file or GAMING_STATE_FILE
+    stato = state_store.carica_json_file(target)
+    aggiunte = stato.get(_DEFENDER_EXCLUSIONS_KEY)
+    aggiunte_list = list(aggiunte) if isinstance(aggiunte, list) else []
+    attive: list[str] = []
+    try:
+        out = subprocess.check_output(
+            ["powershell", "-NoProfile", "-Command", "(Get-MpPreference).ExclusionPath"],
+            encoding="utf-8",
+            errors="ignore",
+            stderr=subprocess.DEVNULL,
+            timeout=8,
+            creationflags=NO_WINDOW,
+        ).strip()
+        attive = [r.strip() for r in out.splitlines() if r.strip()]
+    except (OSError, subprocess.SubprocessError):
+        pass
+    return {
+        "esclusioni_attive": attive,
+        "aggiunte_da_agent": aggiunte_list,
+    }
+
+
+def _esegui_mp_preference_path(cmdlet: str, norm_path: str, is_admin_fn=None, esegui_elevato_fn=None) -> tuple[bool, bool, str]:
+    escaped = norm_path.replace("'", "''")
+    ps_script = f"{cmdlet} -ExclusionPath '{escaped}' -ErrorAction Stop"
+    b64 = base64.b64encode(ps_script.encode("utf-16-le")).decode("ascii")
+    args = ["-NoProfile", "-NonInteractive", "-EncodedCommand", b64]
+    param_uac = f"-NoProfile -NonInteractive -EncodedCommand {b64}"
+    if esegui_elevato_fn is not None:
+        return esegui_elevato_fn("powershell.exe", args, param_uac, timeout=30)
+    return state_store.esegui_comando_elevato("powershell.exe", args, param_uac, timeout=30, is_admin_fn=is_admin_fn)
+
+
+def aggiungi_esclusione_defender(
+    percorso: str,
+    state_file: str | None = None,
+    is_admin_fn=None,
+    esegui_elevato_fn=None,
+) -> str:
+    """Aggiunge in opt-in una cartella specifica alle esclusioni di Windows Defender (Add-MpPreference)."""
+    norm, err = _valida_percorso_esclusione_defender(percorso, require_exists=True)
+    if not norm:
+        return err
+    try:
+        ok, usato_uac, dettaglio = _esegui_mp_preference_path(
+            "Add-MpPreference", norm, is_admin_fn=is_admin_fn, esegui_elevato_fn=esegui_elevato_fn
+        )
+    except OSError as exc:
+        return f"Errore aggiunta esclusione Defender: {exc}"
+    if not ok:
+        if usato_uac and dettaglio == "annullato":
+            return "Aggiunta esclusione Defender annullata nella finestra UAC."
+        return f"Errore aggiunta esclusione Defender: {dettaglio or 'comando fallito'}"
+
+    target = state_file or GAMING_STATE_FILE
+    with state_store.transazione_json(target):
+        stato = state_store.carica_json_file(target)
+        lista = stato.get(_DEFENDER_EXCLUSIONS_KEY)
+        if not isinstance(lista, list):
+            lista = []
+        if norm not in lista:
+            lista.append(norm)
+        stato[_DEFENDER_EXCLUSIONS_KEY] = lista
+        state_store.salva_json_file(target, stato)
+
+    tag = "1 UAC" if usato_uac else "Admin, zero UAC"
+    return f"Esclusione Windows Defender aggiunta per '{norm}' ({tag}) ●."
+
+
+def rimuovi_esclusione_defender(
+    percorso: str,
+    state_file: str | None = None,
+    is_admin_fn=None,
+    esegui_elevato_fn=None,
+) -> str:
+    """Rimuove una cartella dalle esclusioni di Windows Defender (Remove-MpPreference)."""
+    norm, err = _valida_percorso_esclusione_defender(percorso, require_exists=False)
+    if not norm:
+        return err
+    try:
+        ok, usato_uac, dettaglio = _esegui_mp_preference_path(
+            "Remove-MpPreference", norm, is_admin_fn=is_admin_fn, esegui_elevato_fn=esegui_elevato_fn
+        )
+    except OSError as exc:
+        return f"Errore rimozione esclusione Defender: {exc}"
+    if not ok:
+        if usato_uac and dettaglio == "annullato":
+            return "Rimozione esclusione Defender annullata nella finestra UAC."
+        return f"Errore rimozione esclusione Defender: {dettaglio or 'comando fallito'}"
+
+    target = state_file or GAMING_STATE_FILE
+    with state_store.transazione_json(target):
+        stato = state_store.carica_json_file(target)
+        lista = stato.get(_DEFENDER_EXCLUSIONS_KEY)
+        if isinstance(lista, list):
+            nuova = [p for p in lista if os.path.normcase(str(p)) != os.path.normcase(norm)]
+            if nuova:
+                stato[_DEFENDER_EXCLUSIONS_KEY] = nuova
+            else:
+                stato.pop(_DEFENDER_EXCLUSIONS_KEY, None)
+            state_store.salva_json_file(target, stato, rimuovi_se_vuoto=True)
+
+    tag = "1 UAC" if usato_uac else "Admin, zero UAC"
+    return f"Esclusione Windows Defender rimossa per '{norm}' ({tag}) ○."

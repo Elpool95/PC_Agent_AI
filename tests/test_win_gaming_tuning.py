@@ -118,7 +118,9 @@ def test_attiva_ripristina_win_gaming_e_toggle_mpo(tmp_path):
 def test_stato_attiva_ripristina_ram_windows_lite(tmp_path):
     state_file = str(tmp_path / "gaming_state.json")
 
-    def _fake_reg_on(_hive, _subkey, nome):
+    def _fake_reg_on(_hive, subkey, nome):
+        if "Chrome" in str(subkey):
+            return {"HighEfficiencyModeEnabled": 1, "BackgroundModeEnabled": 0}.get(nome)
         return {
             "TaskbarDa": 0,
             "GlobalUserDisabled": 1,
@@ -128,6 +130,7 @@ def test_stato_attiva_ripristina_ram_windows_lite(tmp_path):
             "AllowNewsAndInterests": 0,
             "StartupBoostEnabled": 0,
             "BackgroundModeEnabled": 0,
+            "SleepingTabsEnabled": 1,
         }.get(nome)
 
     with patch.object(wgt, "_leggi_reg_valore", side_effect=_fake_reg_on):
@@ -137,6 +140,7 @@ def test_stato_attiva_ripristina_ram_windows_lite(tmp_path):
     assert st["bg_apps_off"] is True
     assert st["search_lite"] is True
     assert st["edge_preload_off"] is True
+    assert st["browser_memory_saver"] is True
 
     # Attivazione solo HKCU (zero UAC)
     with patch.object(wgt, "GAMING_STATE_FILE", state_file), \
@@ -159,6 +163,8 @@ def test_stato_attiva_ripristina_ram_windows_lite(tmp_path):
         assert cmd_on.count('"') == 2
         assert "AllowNewsAndInterests" in cmd_on
         assert "StartupBoostEnabled" in cmd_on
+        assert "HighEfficiencyModeEnabled" in cmd_on
+        assert "SleepingTabsEnabled" in cmd_on
 
         msg_rest = wgt.ripristina_ram_windows_lite()
         assert "ripristinato" in msg_rest.lower()
@@ -184,16 +190,19 @@ def test_riduci_working_set_background_protegge_processi():
     p_bg = MagicMock()
     p_bg.info = {"pid": 300, "name": "somebgapp.exe", "memory_info": SimpleNamespace(rss=100 * 1024 * 1024)}
     p_bg.memory_info.return_value = SimpleNamespace(rss=40 * 1024 * 1024)
+    p_discord = MagicMock()
+    p_discord.info = {"pid": 350, "name": "Discord.exe", "memory_info": SimpleNamespace(rss=200 * 1024 * 1024)}
+    p_discord.memory_info.return_value = SimpleNamespace(rss=100 * 1024 * 1024)
 
-    with patch("psutil.process_iter", return_value=[p_prot, p_sys, p_game, p_bg]), \
+    with patch("psutil.process_iter", return_value=[p_prot, p_sys, p_game, p_bg, p_discord]), \
          patch("ctypes.windll.kernel32.OpenProcess", return_value=999) as mock_open, \
          patch("ctypes.windll.psapi.EmptyWorkingSet", return_value=1), \
          patch("ctypes.windll.kernel32.CloseHandle"):
         res = wgt.riduci_working_set_background(min_rss_mb=25)
 
-    assert res["processi_ottimizzati"] == 1
-    assert res["mb_recuperati"] == 60.0
-    mock_open.assert_called_once_with(0x0500, False, 300)
+    assert res["processi_ottimizzati"] == 2
+    assert res["mb_recuperati"] == 160.0
+    assert [c.args for c in mock_open.call_args_list] == [(0x0500, False, 300), (0x0500, False, 350)]
 
 
 def test_core_parking_win32_e_stato_senza_msi():
@@ -333,19 +342,19 @@ def test_componenti_background_uwp_mai_e_ripristino(tmp_path):
 def test_defender_scan_tuning_attiva_e_ripristina(tmp_path):
     state_file = str(tmp_path / "gaming_state.json")
 
-    with patch("modules.win_gaming_tuning._leggi_reg_valore", side_effect=[None, None]):
+    with patch("modules.win_gaming_tuning._leggi_reg_valore", side_effect=[None, None, None]):
         st0 = wgt.stato_defender_scan_tuning()
     assert st0["attivo"] is False
     assert st0["scan_avg_cpu_load_factor"] == 50
     assert st0["scan_only_if_idle"] is True
 
-    with patch("modules.win_gaming_tuning._leggi_reg_valore", side_effect=[20, 1]):
+    with patch("modules.win_gaming_tuning._leggi_reg_valore", side_effect=[20, 1, 1]):
         st1 = wgt.stato_defender_scan_tuning()
     assert st1["attivo"] is True
 
     # Attivazione con clamp sicuro (5 -> 10) e snapshot salvato
     with patch("modules.win_gaming_tuning.GAMING_STATE_FILE", state_file), \
-         patch("modules.win_gaming_tuning._leggi_reg_valore", side_effect=[50, 1]), \
+         patch("modules.win_gaming_tuning._leggi_reg_valore", side_effect=[50, 1, 0]), \
          patch("ctypes.windll.shell32.ShellExecuteW", return_value=42) as m_uac:
         msg_on = wgt.attiva_defender_scan_tuning(max_cpu_pct=5)
     assert "10%" in msg_on
@@ -476,6 +485,41 @@ def test_ottimizza_cpu_background_dinamico_attiva_e_ripristina():
 
     mouse_acc = wgt.leggi_accelerazione_mouse_windows()
     assert mouse_acc is None or isinstance(mouse_acc, bool)
+
+
+def test_defender_low_cpu_priority_ed_esclusioni_dast(tmp_path):
+    state_file = str(tmp_path / "gaming_state.json")
+    game_dir = tmp_path / "SteamLibrary"
+    game_dir.mkdir()
+
+    # DAST: radice disco, cartelle di sistema protette, path traversal, metacaratteri shell, cartella inesistente
+    for bad in ("C:\\", "C:\\Windows", "C:\\Windows\\System32", "D:\\Games;calc", "..\\secret", str(tmp_path / "missing")):
+        msg_bad = wgt.aggiungi_esclusione_defender(bad, state_file=state_file)
+        assert "non valid" in msg_bad.lower() or "bloccata" in msg_bad.lower() or "radice" in msg_bad.lower() or "non trovata" in msg_bad.lower()
+
+    # Aggiunta valida + lettura stato + rimozione
+    with patch("modules.state_store.esegui_comando_elevato", return_value=(True, False, "")) as m_add:
+        msg_ok = wgt.aggiungi_esclusione_defender(str(game_dir), state_file=state_file)
+    assert "aggiunta" in msg_ok.lower()
+    assert "-EncodedCommand" in m_add.call_args[0][1]
+
+    with patch("subprocess.check_output", return_value=f"{game_dir}\n"):
+        st = wgt.stato_esclusioni_defender(state_file=state_file)
+    assert str(game_dir) in st["esclusioni_attive"]
+    assert str(game_dir) in st["aggiunte_da_agent"]
+
+    with patch("modules.state_store.esegui_comando_elevato", return_value=(True, True, "")):
+        msg_rem = wgt.rimuovi_esclusione_defender(str(game_dir), state_file=state_file)
+    assert "rimossa" in msg_rem.lower()
+    assert wgt.stato_esclusioni_defender(state_file=state_file)["aggiunte_da_agent"] == []
+
+    # EnableLowCpuPriority in attiva_defender_scan_tuning
+    with patch.object(wgt, "GAMING_STATE_FILE", state_file), \
+         patch.object(wgt, "_leggi_reg_valore", return_value=None), \
+         patch.object(wgt, "_esegui_ps_elevato", return_value=(True, False, "")) as m_ps:
+        msg_def = wgt.attiva_defender_scan_tuning(15)
+    assert "priorità cpu bassa" in msg_def.lower()
+    assert "-EnableLowCpuPriority $true" in m_ps.call_args[0][0][0]
 
 
 

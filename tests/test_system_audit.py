@@ -406,3 +406,30 @@ def test_esegui_fix_sistema_e_dast():
         res_uac = system_audit.esegui_fix_sistema("sfc")
     assert res_uac["ok"] is False
     assert "annullato" in res_uac["messaggio"].lower()
+
+
+def test_servizi_per_utente_svchost_pausa_e_riavvio(tmp_path):
+    state_file = str(tmp_path / "state.json")
+    assert tools._e_servizio_utente_dinamico("WpnUserService_49ff9") is True
+    assert tools._e_servizio_utente_dinamico("CDPUserSvc_49ff9") is True
+    assert tools._e_servizio_utente_dinamico("WpnUserService;calc") is False
+
+    with patch.object(tools, "GAMING_STATE_FILE", state_file), \
+         patch.object(tools, "_SERVIZI_IN_PAUSA", []), \
+         patch("modules.tools.esegui_comando_elevato", return_value=(True, False, "")) as m_pause:
+        msg_p = tools.pausa_servizi_gaming(["CDPSvc", "WpnUserService_49ff9", "BadSvc;calc"])
+    assert "CDPSvc" in msg_p and "WpnUserService_49ff9" in msg_p
+    ps_cmd_p = m_pause.call_args[0][1][4]
+    # sc.exe config solo su servizio fisso CDPSvc, mai su WpnUserService_49ff9
+    assert "sc.exe config CDPSvc start= disabled" in ps_cmd_p
+    assert "sc.exe config WpnUserService_49ff9" not in ps_cmd_p
+    assert "Stop-Service -Name CDPSvc,WpnUserService_49ff9" in ps_cmd_p
+
+    with patch.object(tools, "GAMING_STATE_FILE", state_file), \
+         patch.object(tools, "_SERVIZI_IN_PAUSA", ["CDPSvc", "WpnUserService_49ff9"]), \
+         patch("modules.tools.esegui_comando_elevato", return_value=(True, False, "")) as m_res:
+        msg_r = tools.riavvia_servizi_gaming()
+    assert "WpnUserService_49ff9" in msg_r
+    ps_cmd_r = m_res.call_args[0][1][4]
+    assert "sc.exe config WpnUserService_49ff9" not in ps_cmd_r
+    assert "Start-Service -Name CDPSvc,WpnUserService_49ff9" in ps_cmd_r

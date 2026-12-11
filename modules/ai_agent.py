@@ -288,12 +288,16 @@ class GeminiAgent:
                 )
             return tools.stato_componenti_background_uwp()
 
-        def gestisci_defender_scan_tuning(azione: str = "stato", max_cpu_pct: int = 20) -> str | dict:
-            """Gestisce limite CPU scansioni Windows Defender (10-50%, solo idle). azione: 'stato', 'attiva' o 'ripristina'."""
+        def gestisci_defender_scan_tuning(
+            azione: str = "stato",
+            max_cpu_pct: int = 20,
+            percorso: str = "",
+        ) -> str | dict:
+            """Gestisce limite CPU/LowCpuPriority Windows Defender (10-50%, solo idle) ed esclusioni cartelle opt-in. azione: 'stato', 'attiva', 'ripristina', 'lista_esclusioni', 'aggiungi_esclusione' o 'rimuovi_esclusione'."""
             act = str(azione or "stato").strip().lower()
             if act == "attiva":
                 return self._esegui_con_hitl(
-                    f"Ottimizzare le scansioni Windows Defender (CPU max {max_cpu_pct}%, scansioni solo a PC inattivo, protezione in tempo reale sempre attiva)?\n"
+                    f"Ottimizzare le scansioni Windows Defender (CPU max {max_cpu_pct}%, priorità bassa, scansioni solo a PC inattivo, protezione in tempo reale sempre attiva)?\n"
                     f"{self._nota_uac()} Modifica completamente reversibile.",
                     tools.attiva_defender_scan_tuning,
                     max_cpu_pct=max_cpu_pct,
@@ -302,6 +306,21 @@ class GeminiAgent:
                 return self._esegui_con_hitl(
                     f"Ripristinare i parametri di scansione Windows Defender ai valori originali?\n{self._nota_uac()}",
                     tools.ripristina_defender_scan_tuning,
+                )
+            if act == "lista_esclusioni":
+                return tools.stato_esclusioni_defender()
+            if act == "aggiungi_esclusione":
+                return self._esegui_con_hitl(
+                    f"ATTENZIONE: escludere '{percorso}' dalla scansione in tempo reale di Windows Defender?\n"
+                    f"Usare solo per cartelle fidate (es. librerie giochi o .venv). {self._nota_uac()}",
+                    tools.aggiungi_esclusione_defender,
+                    percorso,
+                )
+            if act == "rimuovi_esclusione":
+                return self._esegui_con_hitl(
+                    f"Rimuovere '{percorso}' dalle esclusioni di Windows Defender?\n{self._nota_uac()}",
+                    tools.rimuovi_esclusione_defender,
+                    percorso,
                 )
             return tools.stato_defender_scan_tuning()
 

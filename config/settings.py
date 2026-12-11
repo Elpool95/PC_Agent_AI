@@ -195,6 +195,16 @@ GAMING_PAUSABLE_SERVICES = (
     "WerSvc",
     "BITS",
     "wuauserv",
+    "CDPSvc",
+    "InstallService",
+    "MapsBroker",
+)
+
+# Prefissi dei servizi per-utente Windows (*_XXXXX) pausabili in Gaming Mode senza toccare il template
+GAMING_PAUSABLE_USER_SERVICE_PREFIXES = (
+    "WpnUserService",
+    "CDPUserSvc",
+    "cbdhsvc",
 )
 
 # Launcher secondari segnalati nel check-up pre-partita e messi a priorità ridotta (non chiusi forzatamente)

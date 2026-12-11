@@ -22,6 +22,7 @@ import config.settings as _cfg_mod
 from config.settings import (
     BASE_DIR, SAFE_TO_CLOSE, PROTECTED_PROCESSES, NO_WINDOW,
     DISK_CRIT, GPU_TEMP_WARN, GAMING_PAUSABLE_SERVICES,
+    GAMING_PAUSABLE_USER_SERVICE_PREFIXES,
     GAMING_THROTTLE_PROCESSES, GAMING_OPTIONAL_LAUNCHERS,
     GAMING_STATE_FILE, HW_CACHE_FILE, TELEMETRY_INTERVAL_NORMAL, TELEMETRY_INTERVAL_GAMING,
     FPS_CAP_MARGIN_HZ, FPS_CAP_MIN, PSU_WATTAGE,
@@ -1810,7 +1811,41 @@ _DEFAULT_SERVICE_START_TYPES: dict[str, str] = {
     "WerSvc": "demand",
     "BITS": "delayed-auto",
     "wuauserv": "demand",
+    "CDPSvc": "auto",
+    "InstallService": "demand",
+    "MapsBroker": "delayed-auto",
 }
+_USER_SVC_NAME_RE = re.compile(r"^[A-Za-z0-9_]{3,80}$")
+
+
+def _e_servizio_utente_dinamico(nome: str) -> bool:
+    """True se `nome` è un servizio per-utente (*_XXXXX) appartenente ai prefissi consentiti."""
+    if not isinstance(nome, str) or not _USER_SVC_NAME_RE.fullmatch(nome):
+        return False
+    low = nome.lower()
+    return any(low.startswith(f"{pref.lower()}_") for pref in GAMING_PAUSABLE_USER_SERVICE_PREFIXES)
+
+
+def _e_servizio_pausabile_valido(nome: str) -> bool:
+    return (nome in GAMING_PAUSABLE_SERVICES) or _e_servizio_utente_dinamico(nome)
+
+
+def _trova_servizi_utente_attivi() -> list[str]:
+    """Individua i servizi per-utente Windows (*_XXXXX) in esecuzione sui prefissi consentiti."""
+    if getattr(psutil.win_service_get, "__module__", "") != "psutil":
+        return []
+    trovati: list[str] = []
+    try:
+        for svc in psutil.win_service_iter():
+            try:
+                nome = svc.name()
+                if _e_servizio_utente_dinamico(nome) and svc.status() == "running":
+                    trovati.append(nome)
+            except Exception:
+                continue
+    except Exception:
+        pass
+    return sorted(trovati)
 
 
 def _leggi_start_type_servizio(nome: str) -> str | None:
@@ -1848,13 +1883,13 @@ def _servizi_salvati_da_riavviare() -> list[str]:
     su_disco = stato.get("servizi_in_pausa", [])
     unione = []
     for s in list(_SERVIZI_IN_PAUSA) + (su_disco if isinstance(su_disco, list) else []):
-        if s in GAMING_PAUSABLE_SERVICES and s not in unione:
+        if _e_servizio_pausabile_valido(s) and s not in unione:
             unione.append(s)
     return unione
 
 
 def servizi_gaming_attivi() -> list[str]:
-    """Restituisce i servizi dell'allowlist GAMING_PAUSABLE_SERVICES attualmente in esecuzione."""
+    """Restituisce i servizi dell'allowlist GAMING_PAUSABLE_SERVICES e per-utente (*_XXXXX) attualmente in esecuzione."""
     attivi = []
     for nome in GAMING_PAUSABLE_SERVICES:
         try:
@@ -1863,6 +1898,9 @@ def servizi_gaming_attivi() -> list[str]:
                 attivi.append(nome)
         except Exception:
             pass
+    for nome_u in _trova_servizi_utente_attivi():
+        if nome_u not in attivi:
+            attivi.append(nome_u)
     return attivi
 
 
@@ -2244,14 +2282,15 @@ def stato_ottimizzazioni_gaming(usa_cache: bool = False) -> dict:
 
 def pausa_servizi_gaming(servizi: list[str] | None = None) -> str:
     """Mette temporaneamente in pausa i servizi pesanti di Windows (richiede UAC) disabilitandone l'avvio per evitare riavvii automatici."""
-    candidati = servizi_gaming_attivi() if servizi is None else [s for s in servizi if s in GAMING_PAUSABLE_SERVICES]
+    candidati = servizi_gaming_attivi() if servizi is None else [s for s in servizi if _e_servizio_pausabile_valido(s)]
     if not candidati:
         return "Nessun servizio background pesante attivo da mettere in pausa."
 
     stato = _carica_gaming_state()
     saved_types = stato.get("servizi_start_type")
     start_types: dict[str, str] = dict(saved_types) if isinstance(saved_types, dict) else {}
-    for s in candidati:
+    fissi = [s for s in candidati if s in GAMING_PAUSABLE_SERVICES]
+    for s in fissi:
         if s not in start_types or start_types[s] not in _VALID_SC_START_TYPES:
             cur_type = _leggi_start_type_servizio(s)
             if cur_type in _VALID_SC_START_TYPES:
@@ -2260,7 +2299,7 @@ def pausa_servizi_gaming(servizi: list[str] | None = None) -> str:
                 start_types[s] = _DEFAULT_SERVICE_START_TYPES.get(s, "auto")
 
     nomi_ps = ",".join(candidati)
-    comandi = [f"sc.exe config {s} start= disabled | Out-Null" for s in candidati]
+    comandi = [f"sc.exe config {s} start= disabled | Out-Null" for s in fissi]
     comandi.append(f"Stop-Service -Name {nomi_ps} -Force -ErrorAction SilentlyContinue")
     ps_cmd = "; ".join(comandi)
     parametri = f'-NoProfile -WindowStyle Hidden -Command "{ps_cmd}"'
@@ -2295,7 +2334,7 @@ def riavvia_servizi_gaming(servizi: list[str] | None = None) -> str:
     da_riavviare = (
         _servizi_salvati_da_riavviare()
         if servizi is None
-        else [s for s in servizi if s in GAMING_PAUSABLE_SERVICES]
+        else [s for s in servizi if _e_servizio_pausabile_valido(s)]
     )
     if not da_riavviare:
         return ""
@@ -2306,6 +2345,8 @@ def riavvia_servizi_gaming(servizi: list[str] | None = None) -> str:
 
     comandi = []
     for s in da_riavviare:
+        if s not in GAMING_PAUSABLE_SERVICES:
+            continue
         orig_type = start_types.get(s)
         if orig_type not in _VALID_SC_START_TYPES:
             orig_type = _DEFAULT_SERVICE_START_TYPES.get(s, "auto")
@@ -2368,6 +2409,8 @@ def esegui_batch_ripristino_gaming(
 
     if da_riavviare:
         for s in da_riavviare:
+            if s not in GAMING_PAUSABLE_SERVICES:
+                continue
             orig_type = start_types.get(s)
             if orig_type not in _VALID_SC_START_TYPES:
                 orig_type = _DEFAULT_SERVICE_START_TYPES.get(s, "auto")
@@ -2391,7 +2434,11 @@ def esegui_batch_ripristino_gaming(
         orig_cpu = snap_d.get("scan_avg_cpu_load_factor", 50)
         orig_cpu_int = int(orig_cpu) if isinstance(orig_cpu, int) and 5 <= orig_cpu <= 100 else 50
         orig_idle = "$true" if snap_d.get("scan_only_if_idle", True) else "$false"
-        comandi.append(f"Set-MpPreference -ScanAvgCPULoadFactor {orig_cpu_int} -ScanOnlyIfIdleEnabled {orig_idle}")
+        orig_low_prio = "$true" if snap_d.get("enable_low_cpu_priority", False) else "$false"
+        comandi.append(
+            f"Set-MpPreference -ScanAvgCPULoadFactor {orig_cpu_int} "
+            f"-ScanOnlyIfIdleEnabled {orig_idle} -EnableLowCpuPriority {orig_low_prio}"
+        )
         descrizioni.append(f"Defender Scan Cap ripristinato ({orig_cpu_int}%)")
 
     ps_cmd = "; ".join(comandi)
@@ -2450,7 +2497,7 @@ def esegui_batch_uac_gaming(
     attiva_defender_cap: bool = False,
 ) -> dict:
     """Esegue in un unico prompt UAC (o 0 UAC se Admin) tutte le azioni elevate confermate in Gaming Mode."""
-    candidati = [s for s in (servizi or []) if s in GAMING_PAUSABLE_SERVICES]
+    candidati = [s for s in (servizi or []) if _e_servizio_pausabile_valido(s)]
     if (
         not candidati
         and not abilita_hags_flag
@@ -2472,6 +2519,8 @@ def esegui_batch_uac_gaming(
 
     if candidati:
         for s in candidati:
+            if s not in GAMING_PAUSABLE_SERVICES:
+                continue
             if s not in start_types or start_types[s] not in _VALID_SC_START_TYPES:
                 cur_type = _leggi_start_type_servizio(s)
                 start_types[s] = cur_type if cur_type in _VALID_SC_START_TYPES else _DEFAULT_SERVICE_START_TYPES.get(s, "auto")
@@ -2502,9 +2551,12 @@ def esegui_batch_uac_gaming(
             def_snapshot = {
                 "scan_avg_cpu_load_factor": cur_def["scan_avg_cpu_load_factor"],
                 "scan_only_if_idle": cur_def["scan_only_if_idle"],
+                "enable_low_cpu_priority": cur_def.get("enable_low_cpu_priority", False),
             }
-        comandi.append("Set-MpPreference -ScanAvgCPULoadFactor 20 -ScanOnlyIfIdleEnabled $true")
-        descrizioni.append("Defender Scan Cap 20% (solo Idle)")
+        comandi.append(
+            "Set-MpPreference -ScanAvgCPULoadFactor 20 -ScanOnlyIfIdleEnabled $true -EnableLowCpuPriority $true"
+        )
+        descrizioni.append("Defender Scan Cap 20% (Low CPU Prio, solo Idle)")
 
     standby_in_process = False
     if pulisci_standby:
@@ -3213,6 +3265,28 @@ def imposta_dns_rapido(preset: str = "cloudflare", flush_dns: bool = True) -> st
         flush_dns=flush_dns,
         info_rete_fn=info_rete_attiva,
         is_admin_fn=e_amministratore,
+    )
+
+
+def stato_esclusioni_defender() -> dict:
+    """Legge le esclusioni cartella attive su Windows Defender e quelle aggiunte da PC Agent AI."""
+    from modules import win_gaming_tuning as _wgt
+    return _wgt.stato_esclusioni_defender(state_file=GAMING_STATE_FILE)
+
+
+def aggiungi_esclusione_defender(percorso: str) -> str:
+    """Aggiunge in opt-in una cartella fidata alle esclusioni di Windows Defender."""
+    from modules import win_gaming_tuning as _wgt
+    return _wgt.aggiungi_esclusione_defender(
+        percorso, state_file=GAMING_STATE_FILE, is_admin_fn=e_amministratore
+    )
+
+
+def rimuovi_esclusione_defender(percorso: str) -> str:
+    """Rimuove una cartella dalle esclusioni di Windows Defender."""
+    from modules import win_gaming_tuning as _wgt
+    return _wgt.rimuovi_esclusione_defender(
+        percorso, state_file=GAMING_STATE_FILE, is_admin_fn=e_amministratore
     )
 
 

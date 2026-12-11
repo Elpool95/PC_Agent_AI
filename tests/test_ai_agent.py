@@ -99,6 +99,7 @@ def test_gemini_agent_hitl_confirmation_blocks_and_allows():
             "attiva_ram_windows_lite", "ripristina_ram_windows_lite", "riduci_working_set_background",
             "imposta_componenti_background_mai", "ripristina_componenti_background_uwp",
             "attiva_defender_scan_tuning", "ripristina_defender_scan_tuning",
+            "aggiungi_esclusione_defender", "rimuovi_esclusione_defender",
             "disabilita_porte_inutilizzate", "ripristina_porte_inutilizzate",
             "crea_punto_ripristino", "imposta_dns_rapido", "attiva_msi_mode_dispositivi",
             "ripristina_msi_mode_dispositivi", "esegui_fix_sistema",
@@ -147,6 +148,8 @@ def test_gemini_agent_hitl_confirmation_blocks_and_allows():
             assert "annullata" in tools_map["gestisci_componenti_background_uwp"]("ripristina").lower()
             assert "annullata" in tools_map["gestisci_defender_scan_tuning"]("attiva").lower()
             assert "annullata" in tools_map["gestisci_defender_scan_tuning"]("ripristina").lower()
+            assert "annullata" in tools_map["gestisci_defender_scan_tuning"]("aggiungi_esclusione", percorso="D:\\Games").lower()
+            assert "annullata" in tools_map["gestisci_defender_scan_tuning"]("rimuovi_esclusione", percorso="D:\\Games").lower()
             assert "annullata" in tools_map["gestisci_porte_inutilizzate"]("disabilita").lower()
             assert "annullata" in tools_map["gestisci_porte_inutilizzate"]("ripristina").lower()
             assert "annullata" in tools_map["ottimizza_disco"]("D", "defrag").lower()
@@ -181,6 +184,9 @@ def test_gemini_agent_hitl_confirmation_blocks_and_allows():
             "esegui_fix_sistema": {"messaggio": "OK_FIX_SFC"},
             "riduci_working_set_background": {"messaggio": "OK_WS"},
             "attiva_defender_scan_tuning": "OK_DEF",
+            "stato_esclusioni_defender": {"esclusioni_attive": ["D:\\Games"]},
+            "aggiungi_esclusione_defender": "OK_DEF_ADD",
+            "rimuovi_esclusione_defender": "OK_DEF_REM",
             "disabilita_porte_inutilizzate": "OK_PORTS_DIS",
             "ripristina_porte_inutilizzate": "OK_PORTS_RES",
             "ottimizza_disco": "OK_OPT_D",
@@ -219,6 +225,9 @@ def test_gemini_agent_hitl_confirmation_blocks_and_allows():
             assert tools_allow["esegui_fix_sistema"]("sfc") == "OK_FIX_SFC"
             assert tools_allow["gestisci_ram_windows_lite"]("working_set") == "OK_WS"
             assert tools_allow["gestisci_defender_scan_tuning"]("attiva", max_cpu_pct=25) == "OK_DEF"
+            assert tools_allow["gestisci_defender_scan_tuning"]("lista_esclusioni") == {"esclusioni_attive": ["D:\\Games"]}
+            assert tools_allow["gestisci_defender_scan_tuning"]("aggiungi_esclusione", percorso="D:\\Games") == "OK_DEF_ADD"
+            assert tools_allow["gestisci_defender_scan_tuning"]("rimuovi_esclusione", percorso="D:\\Games") == "OK_DEF_REM"
             assert tools_allow["gestisci_porte_inutilizzate"]("disabilita", includi_opzionali=True) == "OK_PORTS_DIS"
             assert tools_allow["gestisci_porte_inutilizzate"]("ripristina") == "OK_PORTS_RES"
             assert tools_allow["ottimizza_disco"]("D", "defrag") == "OK_OPT_D"
@@ -249,6 +258,9 @@ def test_gemini_agent_hitl_confirmation_blocks_and_allows():
             m_allow["esegui_fix_sistema"].assert_called_once_with(azione="sfc")
             m_allow["riduci_working_set_background"].assert_called_once()
             m_allow["attiva_defender_scan_tuning"].assert_called_once_with(max_cpu_pct=25)
+            m_allow["stato_esclusioni_defender"].assert_called_once()
+            m_allow["aggiungi_esclusione_defender"].assert_called_once_with("D:\\Games")
+            m_allow["rimuovi_esclusione_defender"].assert_called_once_with("D:\\Games")
             m_allow["disabilita_porte_inutilizzate"].assert_called_once_with(includi_opzionali=True)
             m_allow["ripristina_porte_inutilizzate"].assert_called_once()
             m_allow["ottimizza_disco"].assert_called_once_with(lettera="D", modalita="defrag")
