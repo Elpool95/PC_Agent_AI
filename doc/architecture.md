@@ -29,6 +29,7 @@ PC_Agent_AI/
 │   ├── __init__.py
 │   ├── agent_win11.py          # GUI Tkinter (PCAgentGUI, _RichTelemetryRow)
 │   ├── ai_agent.py             # Client Google Gemini (lazy-init on-demand, 36 tool consolidati, HITL, fallback modelli)
+│   ├── gaming_services.py      # Gestione reversibile servizi BG (fissi + per-utente) e batch UAC Gaming/Balance
 │   ├── hardware_ports.py       # Scanner scheda madre PnP e disabilitazione/ripristino porte e controller inutilizzati
 │   ├── installer.py            # Installer grafico/CLI (.venv, dipendenze, LHM, icona Desktop, check/download Python)
 │   ├── islc_memory.py          # Timer Resolution 0.50 ms, PDH Standby List, MemoryPurge e guardiano ISLC

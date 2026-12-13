@@ -78,6 +78,7 @@ ISLC_TIMER_RES_100NS = 5000
 ISLC_STANDBY_THRESHOLD_MB = 1024
 ISLC_FREE_THRESHOLD_MB = 1024
 ISLC_POLL_INTERVAL_SEC = 5.0
+ISLC_PURGE_IGNORE_FREE_RAM = False
 
 # Profilo predefinito per Gaming Mode (configurabile da Settings)
 GAMING_INCLUDE_SERVICES = True
@@ -270,6 +271,9 @@ USER_SETTINGS_SCHEMA = {
     "GAMING_CLOSE_BACKGROUND_APPS": {"type": bool, "default": GAMING_CLOSE_BACKGROUND_APPS},
     "GAMING_AUTO_GAME_BOOST": {"type": bool, "default": GAMING_AUTO_GAME_BOOST},
     "GAMING_CREATE_RESTORE_POINT": {"type": bool, "default": GAMING_CREATE_RESTORE_POINT},
+    "ISLC_STANDBY_THRESHOLD_MB": {"type": int, "min": 256, "max": 16384, "default": ISLC_STANDBY_THRESHOLD_MB},
+    "ISLC_FREE_THRESHOLD_MB": {"type": int, "min": 256, "max": 16384, "default": ISLC_FREE_THRESHOLD_MB},
+    "ISLC_PURGE_IGNORE_FREE_RAM": {"type": bool, "default": ISLC_PURGE_IGNORE_FREE_RAM},
 }
 _MODEL_NAME_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{1,63}$")
 

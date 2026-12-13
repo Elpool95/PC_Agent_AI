@@ -1402,13 +1402,23 @@ def _finestra_foreground_fullscreen_pid() -> int:
         return 0
 
 
-def rileva_processi_gioco_attivi() -> list[dict]:
+def cattura_snapshot_processi() -> list:
+    """Esegue un'unica iterazione psutil per rilevare giochi e processi background nello stesso ciclo."""
+    return list(psutil.process_iter(["pid", "name", "exe", "cpu_percent", "memory_info"]))
+
+
+def rileva_processi_gioco_attivi(processi_snapshot: list | None = None) -> list[dict]:
     """Rileva processi di gioco attivi (lista nota, cartelle store o finestra fullscreen pesante) escludendo anti-cheat e helper."""
     trovati: list[dict] = []
     my_pid = os.getpid()
     fg_fs_pid = _finestra_foreground_fullscreen_pid()
     esclusi = PROTECTED_PROCESSES | _WORKING_SET_SKIP_PROCS
-    for proc in psutil.process_iter(["pid", "name", "exe", "memory_info"]):
+    iter_procs = (
+        processi_snapshot
+        if processi_snapshot is not None
+        else psutil.process_iter(["pid", "name", "exe", "memory_info"])
+    )
+    for proc in iter_procs:
         try:
             pid = proc.info.get("pid")
             nome = (proc.info.get("name") or "").strip()
@@ -1440,13 +1450,17 @@ def _imposta_ionice_sicuro(proc, level) -> None:
         pass
 
 
-def applica_boost_processi_gioco(attiva: bool = True) -> dict:
+def applica_boost_processi_gioco(attiva: bool = True, processi_snapshot: list | None = None) -> dict:
     """Imposta priorità CPU HIGH + I/O HIGH + EcoQoS OFF ai giochi attivi (o ripristina a NORMAL in Balance)."""
     if os.name != "nt":
         return {"nuovi": [], "attivi": [], "ripristinati": 0, "messaggio": ""}
 
     if attiva:
-        giochi = rileva_processi_gioco_attivi()
+        giochi = (
+            rileva_processi_gioco_attivi(processi_snapshot=processi_snapshot)
+            if processi_snapshot is not None
+            else rileva_processi_gioco_attivi()
+        )
         pid_vivi = {g["pid"] for g in giochi}
         for stale_pid in list(_BOOSTED_GAME_PIDS):
             if stale_pid not in pid_vivi and not psutil.pid_exists(stale_pid):
@@ -1515,6 +1529,7 @@ def ottimizza_cpu_background_dinamico(
     attiva: bool = True,
     min_cpu_pct: float = 2.0,
     min_rss_mb: int = 150,
+    processi_snapshot: list | None = None,
 ) -> dict:
     """Limita dinamicamente (BELOW_NORMAL + I/O Low + EcoQoS) processi background che consumano CPU o RAM durante Gaming Mode."""
     if os.name != "nt":
@@ -1533,7 +1548,12 @@ def ottimizza_cpu_background_dinamico(
         if not psutil.pid_exists(stale_pid):
             _DYNAMIC_THROTTLED_PIDS.pop(stale_pid, None)
 
-    for proc in psutil.process_iter(["pid", "name", "cpu_percent", "memory_info"]):
+    iter_procs = (
+        processi_snapshot
+        if processi_snapshot is not None
+        else psutil.process_iter(["pid", "name", "cpu_percent", "memory_info"])
+    )
+    for proc in iter_procs:
         try:
             pid = proc.info.get("pid")
             nome = (proc.info.get("name") or "").strip()
@@ -1726,3 +1746,86 @@ def rimuovi_esclusione_defender(
 
     tag = "1 UAC" if usato_uac else "Admin, zero UAC"
     return f"Esclusione Windows Defender rimossa per '{norm}' ({tag}) ○."
+
+
+_MM_COMPRESSION_ORIG_KEY = "memory_compression_orig"
+_MIN_RAM_DISABLE_COMPRESSION_GB = 15.5
+
+
+def stato_memory_compression() -> dict:
+    """Verifica lo stato di Windows Memory Compression (MMAgent) e se la RAM è >= 16 GB."""
+    ram_gb = round(psutil.virtual_memory().total / (1024**3), 1)
+    attiva: bool | None = None
+    try:
+        out = subprocess.check_output(
+            ["powershell", "-NoProfile", "-Command", "(Get-MMAgent).MemoryCompression"],
+            encoding="utf-8",
+            errors="ignore",
+            stderr=subprocess.DEVNULL,
+            timeout=8,
+            creationflags=NO_WINDOW,
+        ).strip().lower()
+        if out == "true":
+            attiva = True
+        elif out == "false":
+            attiva = False
+    except (OSError, subprocess.SubprocessError):
+        pass
+    consiglia_disabilita = bool(attiva is True and ram_gb >= _MIN_RAM_DISABLE_COMPRESSION_GB)
+    return {
+        "attiva": attiva,
+        "ram_totale_gb": ram_gb,
+        "consiglia_disabilita": consiglia_disabilita,
+        "messaggio": (
+            f"Memory Compression: {'ATTIVA' if attiva else ('OFF' if attiva is False else 'N/D')} "
+            f"(RAM {ram_gb} GB)."
+        ),
+    }
+
+
+def imposta_memory_compression(
+    abilita: bool,
+    state_file: str | None = None,
+    is_admin_fn=None,
+    esegui_elevato_fn=None,
+) -> str:
+    """Abilita o disabilita Windows Memory Compression (opt-in solo con >= 16 GB RAM, reversibile)."""
+    ram_gb = round(psutil.virtual_memory().total / (1024**3), 1)
+    if not abilita and ram_gb < _MIN_RAM_DISABLE_COMPRESSION_GB:
+        return (
+            f"Azione bloccata: disabilitare Memory Compression è sconsigliato con meno di 16 GB di RAM "
+            f"(rilevati {ram_gb} GB)."
+        )
+
+    ps_cmd = "Enable-MMAgent -MemoryCompression" if abilita else "Disable-MMAgent -MemoryCompression"
+    b64 = base64.b64encode(ps_cmd.encode("utf-16-le")).decode("ascii")
+    args = ["-NoProfile", "-NonInteractive", "-EncodedCommand", b64]
+    param_uac = f"-NoProfile -NonInteractive -EncodedCommand {b64}"
+    try:
+        if esegui_elevato_fn is not None:
+            ok, usato_uac, dettaglio = esegui_elevato_fn("powershell.exe", args, param_uac, timeout=20)
+        else:
+            ok, usato_uac, dettaglio = state_store.esegui_comando_elevato(
+                "powershell.exe", args, param_uac, timeout=20, is_admin_fn=is_admin_fn
+            )
+    except OSError as exc:
+        return f"Errore modifica Memory Compression: {exc}"
+
+    if not ok:
+        if usato_uac and dettaglio == "annullato":
+            return "Modifica Memory Compression annullata nella finestra UAC."
+        return f"Errore modifica Memory Compression: {dettaglio or 'comando fallito'}"
+
+    target = state_file or GAMING_STATE_FILE
+    with state_store.transazione_json(target):
+        stato = state_store.carica_json_file(target)
+        if not abilita:
+            if _MM_COMPRESSION_ORIG_KEY not in stato:
+                stato[_MM_COMPRESSION_ORIG_KEY] = True
+        else:
+            stato.pop(_MM_COMPRESSION_ORIG_KEY, None)
+        state_store.salva_json_file(target, stato, rimuovi_se_vuoto=True)
+
+    tag = "1 UAC" if usato_uac else "Admin, zero UAC"
+    stato_txt = "riattivata ○" if abilita else "disabilitata (meno carico CPU con >=16 GB RAM) ●"
+    return f"Windows Memory Compression {stato_txt} ({tag})."

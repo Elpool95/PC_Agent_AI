@@ -97,6 +97,7 @@ def test_gemini_agent_hitl_confirmation_blocks_and_allows():
             "esegui_trim_ssd", "attiva_ottimizzazione_rete", "ripristina_ottimizzazione_rete",
             "attiva_win_gaming_tuning", "ripristina_win_gaming_tuning", "toggle_mpo_windows",
             "attiva_ram_windows_lite", "ripristina_ram_windows_lite", "riduci_working_set_background",
+            "pulisci_standby_list_ram", "imposta_memory_compression",
             "imposta_componenti_background_mai", "ripristina_componenti_background_uwp",
             "attiva_defender_scan_tuning", "ripristina_defender_scan_tuning",
             "aggiungi_esclusione_defender", "rimuovi_esclusione_defender",
@@ -144,6 +145,8 @@ def test_gemini_agent_hitl_confirmation_blocks_and_allows():
             assert "annullata" in tools_map["gestisci_ram_windows_lite"]("attiva").lower()
             assert "annullata" in tools_map["gestisci_ram_windows_lite"]("ripristina").lower()
             assert "annullata" in tools_map["gestisci_ram_windows_lite"]("working_set").lower()
+            assert "annullata" in tools_map["gestisci_ram_windows_lite"]("pulisci_standby").lower()
+            assert "annullata" in tools_map["gestisci_ram_windows_lite"]("compressione_off").lower()
             assert "annullata" in tools_map["gestisci_componenti_background_uwp"]("disattiva").lower()
             assert "annullata" in tools_map["gestisci_componenti_background_uwp"]("ripristina").lower()
             assert "annullata" in tools_map["gestisci_defender_scan_tuning"]("attiva").lower()
@@ -183,6 +186,10 @@ def test_gemini_agent_hitl_confirmation_blocks_and_allows():
             "ripristina_msi_mode_dispositivi": "OK_MSI_OFF",
             "esegui_fix_sistema": {"messaggio": "OK_FIX_SFC"},
             "riduci_working_set_background": {"messaggio": "OK_WS"},
+            "leggi_memoria_standby": {"standby_mb": 1000, "free_mb": 8000},
+            "pulisci_standby_list_ram": {"messaggio": "OK_SB"},
+            "stato_memory_compression": {"attiva": True, "ram_totale_gb": 24.0},
+            "imposta_memory_compression": "OK_COMP_OFF",
             "attiva_defender_scan_tuning": "OK_DEF",
             "stato_esclusioni_defender": {"esclusioni_attive": ["D:\\Games"]},
             "aggiungi_esclusione_defender": "OK_DEF_ADD",
@@ -224,6 +231,10 @@ def test_gemini_agent_hitl_confirmation_blocks_and_allows():
             assert tools_allow["gestisci_win_gaming_tuning"]("msi_ripristina") == "OK_MSI_OFF"
             assert tools_allow["esegui_fix_sistema"]("sfc") == "OK_FIX_SFC"
             assert tools_allow["gestisci_ram_windows_lite"]("working_set") == "OK_WS"
+            assert tools_allow["gestisci_ram_windows_lite"]("stato_standby") == {"standby_mb": 1000, "free_mb": 8000}
+            assert tools_allow["gestisci_ram_windows_lite"]("pulisci_standby") == "OK_SB"
+            assert tools_allow["gestisci_ram_windows_lite"]("stato_compressione") == {"attiva": True, "ram_totale_gb": 24.0}
+            assert tools_allow["gestisci_ram_windows_lite"]("compressione_off") == "OK_COMP_OFF"
             assert tools_allow["gestisci_defender_scan_tuning"]("attiva", max_cpu_pct=25) == "OK_DEF"
             assert tools_allow["gestisci_defender_scan_tuning"]("lista_esclusioni") == {"esclusioni_attive": ["D:\\Games"]}
             assert tools_allow["gestisci_defender_scan_tuning"]("aggiungi_esclusione", percorso="D:\\Games") == "OK_DEF_ADD"
@@ -257,6 +268,10 @@ def test_gemini_agent_hitl_confirmation_blocks_and_allows():
             m_allow["ripristina_msi_mode_dispositivi"].assert_called_once()
             m_allow["esegui_fix_sistema"].assert_called_once_with(azione="sfc")
             m_allow["riduci_working_set_background"].assert_called_once()
+            m_allow["leggi_memoria_standby"].assert_called_once()
+            m_allow["pulisci_standby_list_ram"].assert_called_once_with(consenti_uac=True)
+            m_allow["stato_memory_compression"].assert_called_once()
+            m_allow["imposta_memory_compression"].assert_called_once_with(abilita=False)
             m_allow["attiva_defender_scan_tuning"].assert_called_once_with(max_cpu_pct=25)
             m_allow["stato_esclusioni_defender"].assert_called_once()
             m_allow["aggiungi_esclusione_defender"].assert_called_once_with("D:\\Games")

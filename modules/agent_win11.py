@@ -1083,17 +1083,33 @@ class PCAgentGUI:
         return lettere_correnti, mappa_info, mappa_dischi
 
     def _gestisci_boost_background_gaming(self) -> None:
-        """Applica l'auto-boost sui processi di gioco e il throttle dinamico CPU/RAM sui processi background."""
+        """Applica l'auto-boost sui processi di gioco e il throttle dinamico CPU/RAM in un unico pass psutil."""
         if not (self._in_gaming_mode and bool(getattr(config, "GAMING_AUTO_GAME_BOOST", True))):
             return
+        real_boost = getattr(tools.applica_boost_processi_gioco, "__module__", "") == "modules.win_gaming_tuning"
+        real_dyn = getattr(tools.ottimizza_cpu_background_dinamico, "__module__", "") == "modules.win_gaming_tuning"
+        snap = None
+        if real_boost and real_dyn:
+            try:
+                snap = tools.cattura_snapshot_processi()
+            except Exception:
+                snap = None
         try:
-            res_boost = tools.applica_boost_processi_gioco(True)
+            res_boost = (
+                tools.applica_boost_processi_gioco(True, processi_snapshot=snap)
+                if snap is not None
+                else tools.applica_boost_processi_gioco(True)
+            )
             if res_boost.get("nuovi") and res_boost.get("messaggio"):
                 self._log_sistema(f"{res_boost['messaggio']}\n")
         except Exception:
             pass
         try:
-            res_dyn = tools.ottimizza_cpu_background_dinamico(True)
+            res_dyn = (
+                tools.ottimizza_cpu_background_dinamico(True, processi_snapshot=snap)
+                if snap is not None
+                else tools.ottimizza_cpu_background_dinamico(True)
+            )
             if res_dyn.get("nuovi") and res_dyn.get("messaggio"):
                 self._log_sistema(f"{res_dyn['messaggio']}\n")
         except Exception:

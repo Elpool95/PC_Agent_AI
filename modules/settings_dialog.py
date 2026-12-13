@@ -32,6 +32,8 @@ class SettingsDialog(tk.Toplevel):
         ("FPS_CAP_MIN", "FPS Cap Min (FPS)"),
         ("RAM_CRIT", "RAM Crit (%)"),
         ("PSU_WATTAGE", "PSU Nominale (W)"),
+        ("ISLC_STANDBY_THRESHOLD_MB", "Standby Cap (MB)"),
+        ("ISLC_FREE_THRESHOLD_MB", "RAM Libera Min (MB)"),
     ]
 
     def __init__(self, parent, on_saved=None):
@@ -250,6 +252,7 @@ class SettingsDialog(tk.Toplevel):
             ("GAMING_CLOSE_BACKGROUND_APPS", "Chiudi browser / overlay"),
             ("GAMING_AUTO_GAME_BOOST", "Auto-Game Boost (CPU HIGH)"),
             ("GAMING_CREATE_RESTORE_POINT", "Punto di ripristino pre-tuning"),
+            ("ISLC_PURGE_IGNORE_FREE_RAM", "Svuota Standby anche con RAM libera"),
         )
         gaming_grid = tk.Frame(sec_gaming, bg=_BG_PANEL)
         gaming_grid.pack(fill=tk.X)

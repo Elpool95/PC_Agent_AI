@@ -522,6 +522,55 @@ def test_defender_low_cpu_priority_ed_esclusioni_dast(tmp_path):
     assert "-EnableLowCpuPriority $true" in m_ps.call_args[0][0][0]
 
 
+def test_memory_compression_snapshot_e_islc_dinamico(tmp_path):
+    from types import SimpleNamespace
+    from config import settings as cfg
+    from modules import islc_memory
+
+    # 1. Memory Compression: blocco su < 16 GB RAM, consentito su >= 16 GB RAM
+    with patch("psutil.virtual_memory", return_value=SimpleNamespace(total=8 * 1024**3)), \
+         patch("subprocess.check_output", return_value="True"):
+        st_low = wgt.stato_memory_compression()
+        assert st_low["attiva"] is True
+        assert st_low["consiglia_disabilita"] is False
+        assert "bloccata" in wgt.imposta_memory_compression(False).lower()
+
+    state_file = str(tmp_path / "gaming_state.json")
+    with patch("psutil.virtual_memory", return_value=SimpleNamespace(total=24 * 1024**3)), \
+         patch("subprocess.check_output", return_value="True"), \
+         patch("modules.state_store.esegui_comando_elevato", return_value=(True, False, "")):
+        st_hi = wgt.stato_memory_compression()
+        assert st_hi["consiglia_disabilita"] is True
+        assert "disabilitata" in wgt.imposta_memory_compression(False, state_file=state_file).lower()
+        assert "riattivata" in wgt.imposta_memory_compression(True, state_file=state_file).lower()
+
+    # 2. Single-pass process snapshot (1 sola iterazione per boost + dynamic throttle)
+    p_game = SimpleNamespace(info={"pid": 2001, "name": "cs2.exe", "exe": "C:\\Games\\cs2.exe", "cpu_percent": 50.0, "memory_info": SimpleNamespace(rss=2 * 1024**3)})
+    with patch("psutil.process_iter", return_value=[p_game]) as m_iter:
+        snap = wgt.cattura_snapshot_processi()
+        assert len(snap) == 1
+        m_iter.assert_called_once()
+
+    # 3. ISLC_PURGE_IGNORE_FREE_RAM legge soglie dinamiche da config.settings
+    purged = []
+    stop_ev = MagicMock()
+    stop_ev.wait.side_effect = [False, True]
+    with patch.object(cfg, "ISLC_STANDBY_THRESHOLD_MB", 512), \
+         patch.object(cfg, "ISLC_FREE_THRESHOLD_MB", 512), \
+         patch.object(cfg, "ISLC_PURGE_IGNORE_FREE_RAM", True), \
+         patch("threading.Event", return_value=stop_ev), \
+         patch("threading.Thread") as m_th:
+        m_th.side_effect = lambda target, daemon: SimpleNamespace(start=target, is_alive=lambda: True)
+        ok_islc = islc_memory.avvia_guardiano_islc(
+            is_admin_fn=lambda: True,
+            leggi_fn=lambda: {"standby_mb": 2000, "free_mb": 12000},
+            svuota_fn=lambda: purged.append(True) or True,
+        )
+    assert ok_islc is True
+    assert purged == [True]
+    islc_memory.ferma_guardiano_islc()
+
+
 
 
 

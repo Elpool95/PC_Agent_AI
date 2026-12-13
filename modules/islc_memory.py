@@ -9,6 +9,7 @@ import sys
 import threading
 import time
 
+import config.settings as _cfg_mod
 from config.settings import (
     BASE_DIR,
     ISLC_FREE_THRESHOLD_MB,
@@ -313,7 +314,15 @@ def avvia_guardiano_islc(
                 mem = read_sb()
                 sb = mem.get("standby_mb")
                 fr = mem.get("free_mb")
-                if sb is not None and fr is not None and sb >= ISLC_STANDBY_THRESHOLD_MB and fr <= ISLC_FREE_THRESHOLD_MB:
+                sb_thr = int(getattr(_cfg_mod, "ISLC_STANDBY_THRESHOLD_MB", ISLC_STANDBY_THRESHOLD_MB))
+                fr_thr = int(getattr(_cfg_mod, "ISLC_FREE_THRESHOLD_MB", ISLC_FREE_THRESHOLD_MB))
+                ignore_free = bool(getattr(_cfg_mod, "ISLC_PURGE_IGNORE_FREE_RAM", False))
+                should_purge = (
+                    sb is not None
+                    and sb >= sb_thr
+                    and (ignore_free or (fr is not None and fr <= fr_thr))
+                )
+                if should_purge:
                     if purge():
                         ultimo_purge = time.monotonic()
                         if trim_bg_fn is not None:

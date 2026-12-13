@@ -230,7 +230,7 @@ class GeminiAgent:
             return tools.stato_win_gaming_tuning()
 
         def gestisci_ram_windows_lite(azione: str = "stato", includi_policy_sistema: bool = True) -> str | dict:
-            """Gestisce RAM & Windows Lite e compressione Working Set. azione: 'stato', 'attiva', 'ripristina' o 'working_set'."""
+            """Gestisce RAM & Windows Lite, Working Set, Standby List e Memory Compression. azione: 'stato', 'attiva', 'ripristina', 'working_set', 'stato_standby', 'pulisci_standby', 'stato_compressione', 'compressione_off' o 'compressione_on'."""
             act = str(azione or "stato").strip().lower()
             if act == "attiva":
                 if not includi_policy_sistema:
@@ -240,13 +240,13 @@ class GeminiAgent:
                 else:
                     nota_uac = " (richiederà 1 conferma UAC per le Policy HKLM)"
                 return self._esegui_con_hitl(
-                    f"Attivare RAM & Windows Lite (Widget OFF, App UWP in background OFF, Search Highlights OFF, Edge Preload OFF)?{nota_uac}",
+                    f"Attivare RAM & Windows Lite (Widget OFF, App UWP in background OFF, Search Highlights OFF, Edge/Chrome Memory Saver ON)?{nota_uac}",
                     tools.attiva_ram_windows_lite,
                     includi_policy_sistema=includi_policy_sistema,
                 )
             if act == "ripristina":
                 return self._esegui_con_hitl(
-                    "Ripristinare RAM & Windows Lite (Widget, App UWP background, Search Highlights, Edge) ai valori Windows originali?",
+                    "Ripristinare RAM & Windows Lite (Widget, App UWP background, Search Highlights, Edge/Chrome) ai valori Windows originali?",
                     tools.ripristina_ram_windows_lite,
                 )
             if act == "working_set":
@@ -255,6 +255,24 @@ class GeminiAgent:
                 ):
                     return "Operazione annullata dall'utente."
                 return tools.riduci_working_set_background()["messaggio"]
+            if act == "stato_standby":
+                return tools.leggi_memoria_standby()
+            if act == "pulisci_standby":
+                if not self._richiedi_conferma(
+                    f"Svuotare la Standby List RAM (stile ISLC)?\n{self._nota_uac()}"
+                ):
+                    return "Operazione annullata dall'utente."
+                return tools.pulisci_standby_list_ram(consenti_uac=True)["messaggio"]
+            if act == "stato_compressione":
+                return tools.stato_memory_compression()
+            if act in ("compressione_off", "compressione_on"):
+                abilita = act == "compressione_on"
+                verbo = "Riattivare" if abilita else "Disabilitare (solo con >= 16 GB RAM)"
+                return self._esegui_con_hitl(
+                    f"{verbo} Windows Memory Compression (MMAgent)?\n{self._nota_uac()}",
+                    tools.imposta_memory_compression,
+                    abilita=abilita,
+                )
             return tools.stato_ram_windows_lite()
 
         def gestisci_game_mode_windows(azione: str = "stato") -> str | dict:
