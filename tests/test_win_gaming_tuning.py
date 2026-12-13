@@ -524,6 +524,7 @@ def test_defender_low_cpu_priority_ed_esclusioni_dast(tmp_path):
 
 def test_memory_compression_snapshot_e_islc_dinamico(tmp_path):
     from types import SimpleNamespace
+    from unittest.mock import MagicMock
     from config import settings as cfg
     from modules import islc_memory
 
