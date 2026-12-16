@@ -1713,13 +1713,14 @@ def test_lhm_single_pass_e_firewall_winreg_e_cache_gaming():
         s1 = tools.stato_ottimizzazioni_gaming(usa_cache=True)
         s2 = tools.stato_ottimizzazioni_gaming(usa_cache=True)
         assert s1["fps_cap"] == 141 and s2["fps_cap"] == 141
-        assert mock_nv_all.call_count == 2
+        assert mock_nv_all.call_count == 1
         assert mock_lhm_sec.call_count == 1
         assert mock_mon.call_count == 1
 
         # Dopo invalidazione cache rilegge subito
         tools.invalida_cache_stato_gaming()
         tools.stato_ottimizzazioni_gaming(usa_cache=True)
+        assert mock_nv_all.call_count == 2
         assert mock_lhm_sec.call_count == 2
         assert mock_mon.call_count == 2
 
@@ -2155,6 +2156,74 @@ def test_transazione_json_wuauserv_e_moduli_estratti(tmp_path):
     assert hasattr(net_tuning, "diagnostica_latenza_rete")
     assert storage_tools.maschera_percorso_utente("") == ""
     assert tools.stato_salute_dischi(mappa_info={}, dischi_lhm={}) == {}
+
+
+def test_ntfs_tuning_cache_nvapi_memory_compression_e_power_tuning(tmp_path):
+    from modules import power_tuning, state_store, storage_tools, win_gaming_tuning
+
+    # 1. NTFS SSD tuning (stato, attiva, ripristina + UAC annullato)
+    state_file = str(tmp_path / "ntfs_state.json")
+    with patch("modules.storage_tools._leggi_ntfs_reg_valore", return_value=2):
+        st = storage_tools.stato_ntfs_tuning()
+        assert st["attivo"] is False
+        assert st["last_access_raw"] == 2
+        assert st["disable_8dot3_raw"] == 2
+
+        res_cancel = storage_tools.attiva_ntfs_tuning(
+            state_file=state_file,
+            esegui_elevato_fn=lambda *a, **k: (False, True, "annullato"),
+        )
+        assert "annullata" in res_cancel.lower()
+
+        res_on = storage_tools.attiva_ntfs_tuning(
+            state_file=state_file,
+            esegui_elevato_fn=lambda *a, **k: (True, False, ""),
+        )
+        assert "attivato" in res_on.lower()
+        snap = state_store.carica_json_file(state_file).get("ntfs_tuning_snapshot")
+        assert snap == {"last_access": 2, "disable_8dot3": 2}
+
+    res_off = storage_tools.ripristina_ntfs_tuning(
+        state_file=state_file,
+        esegui_elevato_fn=lambda *a, **k: (True, False, ""),
+    )
+    assert "ripristinato" in res_off.lower()
+    assert not os.path.exists(state_file)
+
+    # 2. Cache NVAPI in stato_ottimizzazioni_gaming(usa_cache=True) + invalidazione
+    tools.invalida_cache_stato_gaming()
+    with patch("modules.tools._leggi_nvapi_stato_gaming", return_value={"fps_cap": 141, "nv_tune": {"disponibile": True, "low_latency_on": True, "power_max_on": True, "attivo": True}}) as m_nv, \
+         patch("modules.tools._stato_servizi_dettaglio", return_value={}), \
+         patch("modules.tools._leggi_hags_attivo", return_value=True), \
+         patch("modules.tools._leggi_physx_auto", return_value=False), \
+         patch("modules.tools._leggi_stato_vbs_hvci", return_value={"attivo": False}), \
+         patch("modules.tools.stato_sicurezza_lhm", return_value={"protetto_firewall": True}), \
+         patch("modules.tools.stato_ottimizzazione_rete", return_value={"attivo": True}), \
+         patch("modules.tools.stato_win_gaming_tuning", return_value={"attivo": True}), \
+         patch("modules.tools.stato_porte_inutilizzate_rapido", return_value={"attivo": True, "totale_attivi": 0, "totale_gestiti": 0}), \
+         patch("modules.tools.info_monitor_principale", return_value={"dldsr_attivo": False}), \
+         patch("modules.tools.leggi_timer_resolution_ms", return_value=0.5), \
+         patch("modules.tools.leggi_memoria_standby", return_value={"standby_mb": 100, "free_mb": 4000}):
+        tools.stato_ottimizzazioni_gaming(usa_cache=True)
+        tools.stato_ottimizzazioni_gaming(usa_cache=True)
+        assert m_nv.call_count == 1
+        tools.invalida_cache_stato_gaming()
+        tools.stato_ottimizzazioni_gaming(usa_cache=True)
+        assert m_nv.call_count == 2
+
+    # 3. Cache Memory Compression in win_gaming_tuning
+    win_gaming_tuning._MM_COMPRESSION_CACHE["ts"] = 0.0
+    win_gaming_tuning._MM_COMPRESSION_CACHE["val"] = None
+    with patch("modules.win_gaming_tuning.subprocess.check_output", return_value="True\n") as m_mm:
+        assert win_gaming_tuning.stato_memory_compression(usa_cache=True)["attiva"] is True
+        assert win_gaming_tuning.stato_memory_compression(usa_cache=True)["attiva"] is True
+        assert m_mm.call_count == 1
+
+    # 4. Modulo estratto power_tuning
+    assert power_tuning.classifica_modalita_piano("Bilanciato") == "bilanciato"
+    assert power_tuning.classifica_modalita_piano("Prestazioni eccellenti") == "gaming"
+    assert power_tuning.classifica_modalita_piano("Custom") == "altro"
+
 
 
 

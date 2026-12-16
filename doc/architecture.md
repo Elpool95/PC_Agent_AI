@@ -36,9 +36,10 @@ PC_Agent_AI/
 │   ├── lhm_sensors.py          # Client HTTP Keep-Alive e parser single-pass sensori LibreHardwareMonitor
 │   ├── net_tuning.py           # Ping ICMP nativo (IcmpSendEcho), nic info, diagnostica lag e Net Tuning
 │   ├── nvapi_drs.py            # Interfaccia in-process NVAPI DRS, rilevamento monitor/DLDSR e Pannello NVIDIA
+│   ├── power_tuning.py         # Gestione piani energetici Windows via powrprof.dll (in-process) con fallback powercfg
 │   ├── settings_dialog.py      # Finestra modale SettingsDialog (API key + soglie + profilo Gaming Mode)
 │   ├── state_store.py          # Persistenza JSON atomica (transazione_json + os.replace) e helper privilegi/UAC
-│   ├── storage_tools.py        # Analisi dischi/cache, salute S.M.A.R.T., pulizia avanzata/WinSxS, TRIM SSD e defrag HDD
+│   ├── storage_tools.py        # Analisi dischi/cache, salute S.M.A.R.T., pulizia avanzata/WinSxS, TRIM SSD, defrag HDD e NTFS SSD tuning
 │   ├── system_audit.py         # Audit Startup completo + backup/ripristino, BIOS/Device Manager/XMP e Punti di Ripristino
 │   ├── tools.py                # Facciata orchestratrice telemetria, Gaming Mode, servizi BG, firewall e compatibilità
 │   ├── tray.py                 # Icona nativa Windows System Tray (Shell_NotifyIconW + IPC risveglio istanza singola, zero dipendenze)

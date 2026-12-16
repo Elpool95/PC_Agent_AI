@@ -10,6 +10,7 @@ import gc
 import os
 import re
 import subprocess
+import time
 import uuid
 import winreg
 import psutil
@@ -1750,27 +1751,35 @@ def rimuovi_esclusione_defender(
 
 _MM_COMPRESSION_ORIG_KEY = "memory_compression_orig"
 _MIN_RAM_DISABLE_COMPRESSION_GB = 15.5
+_MM_COMPRESSION_CACHE_TTL_SEC = 60.0
+_MM_COMPRESSION_CACHE: dict[str, object] = {"ts": 0.0, "val": None}
 
 
-def stato_memory_compression() -> dict:
+def stato_memory_compression(usa_cache: bool = True) -> dict:
     """Verifica lo stato di Windows Memory Compression (MMAgent) e se la RAM è >= 16 GB."""
     ram_gb = round(psutil.virtual_memory().total / (1024**3), 1)
+    now = time.monotonic()
     attiva: bool | None = None
-    try:
-        out = subprocess.check_output(
-            ["powershell", "-NoProfile", "-Command", "(Get-MMAgent).MemoryCompression"],
-            encoding="utf-8",
-            errors="ignore",
-            stderr=subprocess.DEVNULL,
-            timeout=8,
-            creationflags=NO_WINDOW,
-        ).strip().lower()
-        if out == "true":
-            attiva = True
-        elif out == "false":
-            attiva = False
-    except (OSError, subprocess.SubprocessError):
-        pass
+    if usa_cache and (now - float(_MM_COMPRESSION_CACHE["ts"])) < _MM_COMPRESSION_CACHE_TTL_SEC:
+        attiva = _MM_COMPRESSION_CACHE["val"]  # type: ignore[assignment]
+    else:
+        try:
+            out = subprocess.check_output(
+                ["powershell", "-NoProfile", "-Command", "(Get-MMAgent).MemoryCompression"],
+                encoding="utf-8",
+                errors="ignore",
+                stderr=subprocess.DEVNULL,
+                timeout=8,
+                creationflags=NO_WINDOW,
+            ).strip().lower()
+            if out == "true":
+                attiva = True
+            elif out == "false":
+                attiva = False
+        except (OSError, subprocess.SubprocessError):
+            pass
+        _MM_COMPRESSION_CACHE["ts"] = now
+        _MM_COMPRESSION_CACHE["val"] = attiva
     consiglia_disabilita = bool(attiva is True and ram_gb >= _MIN_RAM_DISABLE_COMPRESSION_GB)
     return {
         "attiva": attiva,
@@ -1826,6 +1835,8 @@ def imposta_memory_compression(
             stato.pop(_MM_COMPRESSION_ORIG_KEY, None)
         state_store.salva_json_file(target, stato, rimuovi_se_vuoto=True)
 
+    _MM_COMPRESSION_CACHE["ts"] = time.monotonic()
+    _MM_COMPRESSION_CACHE["val"] = bool(abilita)
     tag = "1 UAC" if usato_uac else "Admin, zero UAC"
     stato_txt = "riattivata ○" if abilita else "disabilitata (meno carico CPU con >=16 GB RAM) ●"
     return f"Windows Memory Compression {stato_txt} ({tag})."

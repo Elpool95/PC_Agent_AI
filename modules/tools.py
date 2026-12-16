@@ -35,6 +35,7 @@ from modules import hardware_ports as _hardware_ports
 from modules import islc_memory as _islc_memory
 from modules import net_tuning as _net_tuning
 from modules import nvapi_drs as _nvapi_drs
+from modules import power_tuning as _power_tuning
 from modules import state_store
 from modules import storage_tools as _storage_tools
 from modules import system_audit as _system_audit
@@ -694,103 +695,27 @@ def diagnostica_latenza_rete(host_esterno: str = "1.1.1.1") -> dict:
 
 def _classifica_modalita_piano(nome: str) -> str:
     """Classifica il nome di un piano energetico Windows in 'gaming', 'bilanciato' o 'altro'."""
-    nome_low = str(nome or "").lower()
-    if any(k in nome_low for k in ("eccellenti", "elevate", "ultimate", "high performance")):
-        return "gaming"
-    if any(k in nome_low for k in ("bilanciato", "balanced")):
-        return "bilanciato"
-    return "altro"
+    return _power_tuning.classifica_modalita_piano(nome)
 
 
 def _leggi_piano_attivo_win32() -> dict | None:
     """Legge GUID e nome del piano energetico attivo via powrprof.dll (zero subprocess)."""
-    if os.name != "nt":
-        return None
-    p_scheme = ctypes.POINTER(_Win32GUID)()
-    try:
-        powrprof = ctypes.WinDLL("powrprof.dll")
-        _imposta_firme_ctypes(powrprof.PowerGetActiveScheme, [ctypes.c_void_p, ctypes.POINTER(ctypes.POINTER(_Win32GUID))], wintypes.DWORD)
-        _imposta_firme_ctypes(
-            powrprof.PowerReadFriendlyName,
-            [ctypes.c_void_p, ctypes.POINTER(_Win32GUID), ctypes.c_void_p, ctypes.c_void_p, ctypes.c_void_p, ctypes.POINTER(wintypes.DWORD)],
-            wintypes.DWORD,
-        )
-        if powrprof.PowerGetActiveScheme(None, ctypes.byref(p_scheme)) != 0 or not p_scheme:
-            return None
-        g = p_scheme.contents
-        raw_bytes = bytes(bytearray(g.Data4))
-        u = uuid.UUID(fields=(g.Data1, g.Data2, g.Data3, raw_bytes[0], raw_bytes[1], int.from_bytes(raw_bytes[2:], "big")))
-        guid_str = str(u)
-        buf_size = wintypes.DWORD(0)
-        powrprof.PowerReadFriendlyName(None, p_scheme, None, None, None, ctypes.byref(buf_size))
-        nome = guid_str
-        if buf_size.value > 0:
-            buf = ctypes.create_string_buffer(buf_size.value)
-            if powrprof.PowerReadFriendlyName(None, p_scheme, None, None, buf, ctypes.byref(buf_size)) == 0:
-                nome = buf.raw[:buf_size.value].decode("utf-16-le", errors="ignore").rstrip("\x00").strip() or guid_str
-        return {"guid": guid_str, "nome": nome, "modalita": _classifica_modalita_piano(nome)}
-    except Exception:
-        return None
-    finally:
-        if p_scheme:
-            try:
-                k32 = ctypes.WinDLL("kernel32.dll")
-                _imposta_firme_ctypes(k32.LocalFree, [ctypes.c_void_p], ctypes.c_void_p)
-                k32.LocalFree(p_scheme)
-            except Exception:
-                pass
+    return _power_tuning.leggi_piano_attivo_win32(ctypes_mod=ctypes)
 
 
 def _imposta_valore_ac_win32(guid_str: str, sub_str: str, setting_str: str, valore: int) -> bool:
     """Imposta un indice di alimentazione AC via powrprof.dll PowerWriteACValueIndex (zero subprocess)."""
-    if os.name != "nt":
-        return False
-    try:
-        powrprof = ctypes.WinDLL("powrprof.dll")
-        _imposta_firme_ctypes(
-            powrprof.PowerWriteACValueIndex,
-            [ctypes.c_void_p, ctypes.POINTER(_Win32GUID), ctypes.POINTER(_Win32GUID), ctypes.POINTER(_Win32GUID), ctypes.c_uint32],
-            wintypes.DWORD,
-        )
-        g_plan = _Win32GUID.from_str(guid_str)
-        g_sub = _Win32GUID.from_str(sub_str)
-        g_set = _Win32GUID.from_str(setting_str)
-        return powrprof.PowerWriteACValueIndex(None, ctypes.byref(g_plan), ctypes.byref(g_sub), ctypes.byref(g_set), int(valore)) == 0
-    except Exception:
-        return False
+    return _power_tuning.imposta_valore_ac_win32(guid_str, sub_str, setting_str, valore, ctypes_mod=ctypes)
 
 
 def _imposta_piano_attivo_win32(guid_str: str) -> bool:
     """Attiva un piano energetico Windows via powrprof.dll PowerSetActiveScheme (zero subprocess)."""
-    if os.name != "nt" or not guid_str or not _UUID_RE.fullmatch(guid_str):
-        return False
-    try:
-        powrprof = ctypes.WinDLL("powrprof.dll")
-        _imposta_firme_ctypes(powrprof.PowerSetActiveScheme, [ctypes.c_void_p, ctypes.POINTER(_Win32GUID)], wintypes.DWORD)
-        g_plan = _Win32GUID.from_str(guid_str)
-        return powrprof.PowerSetActiveScheme(None, ctypes.byref(g_plan)) == 0
-    except Exception:
-        return False
+    return _power_tuning.imposta_piano_attivo_win32(guid_str, ctypes_mod=ctypes)
 
 
 def piano_energetico_attivo() -> dict:
     """Rileva il piano energetico di Windows attualmente attivo."""
-    if getattr(subprocess.check_output, "__module__", "") == "subprocess":
-        res_w32 = _leggi_piano_attivo_win32()
-        if res_w32 is not None:
-            return res_w32
-    try:
-        out = subprocess.check_output(
-            ["powercfg", "/getactivescheme"],
-            encoding="cp850", errors="ignore", stderr=subprocess.DEVNULL, timeout=5, creationflags=NO_WINDOW
-        ).strip()
-        m_guid = re.search(r"([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})", out)
-        m_nome = re.search(r"\((.+)\)", out)
-        guid = m_guid.group(1) if m_guid else ""
-        nome = m_nome.group(1).strip() if m_nome else out
-        return {"guid": guid, "nome": nome, "modalita": _classifica_modalita_piano(nome)}
-    except Exception:
-        return {"guid": "", "nome": "N/D", "modalita": "altro"}
+    return _power_tuning.piano_energetico_attivo(subprocess_mod=subprocess, ctypes_mod=ctypes)
 
 def _dimensione_cartella_bytes(percorso: str, max_file: int | None = None) -> int:
     """Calcola la dimensione totale in byte di una cartella via os.scandir (con tetto file opzionale)."""
@@ -937,40 +862,11 @@ def ripristina_app_avvio(nome_app: str | None = None) -> str:
 
 def _trova_o_crea_prestazioni_eccellenti() -> str | None:
     """Trova il GUID del piano 'Prestazioni eccellenti' o lo sblocca se nascosto."""
-    try:
-        out = subprocess.check_output(
-            ["powercfg", "/list"], encoding="cp850", errors="ignore", timeout=5, creationflags=NO_WINDOW
-        )
-        for riga in out.splitlines():
-            if "eccellenti" in riga.lower() or "ultimate performance" in riga.lower():
-                m = re.search(r"([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})", riga)
-                if m:
-                    return m.group(1)
+    return _power_tuning.trova_o_crea_prestazioni_eccellenti(subprocess_mod=subprocess)
 
-        # Se non esiste ancora, lo sblocca duplicando il modello di sistema
-        dup = subprocess.check_output(
-            ["powercfg", "-duplicatescheme", "e9a42b02-d5df-448d-aa00-03f14749eb61"],
-            encoding="cp850", errors="ignore", timeout=5, creationflags=NO_WINDOW
-        )
-        m = re.search(r"([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})", dup)
-        if m:
-            return m.group(1)
-    except Exception:
-        pass
-    return None
 
-_UUID_RE = re.compile(r"^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$")
-
-_POWERCFG_GAMING_TWEAKS = (
-    ("USB Suspend OFF", "2a737441-1930-4402-8d77-b2bebba308a3", "48e6b7a6-50f5-4782-a5d4-53bb8f07e226", "0"),
-    ("PCIe Power Mgmt OFF", "501a4d13-42af-4429-9fd1-a8218c268e20", "ee12f906-d277-404b-b6da-e5fa1a576df5", "0"),
-    ("Disk Standby OFF", "0012ee47-9041-4b5d-9b77-535fba8b1442", "6738e2c4-e8a5-4a42-b16a-e040e769756e", "0"),
-    ("CPU Core Unpark 100%", "54533251-82be-4824-96c1-47b60b740d00", "0cc5b647-c1df-4637-891a-dec35c318583", "100"),
-    ("CPU Min State 100%", "54533251-82be-4824-96c1-47b60b740d00", "893dee8e-2bef-41e0-89c6-b55d0929964c", "100"),
-    ("CPU Max State 100%", "54533251-82be-4824-96c1-47b60b740d00", "bc5038f7-23e0-4960-96da-33abaf5935ec", "100"),
-    ("CPU Boost Aggressive", "54533251-82be-4824-96c1-47b60b740d00", "be337238-0d82-4146-a960-4f3749d470c7", "2"),
-    ("Active Cooling", "54533251-82be-4824-96c1-47b60b740d00", "94d3a615-a995-4ac5-82bf-8722f5b41aa8", "1"),
-)
+_UUID_RE = _power_tuning._UUID_RE
+_POWERCFG_GAMING_TWEAKS = _power_tuning._POWERCFG_GAMING_TWEAKS
 
 _ADVANCED_REG_SUBKEY = r"Software\Microsoft\Windows\CurrentVersion\Explorer\Advanced"
 _DWM_REG_SUBKEY = r"Software\Microsoft\Windows\DWM"
@@ -1010,46 +906,12 @@ def _rimuovi_gaming_state() -> None:
     state_store.rimuovi_file_sicuro(GAMING_STATE_FILE)
 
 
-_POWERCFG_OPTIMIZED_GUIDS: set[str] = set()
+_POWERCFG_OPTIMIZED_GUIDS = _power_tuning._POWERCFG_OPTIMIZED_GUIDS
 
 
 def _ottimizza_piano_gaming(guid: str) -> list[str]:
     """Applica il tuning fino al piano Gaming (USB, PCIe, Disk Standby, Core Unpark) via powrprof.dll o powercfg."""
-    if not guid or not _UUID_RE.fullmatch(guid):
-        return []
-    sub_real = getattr(subprocess.run, "__module__", "") == "subprocess"
-    if sub_real and guid in _POWERCFG_OPTIMIZED_GUIDS:
-        return [etichetta for etichetta, _, _, _ in _POWERCFG_GAMING_TWEAKS]
-
-    if sub_real:
-        applicati_w32 = []
-        for etichetta, sub_guid, setting_guid, valore in _POWERCFG_GAMING_TWEAKS:
-            if _imposta_valore_ac_win32(guid, sub_guid, setting_guid, int(valore)):
-                applicati_w32.append(etichetta)
-        if len(applicati_w32) == len(_POWERCFG_GAMING_TWEAKS):
-            _POWERCFG_OPTIMIZED_GUIDS.add(guid)
-            return applicati_w32
-
-    def _run_tweak(item):
-        etichetta, sub_guid, setting_guid, valore = item
-        try:
-            res = subprocess.run(
-                ["powercfg", "/setacvalueindex", guid, sub_guid, setting_guid, valore],
-                stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=5, creationflags=NO_WINDOW
-            )
-            return etichetta if res.returncode == 0 else None
-        except Exception:
-            return None
-
-    if sub_real:
-        with concurrent.futures.ThreadPoolExecutor(max_workers=len(_POWERCFG_GAMING_TWEAKS)) as pool:
-            risultati = list(pool.map(_run_tweak, _POWERCFG_GAMING_TWEAKS))
-        applicati = [r for r in risultati if r]
-        if len(applicati) == len(_POWERCFG_GAMING_TWEAKS):
-            _POWERCFG_OPTIMIZED_GUIDS.add(guid)
-        return applicati
-
-    return [r for r in (_run_tweak(item) for item in _POWERCFG_GAMING_TWEAKS) if r]
+    return _power_tuning.ottimizza_piano_gaming(guid, subprocess_mod=subprocess, ctypes_mod=ctypes)
 
 
 _DIRECTX_PREFS_PATH = r"Software\Microsoft\DirectX\UserGpuPreferences"
@@ -1585,12 +1447,7 @@ _THROTTLED_SAFE_PIDS: set[int] = set()
 
 def _imposta_piano_energetico(guid: str) -> None:
     """Attiva un piano energetico Windows usando PowerSetActiveScheme in-process o powercfg come fallback."""
-    if getattr(subprocess.run, "__module__", "") == "subprocess" and _imposta_piano_attivo_win32(guid):
-        return
-    subprocess.run(
-        ["powercfg", "/setactive", guid],
-        stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=5, creationflags=NO_WINDOW
-    )
+    _power_tuning.imposta_piano_energetico(guid, subprocess_mod=subprocess, ctypes_mod=ctypes)
 
 
 def _throttle_safe_background_apps(bassa: bool) -> list[str]:
@@ -2006,8 +1863,8 @@ def _leggi_con_cache_gaming(chiave: str, fn, usa_cache: bool) -> dict:
     return res
 
 
-def stato_ottimizzazioni_gaming(usa_cache: bool = False) -> dict:
-    """Restituisce lo stato reale, i badge strutturati e il riepilogo testuale per la barra Gaming."""
+def _leggi_nvapi_stato_gaming() -> dict:
+    """Legge FPS Cap, Low Latency e Power Management da NVAPI in un'unica sessione."""
     if (
         getattr(_nvapi_drs_frl_fps, "__module__", "") == __name__
         and getattr(stato_tuning_nvidia_gaming, "__module__", "") == __name__
@@ -2026,10 +1883,19 @@ def stato_ottimizzazioni_gaming(usa_cache: bool = False) -> dict:
             "power_max_on": pm_on,
             "attivo": ll_on and pm_on,
         }
-    else:
-        ok_frl, frl_val = _nvapi_drs_frl_fps("get")
-        fps_cap = frl_val if (ok_frl and isinstance(frl_val, int) and frl_val > 0) else None
-        nv_tune = stato_tuning_nvidia_gaming()
+        return {"fps_cap": fps_cap, "nv_tune": nv_tune}
+
+    ok_frl, frl_val = _nvapi_drs_frl_fps("get")
+    fps_cap = frl_val if (ok_frl and isinstance(frl_val, int) and frl_val > 0) else None
+    nv_tune = stato_tuning_nvidia_gaming()
+    return {"fps_cap": fps_cap, "nv_tune": nv_tune}
+
+
+def stato_ottimizzazioni_gaming(usa_cache: bool = False) -> dict:
+    """Restituisce lo stato reale, i badge strutturati e il riepilogo testuale per la barra Gaming."""
+    nv_state = _leggi_con_cache_gaming("nvapi", _leggi_nvapi_stato_gaming, usa_cache)
+    fps_cap = nv_state["fps_cap"]
+    nv_tune = nv_state["nv_tune"]
 
     stati_svc = _leggi_con_cache_gaming(
         "stati_svc", lambda: _stato_servizi_dettaglio(GAMING_PAUSABLE_SERVICES), usa_cache
@@ -2816,6 +2682,29 @@ def ottimizza_disco(lettera: str = "C", modalita: str = "auto") -> str:
         elenca_lettere_fn=elenca_lettere_dischi,
         mappa_info_fn=mappa_info_dischi_fisici,
         is_admin_fn=e_amministratore,
+    )
+
+
+def stato_ntfs_tuning() -> dict:
+    """Legge lo stato di NTFS LastAccessUpdate e nomi brevi 8.3 (zero subprocess)."""
+    return _storage_tools.stato_ntfs_tuning()
+
+
+def attiva_ntfs_tuning() -> str:
+    """Disabilita NTFS LastAccessUpdate e 8.3 per ridurre scritture superflue su SSD/NVMe."""
+    return _storage_tools.attiva_ntfs_tuning(
+        state_file=GAMING_STATE_FILE,
+        is_admin_fn=e_amministratore,
+        esegui_elevato_fn=esegui_comando_elevato,
+    )
+
+
+def ripristina_ntfs_tuning() -> str:
+    """Ripristina i valori originali NTFS LastAccessUpdate e 8.3 salvati in gaming_state.json."""
+    return _storage_tools.ripristina_ntfs_tuning(
+        state_file=GAMING_STATE_FILE,
+        is_admin_fn=e_amministratore,
+        esegui_elevato_fn=esegui_comando_elevato,
     )
 
 

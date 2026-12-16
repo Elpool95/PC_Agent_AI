@@ -390,4 +390,28 @@ def test_gemini_agent_fallback_on_read_timeout():
         assert http_opts.retry_options.attempts == 1
 
 
+def test_gemini_agent_thinking_config_e_ntfs_modes():
+    from modules import ai_agent
+
+    mock_client = MagicMock()
+    p1, p2, p3, p4 = _patch_hw_and_client(mock_client)
+    with p1, p2, p3, p4:
+        ag = GeminiAgent(confirm_callback=lambda msg: True)
+        if getattr(ai_agent.types, "ThinkingConfig", None) is not None:
+            assert ag._config_chat.thinking_config is not None
+            assert ag._config_chat.thinking_config.thinking_budget == 0
+
+        tools_map = {getattr(fn, "__name__", ""): fn for fn in ag._config_chat.tools}
+        with patch("modules.tools.stato_ntfs_tuning", return_value={"attivo": False}) as m_st, \
+             patch("modules.tools.attiva_ntfs_tuning", return_value="NTFS ON") as m_on, \
+             patch("modules.tools.ripristina_ntfs_tuning", return_value="NTFS OFF") as m_off:
+            assert tools_map["ottimizza_disco"](modalita="ntfs_stato") == {"attivo": False}
+            assert tools_map["ottimizza_disco"](modalita="ntfs_attiva") == "NTFS ON"
+            assert tools_map["ottimizza_disco"](modalita="ntfs_ripristina") == "NTFS OFF"
+            m_st.assert_called_once()
+            m_on.assert_called_once()
+            m_off.assert_called_once()
+
+
+
 

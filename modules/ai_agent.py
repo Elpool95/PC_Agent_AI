@@ -361,10 +361,22 @@ class GeminiAgent:
             return tools.scansiona_porte_inutilizzate()
 
         def ottimizza_disco(lettera: str = "C", modalita: str = "auto") -> str | dict:
-            """Analizza o ottimizza uno o tutti i dischi Windows (deframmentazione HDD, TRIM SSD, auto media-aware). lettera: es. 'D', 'C' o 'TUTTI'; modalita: 'auto', 'defrag', 'trim' o 'analizza'."""
+            """Analizza o ottimizza uno o tutti i dischi Windows (deframmentazione HDD, TRIM SSD, NTFS tuning). lettera: es. 'D', 'C' o 'TUTTI'; modalita: 'auto', 'defrag', 'trim', 'analizza', 'ntfs_stato', 'ntfs_attiva' o 'ntfs_ripristina'."""
             mod = str(modalita or "auto").strip().lower()
             if mod == "analizza":
                 return tools.analizza_ottimizzazione_disco(lettera)
+            if mod == "ntfs_stato":
+                return tools.stato_ntfs_tuning()
+            if mod == "ntfs_attiva":
+                return self._esegui_con_hitl(
+                    f"Disabilitare NTFS LastAccessUpdate e creazione nomi brevi 8.3 (NTFS SSD Tuning)?\n{self._nota_uac()}",
+                    tools.attiva_ntfs_tuning,
+                )
+            if mod == "ntfs_ripristina":
+                return self._esegui_con_hitl(
+                    f"Ripristinare i valori originali NTFS LastAccessUpdate e 8.3?\n{self._nota_uac()}",
+                    tools.ripristina_ntfs_tuning,
+                )
             raw_l = str(lettera or "C").strip().upper()
             target_desc = (
                 "tutti i dischi montati"
@@ -467,11 +479,15 @@ class GeminiAgent:
             "Non chiudere né suggerire mai di disabilitare i processi protetti configurati (es. Riot Vanguard, Riot Client, Discord, Steam). "
             "Prima di applicare azioni mutative, chiedi sempre conferma esplicita all'utente."
         )
-        return types.GenerateContentConfig(
-            system_instruction=istruzioni,
-            tools=self._costruisci_tools(),
-            temperature=0.2,
-        )
+        cfg_kwargs: dict = {
+            "system_instruction": istruzioni,
+            "tools": self._costruisci_tools(),
+            "temperature": 0.2,
+        }
+        thinking_cls = getattr(types, "ThinkingConfig", None)
+        if thinking_cls is not None:
+            cfg_kwargs["thinking_config"] = thinking_cls(thinking_budget=0)
+        return types.GenerateContentConfig(**cfg_kwargs)
 
     def _inizializza(self, modello: str, history=None):
         try:

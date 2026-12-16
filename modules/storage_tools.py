@@ -2,6 +2,7 @@
 # SPDX-License-Identifier: MIT
 """Analisi archiviazione, stato salute dischi (Windows + LHM S.M.A.R.T.), pulizia cache mirata e TRIM SSD."""
 
+import base64
 from collections.abc import Callable
 import ctypes
 import json
@@ -11,9 +12,14 @@ import shutil
 import subprocess
 import tempfile
 import threading
+try:
+    import winreg
+except ImportError:
+    winreg = None
 import psutil
 from config.settings import (
     NO_WINDOW,
+    GAMING_STATE_FILE,
     HW_CACHE_FILE,
     DISK_TEMP_WARN_HDD,
     DISK_TEMP_CRIT_HDD,
@@ -1132,3 +1138,131 @@ def esegui_trim_ssd(
         return "Operazione annullata dall'utente nella finestra UAC di Windows."
     except Exception as e:
         return f"Errore durante l'avvio elevato del TRIM su {lettera_clean}:: {e}"
+
+
+_NTFS_FS_SUBKEY = r"SYSTEM\CurrentControlSet\Control\FileSystem"
+_NTFS_SNAPSHOT_KEY = "ntfs_tuning_snapshot"
+
+
+def _leggi_ntfs_reg_valore(nome: str) -> int | None:
+    """Legge un DWORD NTFS da HKLM\\...\\FileSystem mascherando i bit alti di sistema."""
+    if winreg is None:
+        return None
+    try:
+        with winreg.OpenKey(winreg.HKEY_LOCAL_MACHINE, _NTFS_FS_SUBKEY) as key:
+            val, _ = winreg.QueryValueEx(key, nome)
+            if isinstance(val, int):
+                return val & 0xF
+    except OSError:
+        return None
+    return None
+
+
+def stato_ntfs_tuning() -> dict:
+    """Legge lo stato di NtfsDisableLastAccessUpdate e NtfsDisable8dot3NameCreation (zero subprocess)."""
+    last_access = _leggi_ntfs_reg_valore("NtfsDisableLastAccessUpdate")
+    dot3 = _leggi_ntfs_reg_valore("NtfsDisable8dot3NameCreation")
+    last_access_off = last_access in (1, 3)
+    dot3_off = dot3 == 1
+    attivo = last_access_off and dot3_off
+    return {
+        "attivo": attivo,
+        "last_access_raw": last_access,
+        "disable_8dot3_raw": dot3,
+        "last_access_disabilitato": last_access_off,
+        "disable_8dot3_disabilitato": dot3_off,
+        "messaggio": (
+            f"NTFS SSD Tuning: {'ATTIVO ●' if attivo else 'PARZIALE/DEFAULT ○'} "
+            f"(LastAccess={'OFF' if last_access_off else f'val={last_access}'}, "
+            f"8dot3={'OFF' if dot3_off else f'val={dot3}'})."
+        ),
+    }
+
+
+def _esegui_fsutil_batch(comandi: list[str], azione_label: str, is_admin_fn=None, esegui_elevato_fn=None) -> tuple[bool, bool, str]:
+    """Esegue una lista di comandi fsutil in un unico prompt elevato."""
+    ps_cmd = "; ".join(comandi)
+    b64 = base64.b64encode(ps_cmd.encode("utf-16-le")).decode("ascii")
+    args = ["-NoProfile", "-NonInteractive", "-EncodedCommand", b64]
+    param_uac = f"-NoProfile -NonInteractive -EncodedCommand {b64}"
+    try:
+        if esegui_elevato_fn is not None:
+            return esegui_elevato_fn("powershell.exe", args, param_uac, timeout=15)
+        return state_store.esegui_comando_elevato(
+            "powershell.exe", args, param_uac, timeout=15, is_admin_fn=is_admin_fn
+        )
+    except OSError as exc:
+        return False, False, f"Errore {azione_label}: {exc}"
+
+
+def attiva_ntfs_tuning(
+    state_file: str | None = None,
+    is_admin_fn=None,
+    esegui_elevato_fn=None,
+) -> str:
+    """Disabilita NTFS LastAccessUpdate (1) e creazione nomi brevi 8.3 (1) per ridurre scritture SSD/NVMe."""
+    prima = stato_ntfs_tuning()
+    if prima["attivo"]:
+        return "NTFS SSD Tuning già attivo (LastAccess OFF e 8.3 OFF) ●."
+
+    comandi = [
+        "fsutil behavior set disablelastaccess 1 | Out-Null",
+        "fsutil behavior set disable8dot3 1 | Out-Null",
+    ]
+    ok, usato_uac, dettaglio = _esegui_fsutil_batch(
+        comandi, "attivazione NTFS SSD Tuning", is_admin_fn=is_admin_fn, esegui_elevato_fn=esegui_elevato_fn
+    )
+    if not ok:
+        if usato_uac and dettaglio == "annullato":
+            return "Attivazione NTFS SSD Tuning annullata nella finestra UAC."
+        return f"Errore attivazione NTFS SSD Tuning: {dettaglio or 'comando fallito'}"
+
+    target = state_file or GAMING_STATE_FILE
+    with state_store.transazione_json(target):
+        stato = state_store.carica_json_file(target)
+        if _NTFS_SNAPSHOT_KEY not in stato:
+            stato[_NTFS_SNAPSHOT_KEY] = {
+                "last_access": prima["last_access_raw"] if prima["last_access_raw"] is not None else 2,
+                "disable_8dot3": prima["disable_8dot3_raw"] if prima["disable_8dot3_raw"] is not None else 2,
+            }
+            state_store.salva_json_file(target, stato)
+
+    tag = "1 UAC" if usato_uac else "Admin, zero UAC"
+    return f"NTFS SSD Tuning attivato ({tag}): LastAccess OFF e nomi brevi 8.3 OFF ●."
+
+
+def ripristina_ntfs_tuning(
+    state_file: str | None = None,
+    is_admin_fn=None,
+    esegui_elevato_fn=None,
+) -> str:
+    """Ripristina i valori originali di NTFS LastAccessUpdate e 8.3 salvati in gaming_state.json."""
+    target = state_file or GAMING_STATE_FILE
+    stato = state_store.carica_json_file(target)
+    snap = stato.get(_NTFS_SNAPSHOT_KEY) or {}
+    orig_la = int(snap.get("last_access", 2))
+    orig_83 = int(snap.get("disable_8dot3", 2))
+    if orig_la not in (0, 1, 2, 3):
+        orig_la = 2
+    if orig_83 not in (0, 1, 2, 3):
+        orig_83 = 2
+
+    comandi = [
+        f"fsutil behavior set disablelastaccess {orig_la} | Out-Null",
+        f"fsutil behavior set disable8dot3 {orig_83} | Out-Null",
+    ]
+    ok, usato_uac, dettaglio = _esegui_fsutil_batch(
+        comandi, "ripristino NTFS SSD Tuning", is_admin_fn=is_admin_fn, esegui_elevato_fn=esegui_elevato_fn
+    )
+    if not ok:
+        if usato_uac and dettaglio == "annullato":
+            return "Ripristino NTFS SSD Tuning annullato nella finestra UAC."
+        return f"Errore ripristino NTFS SSD Tuning: {dettaglio or 'comando fallito'}"
+
+    with state_store.transazione_json(target):
+        stato_agg = state_store.carica_json_file(target)
+        stato_agg.pop(_NTFS_SNAPSHOT_KEY, None)
+        state_store.salva_json_file(target, stato_agg, rimuovi_se_vuoto=True)
+
+    tag = "1 UAC" if usato_uac else "Admin, zero UAC"
+    return f"NTFS SSD Tuning ripristinato ai valori originali (LastAccess={orig_la}, 8.3={orig_83}, {tag}) ○."
