@@ -399,7 +399,8 @@ def test_gemini_agent_thinking_config_e_ntfs_modes():
         ag = GeminiAgent(confirm_callback=lambda msg: True)
         if getattr(ai_agent.types, "ThinkingConfig", None) is not None:
             assert ag._config_chat.thinking_config is not None
-            assert ag._config_chat.thinking_config.thinking_budget == 0
+            lvl = ag._config_chat.thinking_config.thinking_level
+            assert str(getattr(lvl, "value", lvl)).upper() == "MINIMAL"
 
         tools_map = {getattr(fn, "__name__", ""): fn for fn in ag._config_chat.tools}
         with patch("modules.tools.stato_ntfs_tuning", return_value={"attivo": False}) as m_st, \

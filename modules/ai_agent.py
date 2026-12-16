@@ -486,7 +486,7 @@ class GeminiAgent:
         }
         thinking_cls = getattr(types, "ThinkingConfig", None)
         if thinking_cls is not None:
-            cfg_kwargs["thinking_config"] = thinking_cls(thinking_budget=0)
+            cfg_kwargs["thinking_config"] = thinking_cls(thinking_level="MINIMAL")
         return types.GenerateContentConfig(**cfg_kwargs)
 
     def _inizializza(self, modello: str, history=None):
