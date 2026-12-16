@@ -486,7 +486,7 @@ class GeminiAgent:
         }
         thinking_cls = getattr(types, "ThinkingConfig", None)
         if thinking_cls is not None:
-            cfg_kwargs["thinking_config"] = thinking_cls(thinking_level="MINIMAL")
+            cfg_kwargs["thinking_config"] = thinking_cls(thinking_level="LOW")
         return types.GenerateContentConfig(**cfg_kwargs)
 
     def _inizializza(self, modello: str, history=None):
@@ -548,6 +548,24 @@ class GeminiAgent:
                 return risultato
             ultimo_errore = risultato
             err_up = str(risultato).upper()
+            if (
+                puo_fallback
+                and "INVALID_ARGUMENT" in err_up
+                and "THINKING" in err_up
+                and getattr(self._config_chat, "thinking_config", None) is not None
+            ):
+                self._config_chat.thinking_config = None
+                try:
+                    cronologia = self.chat.get_history() if self.chat else None
+                except Exception:
+                    cronologia = None
+                self._inizializza(self.modello_corrente, history=cronologia)
+                if self.chat is not None:
+                    ok2, res2, _ = invia_fn()
+                    if ok2:
+                        return res2
+                    ultimo_errore = res2
+                    err_up = str(res2).upper()
             if puo_fallback and any(cod in err_up for cod in self._FALLBACK_ERROR_TOKENS):
                 continue
             return f"Errore: {risultato}"

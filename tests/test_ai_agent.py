@@ -400,7 +400,20 @@ def test_gemini_agent_thinking_config_e_ntfs_modes():
         if getattr(ai_agent.types, "ThinkingConfig", None) is not None:
             assert ag._config_chat.thinking_config is not None
             lvl = ag._config_chat.thinking_config.thinking_level
-            assert str(getattr(lvl, "value", lvl)).upper() == "MINIMAL"
+            assert str(getattr(lvl, "value", lvl)).upper() == "LOW"
+
+            # Verifica auto-rimozione thinking_config su 400 INVALID_ARGUMENT legato al thinking
+            chat_bad = MagicMock()
+            chat_bad.send_message_stream.side_effect = RuntimeError(
+                "400 INVALID_ARGUMENT. Thinking level LOW is not supported for this model."
+            )
+            chat_bad.get_history.return_value = []
+            chat_good = MagicMock()
+            chat_good.send_message_stream.return_value = [SimpleNamespace(text="Self-healed OK")]
+            mock_client.chats.create.side_effect = [chat_bad, chat_good]
+            ag2 = GeminiAgent(confirm_callback=lambda msg: True)
+            assert ag2.invia_stream("ciao") == "Self-healed OK"
+            assert ag2._config_chat.thinking_config is None
 
         tools_map = {getattr(fn, "__name__", ""): fn for fn in ag._config_chat.tools}
         with patch("modules.tools.stato_ntfs_tuning", return_value={"attivo": False}) as m_st, \
