@@ -2849,3 +2849,18 @@ def elenca_punti_ripristino() -> dict:
         state_file=GAMING_STATE_FILE,
         is_admin_fn=e_amministratore,
     )
+
+
+def verifica_aggiornamento_windows_build() -> dict:
+    """Rileva un aggiornamento di build Windows rispetto a hw_cache.json e verifica i tweak resettabili."""
+    controlli = [
+        ("MMCSS Games", stato_mmcss_games_e_core_parking, "mmcss_attivo"),
+        ("Windowed Games Opt", stato_game_mode_windows, "windowed_opt_on"),
+        ("NTFS SSD Tuning", stato_ntfs_tuning, "attivo"),
+        ("RAM & Windows Lite", stato_ram_windows_lite, "attivo"),
+    ]
+    return _system_audit.verifica_aggiornamento_windows_build(
+        carica_cache_fn=carica_hw_cache,
+        salva_cache_fn=salva_hw_cache,
+        controlli_tweak=controlli,
+    )

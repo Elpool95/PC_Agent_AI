@@ -89,5 +89,7 @@
     }
   },
   "ram_total_bytes": 25700102144,
-  "boot_time": 1797405557
+  "boot_time": 1797881957,
+  "windows_build": "26300",
+  "windows_display_version": "26H2"
 }

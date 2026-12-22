@@ -583,6 +583,12 @@ class PCAgentGUI:
         self.root.after(0, lambda: self.lbl_ram_banchi.config(text=testo_banchi))
         for m in lhm_msgs:
             self.root.after(0, self.aggiungi_testo, "Sistema", m)
+        try:
+            win_upd = tools.verifica_aggiornamento_windows_build()
+            if isinstance(win_upd, dict) and win_upd.get("aggiornato") and win_upd.get("messaggio"):
+                self.root.after(0, self.aggiungi_testo, "Sistema", f"{win_upd['messaggio']}\n")
+        except Exception:
+            pass
         if woke:
             self._telemetry_wake.set()
         self.root.after(0, self._aggiorna_stato_gaming_ui, stato_g["testo_barra"], stato_g["colore"], stato_g.get("badges"))

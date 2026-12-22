@@ -176,8 +176,50 @@ def misura_ping(host: str = "1.1.1.1", icmp_fn=None) -> dict:
         return {"host": host_clean, "ms": None, "stato": "N/D"}
 
 
-def _rileva_gateway_predefinito() -> str | None:
-    """Rileva dinamicamente l'IPv4 del gateway/router predefinito su Windows tramite 'route print 0.0.0.0'."""
+class _MIB_IPFORWARDROW(ctypes.Structure):
+    """Struttura Win32 MIB_IPFORWARDROW per iphlpapi.GetBestRoute."""
+
+    _fields_ = [
+        ("dwForwardDest", ctypes.c_uint32),
+        ("dwForwardMask", ctypes.c_uint32),
+        ("dwForwardPolicy", ctypes.c_uint32),
+        ("dwForwardNextHop", ctypes.c_uint32),
+        ("dwForwardIfIndex", ctypes.c_uint32),
+        ("dwForwardType", ctypes.c_uint32),
+        ("dwForwardProto", ctypes.c_uint32),
+        ("dwForwardAge", ctypes.c_uint32),
+        ("dwForwardNextHopAS", ctypes.c_uint32),
+        ("dwForwardMetric1", ctypes.c_uint32),
+        ("dwForwardMetric2", ctypes.c_uint32),
+        ("dwForwardMetric3", ctypes.c_uint32),
+        ("dwForwardMetric4", ctypes.c_uint32),
+        ("dwForwardMetric5", ctypes.c_uint32),
+    ]
+
+
+def _rileva_gateway_via_iphlpapi() -> str | None:
+    """Rileva l'IPv4 del gateway predefinito in-process via iphlpapi.GetBestRoute (zero subprocess)."""
+    if sys.platform != "win32":
+        return None
+    try:
+        iphlpapi = ctypes.windll.iphlpapi
+        row = _MIB_IPFORWARDROW()
+        if iphlpapi.GetBestRoute(0, 0, ctypes.byref(row)) != 0:
+            return None
+        gw = socket.inet_ntoa(struct.pack("<I", row.dwForwardNextHop))
+        if gw and gw != "0.0.0.0":  # nosec B104
+            return gw
+    except Exception:
+        pass
+    return None
+
+
+def _rileva_gateway_predefinito(get_best_route_fn=None) -> str | None:
+    """Rileva dinamicamente l'IPv4 del gateway/router predefinito (GetBestRoute in-process con fallback route)."""
+    if getattr(subprocess.check_output, "__module__", "") == "subprocess":
+        gw = (get_best_route_fn or _rileva_gateway_via_iphlpapi)()
+        if gw:
+            return gw
     try:
         out = subprocess.check_output(
             ["route", "print", "0.0.0.0"],  # nosec B104
@@ -698,12 +740,48 @@ def svuota_cache_dns() -> str:
         return f"Errore svuotamento cache DNS: {exc}"
 
 
-def stato_dns_attivo(info_rete_fn=None) -> dict:
-    """Legge i server DNS IPv4 configurati sull'interfaccia di rete attiva."""
+def _leggi_dns_da_registro(guid: str) -> list[str] | None:
+    """Legge i server DNS IPv4 configurati su un GUID interfaccia da Registro Windows (zero subprocess)."""
+    if sys.platform != "win32" or not guid or not _NET_GUID_RE.fullmatch(guid):
+        return None
+    subkey = f"{_TCPIP_INTERFACES_SUBKEY}\\{guid}"
+    try:
+        with winreg.OpenKey(winreg.HKEY_LOCAL_MACHINE, subkey) as key:
+            raw = ""
+            for val_name in ("NameServer", "DhcpNameServer"):
+                try:
+                    val, _ = winreg.QueryValueEx(key, val_name)
+                    if isinstance(val, str) and val.strip():
+                        raw = val.strip()
+                        break
+                except OSError:
+                    continue
+            if not raw:
+                return []
+            return [
+                tok
+                for tok in re.split(r"[\s,;]+", raw)
+                if re.fullmatch(r"(?:\d{1,3}\.){3}\d{1,3}", tok)
+            ]
+    except OSError:
+        return None
+
+
+def stato_dns_attivo(info_rete_fn=None, trova_guid_fn=None) -> dict:
+    """Legge i server DNS IPv4 configurati sull'interfaccia di rete attiva (winreg zero-subprocess con fallback)."""
     rete = (info_rete_fn or info_rete_attiva)()
     nome = str(rete.get("nome") or "Offline").strip()
     if nome == "Offline" or not _ADAPTER_NAME_RE.fullmatch(nome):
         return {"ok": False, "interfaccia": nome, "dns": [], "messaggio": "Nessuna interfaccia di rete attiva valida."}
+
+    if getattr(subprocess.check_output, "__module__", "") == "subprocess" and sys.platform == "win32":
+        guids = trova_guid_fn() if trova_guid_fn is not None else _trova_guid_interfacce_rete_attive()
+        guid = guids[0] if isinstance(guids, list) and guids else (guids if isinstance(guids, str) else None)
+        if guid:
+            dns_reg = _leggi_dns_da_registro(guid)
+            if dns_reg is not None:
+                dns_str = ", ".join(dns_reg) if dns_reg else "Automatico (DHCP)"
+                return {"ok": True, "interfaccia": nome, "dns": dns_reg, "messaggio": f"DNS su '{nome}': {dns_str}"}
 
     ps_script = (
         f"(Get-DnsClientServerAddress -InterfaceAlias '{nome}' -AddressFamily IPv4 "

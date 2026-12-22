@@ -1077,3 +1077,88 @@ def esegui_fix_sistema(
         "usato_uac": usato_uac,
         "messaggio": f"Errore durante {label}: {dettaglio or 'comando fallito'}.",
     }
+
+
+def leggi_build_windows() -> tuple[str, str]:
+    """Legge (CurrentBuild, DisplayVersion) dal Registro Windows a zero subprocess."""
+    try:
+        with winreg.OpenKey(winreg.HKEY_LOCAL_MACHINE, r"SOFTWARE\Microsoft\Windows NT\CurrentVersion") as key:
+            build = str(winreg.QueryValueEx(key, "CurrentBuild")[0] or "").strip()
+            try:
+                display_ver = str(winreg.QueryValueEx(key, "DisplayVersion")[0] or "").strip()
+            except OSError:
+                display_ver = ""
+            return build, display_ver
+    except OSError:
+        return "", ""
+
+
+def verifica_aggiornamento_windows_build(
+    carica_cache_fn: Callable[[], dict] | None = None,
+    salva_cache_fn: Callable[[dict], None] | None = None,
+    leggi_build_fn: Callable[[], tuple[str, str]] | None = None,
+    controlli_tweak: list[tuple[str, Callable[[], dict], str]] | None = None,
+) -> dict:
+    """Rileva un cambio di build Windows (es. 25H2 -> 26H2) e segnala eventuali tweak resettati."""
+    build, display_ver = (leggi_build_fn or leggi_build_windows)()
+    if not build:
+        return {"aggiornato": False, "build": "", "display_version": "", "tweak_da_verificare": [], "messaggio": ""}
+
+    if carica_cache_fn is None or salva_cache_fn is None:
+        from modules import storage_tools
+        from config.settings import HW_CACHE_FILE
+
+        carica_cache = carica_cache_fn or (lambda: storage_tools.carica_hw_cache(default_path=HW_CACHE_FILE))
+        salva_cache = salva_cache_fn or (lambda d: storage_tools.salva_hw_cache(d, default_path=HW_CACHE_FILE))
+    else:
+        carica_cache = carica_cache_fn
+        salva_cache = salva_cache_fn
+
+    cache = carica_cache()
+    prev_build = str(cache.get("windows_build") or "").strip()
+    prev_ver = str(cache.get("windows_display_version") or "").strip()
+
+    if prev_build == build:
+        return {
+            "aggiornato": False,
+            "build": build,
+            "display_version": display_ver,
+            "tweak_da_verificare": [],
+            "messaggio": "",
+        }
+
+    salva_cache({"windows_build": build, "windows_display_version": display_ver})
+    if not prev_build:
+        return {
+            "aggiornato": False,
+            "build": build,
+            "display_version": display_ver,
+            "tweak_da_verificare": [],
+            "messaggio": "",
+        }
+
+    da_verificare: list[str] = []
+    if controlli_tweak is not None:
+        for nome_tweak, fn_stato, chiave_ok in controlli_tweak:
+            try:
+                res = fn_stato()
+                if isinstance(res, dict) and not res.get(chiave_ok, True):
+                    da_verificare.append(nome_tweak)
+            except Exception:
+                pass
+
+    da_label = f"{prev_ver} (Build {prev_build})" if prev_ver else f"Build {prev_build}"
+    a_label = f"{display_ver} (Build {build})" if display_ver else f"Build {build}"
+    if da_verificare:
+        dettaglio = f"Tweak da verificare/ripristinare: {', '.join(da_verificare)}."
+    else:
+        dettaglio = "Tutti i tweak principali risultano ancora allineati."
+    msg = f"Rilevato aggiornamento Windows ({da_label} -> {a_label}): {dettaglio}"
+    return {
+        "aggiornato": True,
+        "build_precedente": prev_build,
+        "build": build,
+        "display_version": display_ver,
+        "tweak_da_verificare": da_verificare,
+        "messaggio": msg,
+    }

@@ -433,3 +433,74 @@ def test_servizi_per_utente_svchost_pausa_e_riavvio(tmp_path):
     ps_cmd_r = m_res.call_args[0][1][4]
     assert "sc.exe config WpnUserService_49ff9" not in ps_cmd_r
     assert "Start-Service -Name CDPSvc,WpnUserService_49ff9" in ps_cmd_r
+
+
+def test_verifica_aggiornamento_windows_build(tmp_path):
+    cache_store: dict = {}
+
+    def _carica():
+        return dict(cache_store)
+
+    def _salva(d):
+        cache_store.update(d)
+
+    # 1. Prima esecuzione: salva silenziosamente senza falso avviso
+    r1 = system_audit.verifica_aggiornamento_windows_build(
+        carica_cache_fn=_carica,
+        salva_cache_fn=_salva,
+        leggi_build_fn=lambda: ("26200", "25H2"),
+    )
+    assert r1["aggiornato"] is False
+    assert cache_store["windows_build"] == "26200"
+
+    # 2. Stessa build: nessuna notifica
+    r2 = system_audit.verifica_aggiornamento_windows_build(
+        carica_cache_fn=_carica,
+        salva_cache_fn=_salva,
+        leggi_build_fn=lambda: ("26200", "25H2"),
+    )
+    assert r2["aggiornato"] is False
+
+    # 3. Cambio build (es. 25H2 -> 26H2): rileva tweak resettati e aggiorna cache
+    controlli = [
+        ("MMCSS Games", lambda: {"mmcss_attivo": False}, "mmcss_attivo"),
+        ("Windowed Games Opt", lambda: {"windowed_opt_on": True}, "windowed_opt_on"),
+        ("NTFS SSD Tuning", lambda: {"attivo": False}, "attivo"),
+    ]
+    r3 = system_audit.verifica_aggiornamento_windows_build(
+        carica_cache_fn=_carica,
+        salva_cache_fn=_salva,
+        leggi_build_fn=lambda: ("26300", "26H2"),
+        controlli_tweak=controlli,
+    )
+    assert r3["aggiornato"] is True
+    assert r3["build_precedente"] == "26200"
+    assert r3["build"] == "26300"
+    assert r3["tweak_da_verificare"] == ["MMCSS Games", "NTFS SSD Tuning"]
+    assert "25H2 (Build 26200) -> 26H2 (Build 26300)" in r3["messaggio"]
+    assert cache_store["windows_build"] == "26300"
+    assert cache_store["windows_display_version"] == "26H2"
+
+
+def test_net_tuning_gateway_e_dns_zero_subprocess():
+    from modules import net_tuning
+
+    # Gateway in-process via GetBestRoute mockato
+    assert net_tuning._rileva_gateway_predefinito(get_best_route_fn=lambda: "192.168.1.254") == "192.168.1.254"
+
+    # DNS da registro Windows (zero subprocess)
+    mock_key = MagicMock()
+    mock_key.__enter__.return_value = mock_key
+    with patch("winreg.OpenKey", return_value=mock_key), \
+         patch("winreg.QueryValueEx", side_effect=[("", 1), ("1.1.1.1 1.0.0.1", 1)]):
+        dns_list = net_tuning._leggi_dns_da_registro("{12345678-1234-1234-1234-1234567890AB}")
+    assert dns_list == ["1.1.1.1", "1.0.0.1"]
+
+    with patch("modules.net_tuning._leggi_dns_da_registro", return_value=["9.9.9.9"]):
+        res = net_tuning.stato_dns_attivo(
+            info_rete_fn=lambda: {"nome": "Ethernet", "ip": "192.168.1.10"},
+            trova_guid_fn=lambda: ["{12345678-1234-1234-1234-1234567890AB}"],
+        )
+    assert res["ok"] is True
+    assert res["dns"] == ["9.9.9.9"]
+    assert "9.9.9.9" in res["messaggio"]
