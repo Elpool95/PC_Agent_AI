@@ -1058,7 +1058,7 @@ class PCAgentGUI:
             if len(pts) >= 4:
                 cv.create_line(*pts, fill="#4ade80", width=1.4, smooth=True)
             self._crt_wave_phase = (self._crt_wave_phase + 0.45) % (2 * math.pi)
-        self._crt_wave_after_id = self.root.after(80, self._tick_onda_crt)
+        self._crt_wave_after_id = self._safe_after(80, self._tick_onda_crt)
 
     def _on_gaming_badge_enter(self, bid: str, widget: tk.Widget):
         meta = self.gaming_badge_meta.get(bid, {})
@@ -1126,10 +1126,6 @@ class PCAgentGUI:
     def _nascondi_tooltip_badge(self):
         tip = self._badge_tooltip_win
         self._badge_tooltip_win = None
-        self._crt_wave_canvas: tk.Canvas | None = None
-        self._crt_wave_phase = 0.0
-        self._crt_wave_after_id = None
-        self._crt_wave_amp = 0.78
         if tip is not None:
             try:
                 tip.destroy()

@@ -240,7 +240,14 @@ def test_gui_win_errors_button_integration(tk_root):
     with patch("modules.event_viewer_dialog.EventViewerDialog.aggiorna_eventi"):
         dlg1 = app.apri_event_viewer()
         dlg1.withdraw()
+        assert int(dlg1.entry_cerca.grid_info()["row"]) == 1
+        assert int(dlg1.entry_cerca.grid_info()["columnspan"]) == 3
+        assert int(dlg1.btn_aggiorna.grid_info()["row"]) == 1
+        assert int(dlg1.btn_aggiorna.grid_info()["columnspan"]) == 2
+        assert int(dlg1.btn_diag_sleep.grid_info()["row"]) == 1
+        assert int(dlg1.btn_diag_sleep.grid_info()["columnspan"]) == 2
         dlg2 = app.apri_event_viewer()
         assert dlg1 is dlg2
         dlg1.destroy()
+    app._cancella_timer_e_risorse()
     win.destroy()

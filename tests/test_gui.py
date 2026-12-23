@@ -1481,6 +1481,8 @@ def test_gui_ascii_banner_e_dashboard(gui_app):
     assert app._crt_wave_canvas is not None
     assert app._crt_wave_canvas.grid_info()["column"] == 1
     assert app._crt_wave_canvas.grid_info()["columnspan"] == 2
+    app._nascondi_tooltip_badge()
+    assert app._crt_wave_canvas is not None
     app._aggiorna_onda_crt_slot(9)
     assert app._crt_wave_after_id is None
     app._tick_red_alert()
@@ -1497,6 +1499,8 @@ def test_gui_ascii_banner_e_dashboard(gui_app):
     assert app._crt_wave_canvas is not None
     assert app._crt_wave_canvas.grid_info()["column"] == 1
     assert app._crt_wave_canvas.grid_info()["columnspan"] == 2
+    app._nascondi_tooltip_badge()
+    assert app._crt_wave_canvas is not None
     app._aggiorna_onda_crt_slot(9)
     assert app._crt_wave_after_id is None
 

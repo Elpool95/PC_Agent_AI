@@ -92,6 +92,33 @@ class EventViewerDialog(tk.Toplevel):
             background=[("selected", "#1b5e20")],
             foreground=[("selected", "#d9f99d")],
         )
+        style.configure(
+            "WinErr.TCombobox",
+            fieldbackground=_BG_INPUT,
+            background="#141e17",
+            foreground="#d9f99d",
+            arrowcolor="#4ade80",
+            bordercolor=_BORDER_CRT,
+            lightcolor=_BORDER_CRT,
+            darkcolor=_BORDER_CRT,
+            insertcolor="#4ade80",
+            padding=2,
+        )
+        style.map(
+            "WinErr.TCombobox",
+            fieldbackground=[("readonly", _BG_INPUT)],
+            foreground=[("readonly", "#d9f99d")],
+            selectbackground=[("readonly", "#1b5e20")],
+            selectforeground=[("readonly", "#d9f99d")],
+        )
+        for orient in ("Vertical", "Horizontal"):
+            style.configure(
+                f"WinErr.{orient}.TScrollbar",
+                background="#141e17",
+                troughcolor=_BG_DARK,
+                bordercolor=_BORDER_CRT,
+                arrowcolor="#4ade80",
+            )
 
     def _costruisci_ui(self) -> None:
         self._costruisci_barra_filtri()
@@ -100,15 +127,12 @@ class EventViewerDialog(tk.Toplevel):
 
     def _costruisci_barra_filtri(self) -> None:
         top = tk.Frame(
-            self, bg=_BG_PANEL, padx=8, pady=5,
+            self, bg=_BG_PANEL, padx=8, pady=6,
             highlightbackground=_BORDER_CRT, highlightthickness=1,
         )
-        top.pack(fill=tk.X, padx=8, pady=(6, 3))
-
-        row_f1 = tk.Frame(top, bg=_BG_PANEL)
-        row_f1.pack(fill=tk.X, pady=(0, 3))
-        row_f2 = tk.Frame(top, bg=_BG_PANEL)
-        row_f2.pack(fill=tk.X)
+        top.pack(fill=tk.X, padx=8, pady=(6, 4))
+        for col_ctrl in (1, 3, 5, 7):
+            top.columnconfigure(col_ctrl, weight=1, uniform="evt_ctrl")
 
         self.var_registro = tk.StringVar(value="System")
         self.var_livello = tk.StringVar(value="Critical,Error")
@@ -116,22 +140,20 @@ class EventViewerDialog(tk.Toplevel):
         self.var_categoria = tk.StringVar(value="Tutti")
         self.var_cerca = tk.StringVar(value="")
 
-        self._aggiungi_combo(row_f1, "Registro:", self.var_registro, ["System", "Application", "System + App"], 11)
+        self._aggiungi_combo(top, 0, "Registro:", self.var_registro, ["System", "Application", "System + App"], 11)
         self._aggiungi_combo(
-            row_f1,
-            "Livello:",
-            self.var_livello,
-            ["Critical,Error", "All", "Critical", "Error", "Warning"],
-            12,
+            top, 2, "Livello:", self.var_livello,
+            ["Critical,Error", "All", "Critical", "Error", "Warning"], 13,
         )
-        self._aggiungi_combo(row_f1, "Periodo:", self.var_periodo, list(_ORE_MAP.keys()), 8)
-        self._aggiungi_combo(row_f1, "Focus:", self.var_categoria, list(_CAT_LABEL_TO_KEY.keys()), 18)
+        self._aggiungi_combo(top, 4, "Periodo:", self.var_periodo, list(_ORE_MAP.keys()), 9)
+        self._aggiungi_combo(top, 6, "Focus:", self.var_categoria, list(_CAT_LABEL_TO_KEY.keys()), 18)
 
-        tk.Label(row_f2, text="Cerca:", bg=_BG_PANEL, fg="#b8f2c2", font=_FONT_UI).pack(side=tk.LEFT, padx=(4, 3))
+        tk.Label(top, text="Cerca:", bg=_BG_PANEL, fg="#b8f2c2", font=_FONT_UI, anchor="w").grid(
+            row=1, column=0, sticky="w", padx=(2, 4), pady=(6, 0)
+        )
         self.entry_cerca = tk.Entry(
-            row_f2,
+            top,
             textvariable=self.var_cerca,
-            width=20,
             bg=_BG_INPUT,
             fg="#d9f99d",
             insertbackground="#4ade80",
@@ -140,11 +162,11 @@ class EventViewerDialog(tk.Toplevel):
             highlightthickness=1,
             font=_FONT_UI,
         )
-        self.entry_cerca.pack(side=tk.LEFT, padx=(0, 8), ipady=1)
+        self.entry_cerca.grid(row=1, column=1, columnspan=3, sticky="nsew", padx=(0, 8), pady=(6, 0), ipady=2)
         self.var_cerca.trace_add("write", lambda *_: self._applica_filtro_locale())
 
         self.btn_aggiorna = tk.Button(
-            row_f2,
+            top,
             text="Aggiorna",
             bg="#141e17",
             fg="#b8f2c2",
@@ -154,14 +176,15 @@ class EventViewerDialog(tk.Toplevel):
             relief=tk.FLAT,
             highlightbackground=_BORDER_CRT,
             highlightthickness=1,
+            cursor="hand2",
             padx=8,
-            pady=1,
+            pady=2,
             command=self.aggiorna_eventi,
         )
-        self.btn_aggiorna.pack(side=tk.LEFT, padx=(0, 6))
+        self.btn_aggiorna.grid(row=1, column=4, columnspan=2, sticky="nsew", padx=(0, 8), pady=(6, 0))
 
         self.btn_diag_sleep = tk.Button(
-            row_f2,
+            top,
             text="Diagnostica Sospensione",
             bg="#1b5e20",
             fg="#d9f99d",
@@ -171,57 +194,78 @@ class EventViewerDialog(tk.Toplevel):
             relief=tk.FLAT,
             highlightbackground="#4ade80",
             highlightthickness=1,
+            cursor="hand2",
             padx=8,
-            pady=1,
+            pady=2,
             command=self.esegui_diagnostica_sospensione,
         )
-        self.btn_diag_sleep.pack(side=tk.RIGHT)
+        self.btn_diag_sleep.grid(row=1, column=6, columnspan=2, sticky="nsew", pady=(6, 0))
 
     def _aggiungi_combo(
         self,
         parent: tk.Frame,
+        col: int,
         label: str,
         var: tk.StringVar,
         values: list[str],
         width: int,
     ) -> ttk.Combobox:
-        tk.Label(parent, text=label, bg=_BG_PANEL, fg="#cccccc", font=_FONT_UI).pack(side=tk.LEFT, padx=(4, 3))
-        cb = ttk.Combobox(parent, textvariable=var, values=values, state="readonly", width=width)
-        cb.pack(side=tk.LEFT, padx=(0, 6))
+        tk.Label(parent, text=label, bg=_BG_PANEL, fg="#cccccc", font=_FONT_UI, anchor="w").grid(
+            row=0, column=col, sticky="w", padx=(2, 4)
+        )
+        cb = ttk.Combobox(
+            parent, textvariable=var, values=values, state="readonly",
+            width=width, style="WinErr.TCombobox", font=_FONT_UI,
+        )
+        cb.grid(row=0, column=col + 1, sticky="ew", padx=(0, 8 if col < 6 else 0))
         cb.bind("<<ComboboxSelected>>", lambda _e: self.aggiorna_eventi())
         return cb
 
     def _costruisci_area_centrale(self) -> None:
         paned = tk.PanedWindow(self, orient=tk.VERTICAL, bg=_BG_DARK, sashwidth=5, sashrelief=tk.FLAT)
-        paned.pack(fill=tk.BOTH, expand=True, padx=10, pady=4)
+        paned.pack(fill=tk.BOTH, expand=True, padx=8, pady=4)
 
-        tree_frame = tk.Frame(paned, bg=_BG_INPUT, bd=1, relief=tk.SOLID)
+        tree_frame = tk.Frame(
+            paned, bg=_BG_INPUT,
+            highlightbackground=_BORDER_CRT, highlightthickness=1,
+        )
         cols = ("level", "time", "log", "provider", "id", "message")
         self.tree = ttk.Treeview(tree_frame, columns=cols, show="headings", style="WinErr.Treeview")
 
         headings = [
-            ("level", "Livello", 70, tk.W),
-            ("time", "Data / Ora", 125, tk.W),
-            ("log", "Registro", 75, tk.W),
-            ("provider", "Origine (Provider)", 155, tk.W),
-            ("id", "ID", 48, tk.CENTER),
-            ("message", "Messaggio", 250, tk.W),
+            ("level", "Livello", 72, tk.W, False),
+            ("time", "Data / Ora", 132, tk.W, False),
+            ("log", "Registro", 76, tk.W, False),
+            ("provider", "Origine (Provider)", 165, tk.W, False),
+            ("id", "ID", 52, tk.CENTER, False),
+            ("message", "Messaggio", 340, tk.W, True),
         ]
-        for col, title, width, anchor in headings:
+        for col, title, width, anchor, stretch in headings:
             self.tree.heading(col, text=title)
-            self.tree.column(col, width=width, minwidth=50, anchor=anchor)
+            self.tree.column(col, width=width, minwidth=50, anchor=anchor, stretch=stretch)
 
         self.tree.tag_configure("Critical", foreground="#ff5252")
         self.tree.tag_configure("Error", foreground="#ff8a65")
         self.tree.tag_configure("Warning", foreground="#ffd54f")
 
-        yscroll = ttk.Scrollbar(tree_frame, orient=tk.VERTICAL, command=self.tree.yview)
-        self.tree.configure(yscrollcommand=yscroll.set)
+        yscroll = ttk.Scrollbar(
+            tree_frame, orient=tk.VERTICAL, command=self.tree.yview,
+            style="WinErr.Vertical.TScrollbar",
+        )
+        xscroll = ttk.Scrollbar(
+            tree_frame, orient=tk.HORIZONTAL, command=self.tree.xview,
+            style="WinErr.Horizontal.TScrollbar",
+        )
+        self.tree.configure(yscrollcommand=yscroll.set, xscrollcommand=xscroll.set)
         yscroll.pack(side=tk.RIGHT, fill=tk.Y)
+        xscroll.pack(side=tk.BOTTOM, fill=tk.X)
         self.tree.pack(fill=tk.BOTH, expand=True)
         self.tree.bind("<<TreeviewSelect>>", self._su_selezione_evento)
 
-        detail_frame = tk.Frame(paned, bg=_BG_PANEL, bd=1, relief=tk.SOLID)
+        detail_frame = tk.Frame(
+            paned, bg=_BG_PANEL,
+            highlightbackground=_BORDER_CRT, highlightthickness=1,
+        )
         self.txt_dettaglio = scrolledtext.ScrolledText(
             detail_frame,
             height=9,
@@ -240,8 +284,11 @@ class EventViewerDialog(tk.Toplevel):
         paned.add(detail_frame, minsize=140)
 
     def _costruisci_footer(self) -> None:
-        footer = tk.Frame(self, bg=_BG_PANEL, padx=10, pady=6)
-        footer.pack(side=tk.BOTTOM, fill=tk.X, padx=10, pady=(2, 10))
+        footer = tk.Frame(
+            self, bg=_BG_PANEL, padx=8, pady=6,
+            highlightbackground=_BORDER_CRT, highlightthickness=1,
+        )
+        footer.pack(side=tk.BOTTOM, fill=tk.X, padx=8, pady=(2, 8))
 
         self.lbl_stato = tk.Label(
             footer,
@@ -371,6 +418,11 @@ class EventViewerDialog(tk.Toplevel):
         self._imposta_stato(stato, colore)
         if not self._eventi_correnti:
             self._imposta_dettaglio("Nessun evento trovato con i filtri selezionati.")
+        elif self._eventi_filtrati and self.tree.get_children():
+            first_id = self.tree.get_children()[0]
+            self.tree.selection_set(first_id)
+            self.tree.focus(first_id)
+            self._su_selezione_evento()
 
     def _applica_filtro_locale(self) -> None:
         query = self.var_cerca.get().strip().lower()
