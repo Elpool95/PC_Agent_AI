@@ -104,6 +104,7 @@ def test_gemini_agent_hitl_confirmation_blocks_and_allows():
             "disabilita_porte_inutilizzate", "ripristina_porte_inutilizzate",
             "crea_punto_ripristino", "imposta_dns_rapido", "attiva_msi_mode_dispositivi",
             "ripristina_msi_mode_dispositivi", "esegui_fix_sistema",
+            "pulisci_driver_vecchi_gpu", "imposta_blocco_driver_wu",
             "ottimizza_disco",
         ]
         with ExitStack() as stack:
@@ -142,6 +143,9 @@ def test_gemini_agent_hitl_confirmation_blocks_and_allows():
             assert "annullata" in tools_map["gestisci_win_gaming_tuning"]("msi_attiva", msi_target="gpu").lower()
             assert "annullata" in tools_map["gestisci_win_gaming_tuning"]("msi_ripristina").lower()
             assert "annullata" in tools_map["esegui_fix_sistema"]("sfc").lower()
+            assert "annullata" in tools_map["gestisci_driver_gpu"]("pulisci").lower()
+            assert "annullata" in tools_map["gestisci_driver_gpu"]("blocca_wu").lower()
+            assert "annullata" in tools_map["gestisci_driver_gpu"]("sblocca_wu").lower()
             assert "annullata" in tools_map["gestisci_ram_windows_lite"]("attiva").lower()
             assert "annullata" in tools_map["gestisci_ram_windows_lite"]("ripristina").lower()
             assert "annullata" in tools_map["gestisci_ram_windows_lite"]("working_set").lower()
@@ -308,7 +312,7 @@ def test_gemini_agent_stream_fallback_e_nuovi_tool():
 
         # Verifica nuovi tool consolidati e wrapper HITL Game Mode
         tools_map = {getattr(fn, "__name__", ""): fn for fn in ag._config_chat.tools}
-        assert len(ag._config_chat.tools) == 38
+        assert len(ag._config_chat.tools) == 39
         assert "stato_ottimizzazioni_gaming" in tools_map
         assert "gestisci_game_mode_windows" in tools_map
         assert "tool_leggi_errori_windows" in tools_map

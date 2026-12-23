@@ -74,6 +74,9 @@ _GPU_PROVIDERS = frozenset({
     "dwm",
     "desktop window manager",
     "dxgkrnl",
+    "microsoft-windows-windowsupdateclient",
+    "microsoft-windows-userpnp",
+    "microsoft-windows-kernel-pnp",
 })
 
 _DISK_PROVIDERS = frozenset({

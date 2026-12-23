@@ -31,6 +31,7 @@ from config.settings import (
     PING_WARN_MS, GAMING_CLOSE_BACKGROUND_APPS, GAMING_AUTO_GAME_BOOST,
 )
 from modules import gaming_services as _gaming_services
+from modules import gpu_driver_cleaner as _gpu_driver_cleaner
 from modules import hardware_ports as _hardware_ports
 from modules import islc_memory as _islc_memory
 from modules import net_tuning as _net_tuning
@@ -2863,4 +2864,38 @@ def verifica_aggiornamento_windows_build() -> dict:
         carica_cache_fn=carica_hw_cache,
         salva_cache_fn=salva_hw_cache,
         controlli_tweak=controlli,
+    )
+
+
+def scansiona_driver_gpu_store() -> dict:
+    """Scansiona Driver Store Windows (pnputil), driver GPU attivi, cache shader e blocco WU."""
+    return _gpu_driver_cleaner.scansiona_driver_gpu_store()
+
+
+def pulisci_driver_vecchi_gpu(
+    modalita: str = "solo_vecchi",
+    includi_cache_shader: bool = True,
+    blocca_wu: bool = True,
+) -> dict:
+    """Pulisce in modo nativo (pnputil + cache shader + blocco WU) i driver GPU vecchi o completi."""
+    return _gpu_driver_cleaner.pulisci_driver_vecchi_gpu(
+        modalita=modalita,
+        includi_cache_shader=includi_cache_shader,
+        blocca_wu=blocca_wu,
+        state_file=GAMING_STATE_FILE,
+        is_admin_fn=e_amministratore,
+    )
+
+
+def stato_blocco_driver_wu() -> dict:
+    """Verifica se l'installazione automatica dei driver da Windows Update è bloccata."""
+    return _gpu_driver_cleaner.stato_blocco_driver_wu()
+
+
+def imposta_blocco_driver_wu(blocca: bool = True) -> str:
+    """Attiva o ripristina il blocco driver GPU da Windows Update con snapshot reversibile."""
+    return _gpu_driver_cleaner.imposta_blocco_driver_wu(
+        blocca=blocca,
+        state_file=GAMING_STATE_FILE,
+        is_admin_fn=e_amministratore,
     )

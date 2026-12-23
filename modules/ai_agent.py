@@ -417,6 +417,37 @@ class GeminiAgent:
                 return "Operazione annullata dall'utente."
             return tools.esegui_fix_sistema(azione=azione)["messaggio"]
 
+        def gestisci_driver_gpu(azione: str = "stato", modalita: str = "solo_vecchi") -> str | dict:
+            """Scansiona o pulisce i vecchi driver GPU nel Driver Store (stile DDU nativo) e gestisce il blocco driver Windows Update. azione: 'stato', 'pulisci', 'blocca_wu', 'sblocca_wu'; modalita: 'solo_vecchi' (sicuro) o 'ddu_completo'."""
+            act = str(azione or "stato").strip().lower()
+            if act == "stato":
+                return tools.scansiona_driver_gpu_store()
+            if act == "blocca_wu":
+                if not self._richiedi_conferma(
+                    f"Bloccare l'installazione automatica dei driver da Windows Update?\n{self._nota_uac()}"
+                ):
+                    return "Operazione annullata dall'utente."
+                return tools.imposta_blocco_driver_wu(blocca=True)
+            if act == "sblocca_wu":
+                if not self._richiedi_conferma(
+                    f"Ripristinare l'installazione automatica dei driver da Windows Update?\n{self._nota_uac()}"
+                ):
+                    return "Operazione annullata dall'utente."
+                return tools.imposta_blocco_driver_wu(blocca=False)
+            if act == "pulisci":
+                mod = str(modalita or "solo_vecchi").strip().lower()
+                if mod not in ("solo_vecchi", "ddu_completo"):
+                    return f"Modalità pulizia GPU non valida: '{modalita}'. Usa 'solo_vecchi' o 'ddu_completo'."
+                avviso = (
+                    "ATTENZIONE: 'ddu_completo' rimuove TUTTI i driver GPU (anche quello attivo) e richiede riavvio + reinstallazione driver."
+                    if mod == "ddu_completo"
+                    else "Rimuove SOLO i vecchi pacchetti driver GPU inutilizzati dal Driver Store, pulisce la cache shader e blocca le sovrascritture di Windows Update."
+                )
+                if not self._richiedi_conferma(f"Avviare pulizia driver GPU ({mod})?\n{avviso}\n{self._nota_uac()}"):
+                    return "Operazione annullata dall'utente."
+                return tools.pulisci_driver_vecchi_gpu(modalita=mod)["messaggio"]
+            return f"Azione non valida: '{azione}'. Usa 'stato', 'pulisci', 'blocca_wu' o 'sblocca_wu'."
+
         return [
             tools.analizza_sistema,
             tools.leggi_sensori_cpu,
@@ -455,6 +486,7 @@ class GeminiAgent:
             gestisci_porte_inutilizzate,
             gestisci_punto_ripristino,
             esegui_fix_sistema,
+            gestisci_driver_gpu,
             ottimizza_disco,
         ]
 
@@ -474,7 +506,7 @@ class GeminiAgent:
             "verificare rete, ping, jitter, processi che usano la rete, stato aggregato gaming (stato_ottimizzazioni_gaming), "
             "Net Tuning e DNS rapido/Flush DNS (gestisci_rete_gaming), Game Mode Windows (gestisci_game_mode_windows), Win Gaming/MPO/MSI Mode GPU/NIC (gestisci_win_gaming_tuning), "
             "RAM & Windows Lite / Working Set (gestisci_ram_windows_lite), componenti UWP (gestisci_componenti_background_uwp), Defender (gestisci_defender_scan_tuning), "
-            "porte/controller scheda madre inutilizzati (gestisci_porte_inutilizzate), punti di ripristino Windows (gestisci_punto_ripristino) e fix integrità Windows/rete (esegui_fix_sistema). "
+            "porte/controller scheda madre inutilizzati (gestisci_porte_inutilizzate), punti di ripristino Windows (gestisci_punto_ripristino), pulizia nativa driver GPU stile DDU e blocco driver Windows Update (gestisci_driver_gpu) e fix integrità Windows/rete (esegui_fix_sistema). "
             "Prima di applicare modifiche profonde su registro, driver o porte, puoi proporre di creare un punto di ripristino con gestisci_punto_ripristino('crea'). "
             "Quando l'utente segnala lag o ping alto, usa diagnostica_latenza_rete, analizza_processi_rete e gestisci_rete_gaming('stato'); "
             "quando segnala stutter/micro-stutter, usa gestisci_win_gaming_tuning('stato'), gestisci_game_mode_windows('stato') e stato_msi_mode_dispositivi. "
