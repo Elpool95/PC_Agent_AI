@@ -14,7 +14,7 @@ from tkinter import messagebox, scrolledtext
 import webbrowser
 import psutil
 from config import settings as config
-from modules import installer, lhm_sensors, tools
+from modules import ascii_ui, installer, lhm_sensors, tools
 from modules.ai_agent import GeminiAgent
 from modules.event_viewer_dialog import EventViewerDialog
 from modules.settings_dialog import SettingsDialog
@@ -127,9 +127,9 @@ class PCAgentGUI:
     def __init__(self, root, start_minimized: bool | None = None, enable_tray: bool = True):
         self.root = root
         self.root.title(_APP_WINDOW_TITLE)
-        self.root.geometry("850x695")
-        self.root.minsize(780, 600)
-        self.root.configure(bg="#1e1e1e")
+        self.root.geometry("740x560")
+        self.root.minsize(680, 500)
+        self.root.configure(bg="#0b0f0c")
         icon_path = os.path.join(config.BASE_DIR, "doc", "assets", "icon.ico")
         if os.path.isfile(icon_path):
             try:
@@ -139,62 +139,65 @@ class PCAgentGUI:
 
         self.agent = None
 
-        # --- BARRA TELEMETRIA IN TEMPO REALE ---
-        tele_frame = tk.Frame(root, bg="#141414", bd=1, relief=tk.SOLID)
-        tele_frame.pack(fill=tk.X, padx=10, pady=(10, 5))
+        # --- BARRA TELEMETRIA IN TEMPO REALE (RobCo / C64 CRT) ---
+        tele_frame = tk.Frame(
+            root, bg="#0e1410", bd=0,
+            highlightbackground="#2b4a33", highlightthickness=1,
+        )
+        tele_frame.pack(fill=tk.X, padx=8, pady=(6, 3))
 
-        row1 = tk.Frame(tele_frame, bg="#141414")
-        row1.pack(fill=tk.X, padx=8, pady=(6, 2))
+        row1 = tk.Frame(tele_frame, bg="#0e1410")
+        row1.pack(fill=tk.X, padx=6, pady=(2, 1))
 
-        self.lbl_cpu = _RichTelemetryRow(row1, text="CPU: --% | -- °C | -- W", bg="#141414", fg="#81c784", font=("Consolas", 10, "bold"))
-        self.lbl_cpu.pack(side=tk.LEFT, padx=4)
+        self.lbl_cpu = _RichTelemetryRow(row1, text="CPU: --% | -- °C | -- W", bg="#0e1410", fg="#4ade80", font=("Consolas", 9, "bold"))
+        self.lbl_cpu.pack(side=tk.LEFT, padx=3)
 
-        row_ram_main = tk.Frame(tele_frame, bg="#141414")
-        row_ram_main.pack(fill=tk.X, padx=8, pady=2)
+        row_ram_main = tk.Frame(tele_frame, bg="#0e1410")
+        row_ram_main.pack(fill=tk.X, padx=6, pady=1)
 
-        self.lbl_ram = tk.Label(row_ram_main, text="RAM: --/-- GB (--%)", bg="#141414", fg="#4fc3f7", font=("Consolas", 10, "bold"))
-        self.lbl_ram.pack(side=tk.LEFT, padx=4)
+        self.lbl_ram = tk.Label(row_ram_main, text="RAM: --/-- GB (--%)", bg="#0e1410", fg="#4fc3f7", font=("Consolas", 9, "bold"))
+        self.lbl_ram.pack(side=tk.LEFT, padx=3)
 
-        row_ram = tk.Frame(tele_frame, bg="#141414")
-        row_ram.pack(fill=tk.X, padx=8, pady=(0, 2))
+        row_ram = tk.Frame(tele_frame, bg="#0e1410")
+        row_ram.pack(fill=tk.X, padx=6, pady=(0, 1))
 
         self.lbl_ram_banchi = tk.Label(
-            row_ram, text="Banchi RAM: rilevamento in corso...", bg="#141414", fg="#80deea",
-            font=("Consolas", 9), justify=tk.LEFT, anchor="w"
+            row_ram, text="Banchi RAM: rilevamento in corso...", bg="#0e1410", fg="#80deea",
+            font=("Consolas", 8), justify=tk.LEFT, anchor="w"
         )
-        self.lbl_ram_banchi.pack(side=tk.LEFT, fill=tk.X, padx=4)
+        self.lbl_ram_banchi.pack(side=tk.LEFT, fill=tk.X, padx=3)
 
-        row2 = tk.Frame(tele_frame, bg="#141414")
-        row2.pack(fill=tk.X, padx=8, pady=2)
+        row2 = tk.Frame(tele_frame, bg="#0e1410")
+        row2.pack(fill=tk.X, padx=6, pady=1)
 
         self.disk_frame = row2
         self.disk_labels = {}
         self.lbl_disk_placeholder = tk.Label(
-            row2, text="Dischi: rilevamento in corso...", bg="#141414", fg="#ce93d8",
-            font=("Consolas", 10, "bold"), justify=tk.LEFT, anchor="w"
+            row2, text="Dischi: rilevamento in corso...", bg="#0e1410", fg="#ce93d8",
+            font=("Consolas", 9, "bold"), justify=tk.LEFT, anchor="w"
         )
-        self.lbl_disk_placeholder.grid(row=0, column=0, sticky="w", padx=4)
+        self.lbl_disk_placeholder.grid(row=0, column=0, sticky="w", padx=3)
 
-        row3 = tk.Frame(tele_frame, bg="#141414")
-        row3.pack(fill=tk.X, padx=8, pady=2)
+        row3 = tk.Frame(tele_frame, bg="#0e1410")
+        row3.pack(fill=tk.X, padx=6, pady=1)
 
-        self.lbl_gpu = _RichTelemetryRow(row3, text="GPU: --% | --°C | VRAM: --/-- MB | -- W", bg="#141414", fg="#ffb74d", font=("Consolas", 10, "bold"))
-        self.lbl_gpu.pack(side=tk.LEFT, padx=4)
+        self.lbl_gpu = _RichTelemetryRow(row3, text="GPU: --% | --°C | VRAM: --/-- MB | -- W", bg="#0e1410", fg="#ffb74d", font=("Consolas", 9, "bold"))
+        self.lbl_gpu.pack(side=tk.LEFT, padx=3)
 
-        row4 = tk.Frame(tele_frame, bg="#141414")
-        row4.pack(fill=tk.X, padx=8, pady=(2, 2))
+        row4 = tk.Frame(tele_frame, bg="#0e1410")
+        row4.pack(fill=tk.X, padx=6, pady=1)
 
-        self.lbl_net = _RichTelemetryRow(row4, text="Rete: rilevamento in corso...", bg="#141414", fg="#4db6ac", font=("Consolas", 10, "bold"))
-        self.lbl_net.pack(side=tk.LEFT, padx=4)
+        self.lbl_net = _RichTelemetryRow(row4, text="Rete: rilevamento in corso...", bg="#0e1410", fg="#4db6ac", font=("Consolas", 9, "bold"))
+        self.lbl_net.pack(side=tk.LEFT, padx=3)
 
-        row_psu = tk.Frame(tele_frame, bg="#141414")
-        row_psu.pack(fill=tk.X, padx=8, pady=(2, 2))
+        row_psu = tk.Frame(tele_frame, bg="#0e1410")
+        row_psu.pack(fill=tk.X, padx=6, pady=1)
 
-        self.lbl_psu = _RichTelemetryRow(row_psu, text="PSU: rilevamento consumo...", bg="#141414", fg="#ffd54f", font=("Consolas", 10, "bold"))
-        self.lbl_psu.pack(side=tk.LEFT, padx=4)
+        self.lbl_psu = _RichTelemetryRow(row_psu, text="PSU: rilevamento consumo...", bg="#0e1410", fg="#ffd54f", font=("Consolas", 9, "bold"))
+        self.lbl_psu.pack(side=tk.LEFT, padx=3)
 
-        row5 = tk.Frame(tele_frame, bg="#141414")
-        row5.pack(fill=tk.X, padx=8, pady=(2, 6))
+        row5 = tk.Frame(tele_frame, bg="#0e1410")
+        row5.pack(fill=tk.X, padx=6, pady=(1, 4))
 
         self.gaming_grid_frame = row5
         for _col in range(3):
@@ -207,136 +210,146 @@ class PCAgentGUI:
         self._azioni_attive: set[str] = set()
         self._hw_info_cache: dict | None = None
         self.lbl_gaming_status = tk.Label(
-            row5, text="Gaming: rilevamento stato...", bg="#141414", fg="#9e9e9e",
-            font=("Consolas", 9, "bold"), anchor="w"
+            row5, text="Gaming: rilevamento stato...", bg="#0e1410", fg="#9e9e9e",
+            font=("Consolas", 8, "bold"), anchor="w"
         )
-        self.lbl_gaming_status.grid(row=0, column=0, sticky="w", padx=4)
+        self.lbl_gaming_status.grid(row=0, column=0, sticky="w", padx=3)
 
-        # --- PULSANTI RAPIDI LOCALI ---
-        btn_frame = tk.Frame(root, bg="#1e1e1e")
-        btn_frame.pack(fill=tk.X, padx=10, pady=(5, 5))
+        # --- PULSANTI RAPIDI COMPATTI (2 righe stile RobCo/C64) ---
+        btn_frame = tk.Frame(root, bg="#0b0f0c")
+        btn_frame.pack(fill=tk.X, padx=8, pady=(2, 3))
+
+        btn_row1 = tk.Frame(btn_frame, bg="#0b0f0c")
+        btn_row1.pack(fill=tk.X, pady=(0, 2))
+        btn_row2 = tk.Frame(btn_frame, bg="#0b0f0c")
+        btn_row2.pack(fill=tk.X)
+
+        btn_style = dict(
+            bg="#141e17", fg="#b8f2c2",
+            activebackground="#1f3326", activeforeground="#d9f99d",
+            font=("Consolas", 8, "bold"), relief=tk.FLAT,
+            highlightbackground="#2b4a33", highlightthickness=1,
+            padx=7, pady=2,
+        )
 
         tk.Button(
-            btn_frame, text="Top Process", bg="#2d2d30", fg="#ffffff",
-            activebackground="#3e3e42", activeforeground="#ffffff",
-            relief=tk.FLAT, padx=10, pady=5,
+            btn_row1, text="Top Process", **btn_style,
             command=lambda: self._avvia_azione_unica("stato", self.azione_stato_locale)
-        ).pack(side=tk.LEFT, padx=4)
+        ).pack(side=tk.LEFT, padx=(0, 4))
 
         tk.Button(
-            btn_frame, text="Storage", bg="#2d2d30", fg="#ffffff",
-            activebackground="#3e3e42", activeforeground="#ffffff",
-            relief=tk.FLAT, padx=10, pady=5,
+            btn_row1, text="Storage", **btn_style,
             command=lambda: self._avvia_azione_unica("dischi", self.azione_dischi_locale)
-        ).pack(side=tk.LEFT, padx=4)
+        ).pack(side=tk.LEFT, padx=(0, 4))
 
         tk.Button(
-            btn_frame, text="Ram Detail", bg="#2d2d30", fg="#ffffff",
-            activebackground="#3e3e42", activeforeground="#ffffff",
-            relief=tk.FLAT, padx=10, pady=5,
+            btn_row1, text="Ram Detail", **btn_style,
             command=lambda: self._avvia_azione_unica("ram", self.azione_ram_locale)
-        ).pack(side=tk.LEFT, padx=4)
+        ).pack(side=tk.LEFT, padx=(0, 4))
 
         tk.Button(
-            btn_frame, text="StartUp App", bg="#2d2d30", fg="#ffffff",
-            activebackground="#3e3e42", activeforeground="#ffffff",
-            relief=tk.FLAT, padx=10, pady=5,
+            btn_row1, text="StartUp App", **btn_style,
             command=lambda: self._avvia_azione_unica("avvio", self.azione_avvio_locale)
-        ).pack(side=tk.LEFT, padx=4)
+        ).pack(side=tk.LEFT, padx=(0, 4))
 
         self.btn_gaming = tk.Button(
-            btn_frame, text="Gaming Mode", bg="#2d2d30", fg="#ffffff",
-            activebackground="#3e3e42", activeforeground="#ffffff",
-            relief=tk.FLAT, padx=10, pady=5,
+            btn_row1, text="Gaming Mode", **btn_style,
             command=lambda: self._avvia_azione_unica("mode", self.azione_gaming_locale)
         )
-        self.btn_gaming.pack(side=tk.LEFT, padx=4)
+        self.btn_gaming.pack(side=tk.LEFT, padx=(0, 4))
 
         self.btn_bilanciato = tk.Button(
-            btn_frame, text="Balance Mode", bg="#2d2d30", fg="#ffffff",
-            activebackground="#3e3e42", activeforeground="#ffffff",
-            relief=tk.FLAT, padx=10, pady=5,
+            btn_row1, text="Balance Mode", **btn_style,
             command=lambda: self._avvia_azione_unica("mode", self.azione_bilanciato_locale)
         )
-        self.btn_bilanciato.pack(side=tk.LEFT, padx=4)
+        self.btn_bilanciato.pack(side=tk.LEFT, padx=(0, 4))
 
         self.btn_win_errors = tk.Button(
-            btn_frame, text="Win Errors", bg="#2d2d30", fg="#ffffff",
-            activebackground="#3e3e42", activeforeground="#ffffff",
-            relief=tk.FLAT, padx=10, pady=5,
+            btn_row2, text="Win Errors", **btn_style,
             command=self.apri_event_viewer
         )
-        self.btn_win_errors.pack(side=tk.LEFT, padx=4)
+        self.btn_win_errors.pack(side=tk.LEFT, padx=(0, 4))
 
         self.btn_gpu_ddu = tk.Button(
-            btn_frame, text="GPU DDU", bg="#2d2d30", fg="#ffffff",
-            activebackground="#3e3e42", activeforeground="#ffffff",
-            relief=tk.FLAT, padx=10, pady=5,
+            btn_row2, text="GPU DDU", **btn_style,
             command=lambda: self._avvia_azione_unica("gpu_ddu", self.azione_gpu_ddu_locale)
         )
-        self.btn_gpu_ddu.pack(side=tk.LEFT, padx=4)
+        self.btn_gpu_ddu.pack(side=tk.LEFT, padx=(0, 4))
 
         tk.Button(
-            btn_frame, text="Clear", bg="#3a2626", fg="#ffffff",
-            activebackground="#5a3434", activeforeground="#ffffff",
-            relief=tk.FLAT, padx=10, pady=5,
+            btn_row2, text="Clear", bg="#261616", fg="#ffb74d",
+            activebackground="#3d2222", activeforeground="#ffd54f",
+            font=("Consolas", 8, "bold"), relief=tk.FLAT,
+            highlightbackground="#4a2b2b", highlightthickness=1,
+            padx=7, pady=2,
             command=self.pulisci_console
-        ).pack(side=tk.RIGHT, padx=4)
+        ).pack(side=tk.RIGHT, padx=(4, 0))
 
         self.btn_settings = tk.Button(
-            btn_frame, text="⚙", bg="#2d2d30", fg="#ffffff",
-            activebackground="#3e3e42", activeforeground="#ffffff",
-            font=("Segoe UI Symbol", 11), relief=tk.FLAT, padx=10, pady=2,
+            btn_row2, text="⚙", bg="#141e17", fg="#4fc3f7",
+            activebackground="#1f3326", activeforeground="#ffffff",
+            font=("Segoe UI Symbol", 9), relief=tk.FLAT,
+            highlightbackground="#2b4a33", highlightthickness=1,
+            padx=7, pady=0,
             command=self.apri_settings
         )
-        self.btn_settings.pack(side=tk.RIGHT, padx=4)
+        self.btn_settings.pack(side=tk.RIGHT, padx=(4, 0))
 
         self.btn_admin = tk.Button(
-            btn_frame, text="🛡 Admin", bg="#2d2d30", fg="#9e9e9e",
-            activebackground="#3e3e42", activeforeground="#ffffff",
-            relief=tk.FLAT, padx=10, pady=5,
+            btn_row2, text="🛡 Admin", bg="#141e17", fg="#9e9e9e",
+            activebackground="#1f3326", activeforeground="#ffffff",
+            font=("Consolas", 8, "bold"), relief=tk.FLAT,
+            highlightbackground="#2b4a33", highlightthickness=1,
+            padx=7, pady=2,
             command=self._on_click_admin
         )
-        self.btn_admin.pack(side=tk.RIGHT, padx=4)
+        self.btn_admin.pack(side=tk.RIGHT, padx=(4, 0))
         self._aggiorna_stato_btn_admin(tools.e_amministratore())
 
         # --- BARRA INFERIORE VERSIONI SISTEMA (ancorata in basso) ---
-        footer_frame = tk.Frame(root, bg="#141414", bd=1, relief=tk.SOLID)
-        footer_frame.pack(side=tk.BOTTOM, fill=tk.X, padx=10, pady=(2, 8))
+        footer_frame = tk.Frame(
+            root, bg="#0e1410", bd=0,
+            highlightbackground="#2b4a33", highlightthickness=1,
+        )
+        footer_frame.pack(side=tk.BOTTOM, fill=tk.X, padx=8, pady=(2, 6))
 
         self.lbl_footer = tk.Label(
             footer_frame, text="Rilevamento versione Windows 11 e driver grafico...",
-            bg="#141414", fg="#9e9e9e", font=("Consolas", 9), anchor="w"
+            bg="#0e1410", fg="#7aa885", font=("Consolas", 8), anchor="w"
         )
-        self.lbl_footer.pack(fill=tk.X, padx=8, pady=4)
+        self.lbl_footer.pack(fill=tk.X, padx=6, pady=3)
 
         # --- BARRA DI INPUT (ancorata sopra il footer) ---
-        input_frame = tk.Frame(root, bg="#1e1e1e")
-        input_frame.pack(side=tk.BOTTOM, fill=tk.X, padx=10, pady=(5, 4))
+        input_frame = tk.Frame(root, bg="#0b0f0c")
+        input_frame.pack(side=tk.BOTTOM, fill=tk.X, padx=8, pady=(3, 3))
 
         self.entry = tk.Entry(
-            input_frame, bg="#2d2d30", fg="#ffffff", insertbackground="#ffffff",
-            font=("Segoe UI", 10), relief=tk.FLAT
+            input_frame, bg="#141e17", fg="#d9f99d", insertbackground="#4ade80",
+            font=("Consolas", 9), relief=tk.FLAT,
+            highlightbackground="#2b4a33", highlightthickness=1,
         )
-        self.entry.pack(side=tk.LEFT, fill=tk.X, expand=True, ipady=7, padx=(0, 8))
+        self.entry.pack(side=tk.LEFT, fill=tk.X, expand=True, ipady=5, padx=(0, 6))
         self.entry.bind("<Return>", lambda e: self.invia_messaggio())
 
         self.send_btn = tk.Button(
-            input_frame, text="Send", bg="#007acc", fg="#ffffff",
-            activebackground="#005a9e", activeforeground="#ffffff",
-            relief=tk.FLAT, padx=16, pady=6, command=self.invia_messaggio
+            input_frame, text="Send", bg="#1b5e20", fg="#d9f99d",
+            activebackground="#2e7d32", activeforeground="#ffffff",
+            font=("Consolas", 9, "bold"), relief=tk.FLAT,
+            highlightbackground="#4ade80", highlightthickness=1,
+            padx=12, pady=3, command=self.invia_messaggio
         )
         self.send_btn.pack(side=tk.RIGHT)
 
         # --- AREA CHAT ---
         self.chat_area = scrolledtext.ScrolledText(
-            root, height=10, wrap=tk.WORD, bg="#252526", fg="#e0e0e0",
-            font=("Segoe UI", 10), state=tk.DISABLED, relief=tk.FLAT, padx=10, pady=10
+            root, height=9, wrap=tk.WORD, bg="#0e1410", fg="#d4f5dc",
+            font=("Consolas", 9), state=tk.DISABLED, relief=tk.FLAT,
+            highlightbackground="#2b4a33", highlightthickness=1, padx=8, pady=6
         )
-        self.chat_area.pack(fill=tk.BOTH, expand=True, padx=10, pady=5)
-        self.chat_area.tag_config("utente", foreground="#4fc3f7", font=("Segoe UI", 10, "bold"))
-        self.chat_area.tag_config("agent", foreground="#81c784", font=("Segoe UI", 10, "bold"))
-        self.chat_area.tag_config("locale", foreground="#ffb74d", font=("Segoe UI", 10, "bold"))
+        self.chat_area.pack(fill=tk.BOTH, expand=True, padx=8, pady=3)
+        self.chat_area.tag_config("utente", foreground="#4fc3f7", font=("Consolas", 9, "bold"))
+        self.chat_area.tag_config("agent", foreground="#4ade80", font=("Consolas", 9, "bold"))
+        self.chat_area.tag_config("locale", foreground="#ffb74d", font=("Consolas", 9, "bold"))
 
         self.aggiungi_testo("Agent", "Pronto. Telemetria live attiva: CPU (Temp + W), RAM, tutti i dischi, GPU e Rete.\n")
 
@@ -1053,15 +1066,15 @@ class PCAgentGUI:
     def _imposta_stato_modalita(self, modalita):
         if modalita == "gaming":
             self._in_gaming_mode = True
-            self.btn_gaming.config(text="Gaming Mode ●", bg="#2e7d32", activebackground="#388e3c")
-            self.btn_bilanciato.config(text="Balance Mode", bg="#2d2d30", activebackground="#3e3e42")
+            self.btn_gaming.config(text="Gaming Mode ●", bg="#1b5e20", fg="#d9f99d", activebackground="#2e7d32")
+            self.btn_bilanciato.config(text="Balance Mode", bg="#141e17", fg="#b8f2c2", activebackground="#1f3326")
             self._telemetry_interval = config.TELEMETRY_INTERVAL_GAMING
             tools.imposta_priorita_processo_corrente(True)
             self._telemetry_wake.set()
         elif modalita == "bilanciato":
             self._in_gaming_mode = False
-            self.btn_gaming.config(text="Gaming Mode", bg="#2d2d30", activebackground="#3e3e42")
-            self.btn_bilanciato.config(text="Balance Mode ●", bg="#0277bd", activebackground="#0288d1")
+            self.btn_gaming.config(text="Gaming Mode", bg="#141e17", fg="#b8f2c2", activebackground="#1f3326")
+            self.btn_bilanciato.config(text="Balance Mode ●", bg="#0277bd", fg="#ffffff", activebackground="#0288d1")
             self._telemetry_interval = config.TELEMETRY_INTERVAL_NORMAL
             tools.imposta_priorita_processo_corrente(False)
             self._telemetry_wake.set()
@@ -1443,8 +1456,8 @@ class PCAgentGUI:
             for idx, (lettera, contenuto, colore) in enumerate(dischi_items):
                 r, c = divmod(idx, 2)
                 lbl = _RichTelemetryRow(
-                    self.disk_frame, text="", bg="#141414", fg=colore,
-                    font=("Consolas", 10, "bold")
+                    self.disk_frame, text="", bg="#0e1410", fg=colore,
+                    font=("Consolas", 9, "bold")
                 )
                 if isinstance(contenuto, list):
                     lbl.set_segments(contenuto, summary_fg=colore)
@@ -1937,6 +1950,26 @@ class PCAgentGUI:
         self.root.after(0, self.aggiungi_testo, "Sistema", "\n".join(righe))
 
     # --- IMPOSTAZIONI & GEMINI API KEY ---
+
+    def mostra_dashboard_ascii(self):
+        """Renderizza nella console il ritratto ASCII code-particle con barre telemetriche live."""
+        cpu_pct = psutil.cpu_percent(interval=None)
+        ram_pct = psutil.virtual_memory().percent
+        try:
+            disk_pct = psutil.disk_usage(os.environ.get("SystemDrive", "C:") + "\\").percent
+        except OSError:
+            disk_pct = 0.0
+        righe = [
+            ("┌──────────────────────────────────────────┐", "ascii_cyan"),
+            ("│  PC AGENT AI // ASCII TELEMETRY SNAPSHOT │", "ascii_white"),
+            ("├──────────────────────────────────────────┤", "ascii_cyan"),
+            (f"│  CPU  {ascii_ui.formatta_barra_ascii(cpu_pct):<34} │", "ascii_cyan"),
+            (f"│  RAM  {ascii_ui.formatta_barra_ascii(ram_pct):<34} │", "ascii_amber"),
+            (f"│  DISK {ascii_ui.formatta_barra_ascii(disk_pct):<34} │", "ascii_green"),
+            ("│  MODI: Gaming · Balance · DDU · Events   │", "ascii_gold"),
+            ("└──────────────────────────────────────────┘", "ascii_cyan"),
+        ]
+        ascii_ui.renderizza_banner_ascii(self.chat_area, info_righe=righe)
 
     def azione_gpu_ddu_locale(self):
         """Scansiona Driver Store GPU / cache shader / blocco Windows Update e avvia la pulizia DDU nativa previa conferma."""

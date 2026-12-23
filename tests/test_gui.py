@@ -1390,3 +1390,23 @@ def test_gui_gpu_ddu_button_e_flusso(gui_app):
     assert "Pulizia GPU DDU OK" in txt
 
 
+def test_gui_ascii_banner_e_dashboard(gui_app):
+    app, root = gui_app
+    assert not hasattr(app, "btn_ascii")
+
+    app.pulisci_console()
+    assert app.chat_area.get("1.0", tk.END).strip() == ""
+
+    with patch("psutil.cpu_percent", return_value=42.0), \
+         patch("psutil.virtual_memory", return_value=SimpleNamespace(percent=61.0)), \
+         patch("psutil.disk_usage", return_value=SimpleNamespace(percent=55.0)):
+        app.mostra_dashboard_ascii()
+        root.update()
+
+    txt = app.chat_area.get("1.0", tk.END)
+    assert "ASCII TELEMETRY SNAPSHOT" in txt
+    assert "42%" in txt
+    assert "61%" in txt
+    assert "55%" in txt
+
+

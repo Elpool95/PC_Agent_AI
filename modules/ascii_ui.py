@@ -1,0 +1,238 @@
+# Copyright (c) 2026 Elpool95
+# SPDX-License-Identifier: MIT
+
+"""Componenti ASCII / Code-Particle in stile Commodore 64 + Fallout RobCo Terminal."""
+
+import tkinter as tk
+
+# Ritratto ASCII ad alta densità (16 righe, Consolas 8) ispirato al profilo cybernetico
+# che si dissolve a sinistra in frammenti di codice e token C64/RobCo.
+ASCII_PORTRAIT_LINES: tuple[tuple[tuple[str, str], ...], ...] = (
+    (
+        ("  ·  .  ", "ascii_dim"),
+        ("var ", "ascii_cyan"),
+        ("0xA1", "ascii_dim"),
+        (" fn(){", "ascii_cyan"),
+        ("::##", "ascii_amber"),
+        ("▓▓@@", "ascii_gold"),
+        ("      ", "ascii_dim"),
+    ),
+    (
+        (" ·  ; ", "ascii_dim"),
+        ("SYS ", "ascii_cyan"),
+        ("49152", "ascii_green"),
+        (" {cpu}", "ascii_cyan"),
+        ("::###", "ascii_amber"),
+        ("████@", "ascii_gold"),
+        ("    ", "ascii_dim"),
+    ),
+    (
+        ("   · ", "ascii_dim"),
+        ("POKE ", "ascii_cyan"),
+        ("53280", "ascii_green"),
+        (" [0]", "ascii_dim"),
+        (".:##", "ascii_amber"),
+        ("▓▓████@", "ascii_gold"),
+        ("   ", "ascii_dim"),
+    ),
+    (
+        (" · ", "ascii_dim"),
+        ("let ", "ascii_cyan"),
+        ("x=0x7F ", "ascii_green"),
+        ("gpu:", "ascii_amber"),
+        (":.##", "ascii_amber"),
+        ("██▓▓██@", "ascii_gold"),
+        ("  ", "ascii_dim"),
+    ),
+    (
+        ("  // ", "ascii_dim"),
+        ("if(irq)", "ascii_cyan"),
+        (" msi ", "ascii_green"),
+        ("· ", "ascii_dim"),
+        ("::#", "ascii_amber"),
+        ("▓█", "ascii_gold"),
+        ("░▒", "ascii_cyan"),
+        ("███@", "ascii_gold"),
+        (" ", "ascii_dim"),
+    ),
+    (
+        (" · ", "ascii_dim"),
+        ("for(i=0;", "ascii_cyan"),
+        ("i<N;", "ascii_green"),
+        ("++i)", "ascii_cyan"),
+        (" · ", "ascii_dim"),
+        ("#▓", "ascii_amber"),
+        ("███", "ascii_gold"),
+        ("@@> ", "ascii_gold"),
+    ),
+    (
+        ("   ", "ascii_dim"),
+        ("ram.free", "ascii_cyan"),
+        ("()", "ascii_green"),
+        (" · ", "ascii_dim"),
+        ("0x00 ", "ascii_amber"),
+        (":#", "ascii_amber"),
+        ("▓███", "ascii_gold"),
+        ("██> ", "ascii_gold"),
+    ),
+    (
+        (" · ", "ascii_dim"),
+        ("PEEK(", "ascii_cyan"),
+        ("64", "ascii_green"),
+        (") ", "ascii_cyan"),
+        ("net.ms", "ascii_green"),
+        (" ::", "ascii_amber"),
+        ("#▓▓███", "ascii_gold"),
+        ("@ ", "ascii_gold"),
+    ),
+    (
+        ("  ; ", "ascii_dim"),
+        ("drs.fps", "ascii_cyan"),
+        ("=141", "ascii_green"),
+        (" · ", "ascii_dim"),
+        (":.##", "ascii_amber"),
+        ("▓▓███", "ascii_gold"),
+        ("@@  ", "ascii_gold"),
+    ),
+    (
+        (" · ", "ascii_dim"),
+        ("ddu.clean", "ascii_cyan"),
+        ("()", "ascii_green"),
+        (" { ", "ascii_amber"),
+        ("::##", "ascii_amber"),
+        ("██▓▓█", "ascii_gold"),
+        ("@\\  ", "ascii_gold"),
+    ),
+    (
+        ("   · ", "ascii_dim"),
+        ("LOAD\"", "ascii_cyan"),
+        ("*", "ascii_gold"),
+        ("\",8,1", "ascii_cyan"),
+        (" ·", "ascii_dim"),
+        (":#", "ascii_amber"),
+        ("▓▓███", "ascii_gold"),
+        ("@  ", "ascii_gold"),
+    ),
+    (
+        (" ·  ", "ascii_dim"),
+        ("ai.eval", "ascii_cyan"),
+        ("(x)", "ascii_green"),
+        (" · ", "ascii_dim"),
+        ("::##", "ascii_amber"),
+        ("▓▓███", "ascii_gold"),
+        ("@   ", "ascii_gold"),
+    ),
+    (
+        ("   ", "ascii_dim"),
+        ("io.nvme", "ascii_cyan"),
+        ("==OK", "ascii_green"),
+        (" ·", "ascii_dim"),
+        (".:##", "ascii_amber"),
+        ("▓▓██", "ascii_gold"),
+        ("@@   ", "ascii_gold"),
+    ),
+    (
+        (" · ", "ascii_dim"),
+        ("READY.", "ascii_cyan"),
+        (" 0xFF", "ascii_green"),
+        (" · ", "ascii_dim"),
+        (":#", "ascii_amber"),
+        ("▓██", "ascii_gold"),
+        ("@@    ", "ascii_gold"),
+    ),
+    (
+        ("   ·  ", "ascii_dim"),
+        ("return ", "ascii_cyan"),
+        ("0;", "ascii_green"),
+        ("  · ", "ascii_dim"),
+        (":#", "ascii_amber"),
+        ("▓█", "ascii_gold"),
+        ("@     ", "ascii_gold"),
+    ),
+    (
+        ("  ·    ", "ascii_dim"),
+        ("} //", "ascii_cyan"),
+        (" end ", "ascii_dim"),
+        ("· ", "ascii_dim"),
+        (":.", "ascii_amber"),
+        ("#@", "ascii_gold"),
+        ("      ", "ascii_dim"),
+    ),
+)
+
+_ASCII_TAG_COLORS: dict[str, str] = {
+    "ascii_dim": "#3d5a45",
+    "ascii_cyan": "#4fc3f7",
+    "ascii_green": "#4ade80",
+    "ascii_amber": "#ffb74d",
+    "ascii_gold": "#ffd54f",
+    "ascii_white": "#d9f99d",
+}
+
+
+def configura_tag_ascii(text_widget: tk.Text) -> None:
+    """Registra i tag monospace colorati su un widget Text/ScrolledText."""
+    font_ascii = ("Consolas", 8)
+    font_ascii_bold = ("Consolas", 8, "bold")
+    for tag, color in _ASCII_TAG_COLORS.items():
+        use_bold = tag in ("ascii_gold", "ascii_white", "ascii_green")
+        text_widget.tag_config(tag, foreground=color, font=font_ascii_bold if use_bold else font_ascii)
+
+
+def formatta_barra_ascii(percent: float, width: int = 12) -> str:
+    """Formatta una barra di avanzamento ASCII/Unicode compatta (es. '[██████░░░░░░] 50%')."""
+    try:
+        pct = max(0.0, min(100.0, float(percent)))
+    except (TypeError, ValueError):
+        pct = 0.0
+    filled = round((pct / 100.0) * width)
+    return f"[{'█' * filled}{'░' * (width - filled)}] {round(pct)}%"
+
+
+def renderizza_header_telemetria(parent: tk.Widget) -> tk.Frame:
+    """Crea l'intestazione CRT in stile Commodore 64 + Fallout RobCo Terminal."""
+    bar = tk.Frame(parent, bg="#0e1410")
+    bar.pack(fill=tk.X, padx=6, pady=(3, 1))
+    segs = (
+        ("**** ", "#4fc3f7"),
+        ("PC AGENT AI // ROBCO-C64 TERMINAL", "#ffd54f"),
+        (" ****  ", "#4fc3f7"),
+        ("64K SYS · VAULT-TEC PIP-OS · ", "#4ade80"),
+        ("READY.", "#d9f99d"),
+    )
+    for txt, col in segs:
+        tk.Label(bar, text=txt, fg=col, bg="#0e1410", font=("Consolas", 8, "bold"), bd=0, padx=0, pady=0).pack(side=tk.LEFT)
+    return bar
+
+
+def renderizza_banner_ascii(
+    text_widget: tk.Text,
+    info_righe: list[tuple[str, str]] | None = None,
+) -> None:
+    """Inserisce il ritratto ASCII ad alta densità con riepilogo RobCo/C64 nella console chat."""
+    configura_tag_ascii(text_widget)
+    righe_info = info_righe if info_righe is not None else [
+        ("┌────────────────────────────────────────┐", "ascii_green"),
+        ("│  ROBCO INDUSTRIES / C64-OS UNIFIED     │", "ascii_gold"),
+        ("├────────────────────────────────────────┤", "ascii_green"),
+        ("│  READY.                                │", "ascii_cyan"),
+        ("│  SYS 49152 // TELEMETRIA LIVE ATTIVA   │", "ascii_white"),
+        ("│  • CPU · RAM · DISCHI · GPU · RETE     │", "ascii_green"),
+        ("│  • GAMING: FPS CAP · NET · MSI · ISLC  │", "ascii_amber"),
+        ("│  • TOOLS : WIN ERRORS · GPU DDU · AI   │", "ascii_cyan"),
+        ("│  LOAD \"*\",8,1                          │", "ascii_gold"),
+        ("└────────────────────────────────────────┘", "ascii_green"),
+    ]
+
+    prev_state = str(text_widget.cget("state"))
+    text_widget.config(state=tk.NORMAL)
+    for idx, segs in enumerate(ASCII_PORTRAIT_LINES):
+        for txt, tag in segs:
+            text_widget.insert(tk.END, txt, tag)
+        if 2 <= idx < 2 + len(righe_info):
+            info_txt, info_tag = righe_info[idx - 2]
+            text_widget.insert(tk.END, f"  {info_txt}", info_tag)
+        text_widget.insert(tk.END, "\n")
+    text_widget.insert(tk.END, "\n")
+    text_widget.see(tk.END)
+    text_widget.config(state=prev_state)
