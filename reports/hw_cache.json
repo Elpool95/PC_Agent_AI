@@ -52,14 +52,14 @@
     "totale_gb": 24
   },
   "dischi_info": {
-    "H": {
+    "F": {
       "drive": "PhysicalDrive1",
       "modello": "ST500LM000-SSHD-8GB",
       "tipo": "HDD",
       "bus": "SATA",
       "health_win": "Healthy"
     },
-    "E": {
+    "D": {
       "drive": "PhysicalDrive4",
       "modello": "Samsung SSD 990 1TB",
       "tipo": "SSD",
@@ -73,14 +73,14 @@
       "bus": "SATA",
       "health_win": "Healthy"
     },
-    "D": {
+    "G": {
       "drive": "PhysicalDrive2",
       "modello": "WDC WD2500JS-60NCB2",
       "tipo": "HDD",
       "bus": "SATA",
       "health_win": "Healthy"
     },
-    "F": {
+    "E": {
       "drive": "PhysicalDrive3",
       "modello": "WDC WD3200BPVT-80JJ5T0",
       "tipo": "HDD",
@@ -88,8 +88,8 @@
       "health_win": "Healthy"
     }
   },
-  "ram_total_bytes": 25700102144,
-  "boot_time": 1797881957,
+  "ram_total_bytes": 25700036608,
+  "boot_time": 1798035350,
   "windows_build": "26300",
   "windows_display_version": "26H2"
 }

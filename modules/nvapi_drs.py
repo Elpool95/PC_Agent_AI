@@ -5,6 +5,7 @@
 
 import ctypes
 import os
+import re
 import subprocess
 import time
 
@@ -275,20 +276,71 @@ def _nvapi_drs_frl_fps(azione: str, valore: int | None = None) -> tuple[bool, in
     return _nvapi_drs_setting(_NVAPI_FRL_FPS_ID, azione, valore)
 
 
-def apri_pannello_nvidia() -> bool:
-    """Apre il Pannello di Controllo NVIDIA in modo sicuro (senza shell)."""
+_NVIDIA_APP_ID_RE = re.compile(r"^[A-Za-z0-9._!-]{5,180}$")
+
+
+def _trova_nvcpl_app_id() -> str | None:
+    """Rileva dinamicamente l'AppUserModelId UWP del Pannello di Controllo NVIDIA tramite Get-StartApps."""
+    ps_cmd = (
+        "Get-StartApps | Where-Object { "
+        "$_.AppID -like '*NVIDIAControlPanel*' -or $_.Name -like '*NVIDIA Control Panel*' "
+        "} | Select-Object -First 1 -ExpandProperty AppID"
+    )
     try:
-        subprocess.Popen(
-            ["explorer.exe", r"shell:AppsFolder\NVIDIACorp.NVIDIAControlPanel_56jybvy8sckqj!NVIDIACorp.NVIDIAControlPanel"],
-            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, creationflags=NO_WINDOW
-        )
-        return True
-    except Exception:
-        try:
-            nvcpl = r"C:\Program Files\NVIDIA Corporation\Control Panel Client\nvcplui.exe"
-            if os.path.exists(nvcpl):
-                subprocess.Popen([nvcpl], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        out = subprocess.check_output(
+            ["powershell.exe", "-NoProfile", "-NonInteractive", "-Command", ps_cmd],
+            encoding="utf-8",
+            errors="ignore",
+            stderr=subprocess.DEVNULL,
+            timeout=6,
+            creationflags=NO_WINDOW,
+        ).strip()
+    except (OSError, subprocess.SubprocessError):
+        return None
+    if out and _NVIDIA_APP_ID_RE.fullmatch(out):
+        return out
+    return None
+
+
+def apri_pannello_nvidia() -> bool:
+    """Apre il Pannello di Controllo NVIDIA verificando prima l'eseguibile o l'AppID UWP reale (evita aperture a vuoto su Documenti)."""
+    prog_files = os.environ.get("ProgramFiles", r"C:\Program Files")
+    candidati_exe = (
+        os.path.join(prog_files, "NVIDIA Corporation", "Control Panel Client", "nvcplui.exe"),
+        r"C:\Program Files\NVIDIA Corporation\Control Panel Client\nvcplui.exe",
+    )
+    for nvcpl in dict.fromkeys(candidati_exe):
+        if os.path.isfile(nvcpl):
+            try:
+                subprocess.Popen(
+                    [nvcpl],
+                    stdout=subprocess.DEVNULL,
+                    stderr=subprocess.DEVNULL,
+                    creationflags=NO_WINDOW,
+                )
                 return True
-        except Exception:
+            except OSError:
+                pass
+
+    app_id = _trova_nvcpl_app_id()
+    if app_id:
+        target = f"shell:AppsFolder\\{app_id}"
+        startfile_fn = getattr(os, "startfile", None)
+        if callable(startfile_fn):
+            try:
+                startfile_fn(target)
+                return True
+            except OSError:
+                pass
+        try:
+            subprocess.Popen(
+                ["explorer.exe", target],
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+                creationflags=NO_WINDOW,
+            )
+            return True
+        except OSError:
             pass
+
     return False
