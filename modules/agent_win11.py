@@ -1520,7 +1520,7 @@ class PCAgentGUI:
         return False
 
     def _applica_fase_red_alert(self, acceso: bool) -> None:
-        """Applica la fase luminosa/attenuata ai segmenti critici e al bordo CRT."""
+        """Applica la fase luminosa/attenuata solo ai segmenti critici in allerta."""
         col_crit = "#ff5252" if acceso else "#8c2424"
         righe = [self.lbl_cpu, self.lbl_ram, self.lbl_gpu, self.lbl_net, self.lbl_psu, *self.disk_labels.values()]
         for w in righe:
@@ -1530,8 +1530,6 @@ class PCAgentGUI:
                 for lbl_seg, (_txt, col) in zip(labels, segs):
                     if col == "#ff5252":
                         lbl_seg.config(fg=col_crit)
-        if getattr(self, "_tele_frame", None) is not None:
-            self._tele_frame.config(highlightbackground="#ff5252" if acceso else "#2b4a33")
 
     def _aggiorna_stato_red_alert(self) -> None:
         """Avvia o ferma il lampeggio Pip-Boy Red Alert in base alla presenza di criticità."""
@@ -1550,16 +1548,12 @@ class PCAgentGUI:
                     pass
                 self._alert_after_id = None
             self._alert_blink_on = True
-            if getattr(self, "_tele_frame", None) is not None:
-                self._tele_frame.config(highlightbackground="#2b4a33")
 
     def _tick_red_alert(self) -> None:
         """Ciclo animazione Red Alert Pip-Boy: alterna '#ff5252' e '#8c2424' sugli elementi critici."""
         self._alert_after_id = None
         if not self.root.winfo_exists() or not self._ha_allerta_critica():
             self._alert_blink_on = True
-            if getattr(self, "_tele_frame", None) is not None:
-                self._tele_frame.config(highlightbackground="#2b4a33")
             return
         self._alert_blink_on = not self._alert_blink_on
         self._applica_fase_red_alert(self._alert_blink_on)
@@ -2394,6 +2388,11 @@ def avvia_applicazione_principale(argv: list[str] | None = None) -> int:
         installer.pulisci_backup_venv_residuo(config.BASE_DIR)
     except Exception:
         pass
+    if os.name == "nt":
+        try:
+            ctypes.windll.shell32.SetCurrentProcessExplicitAppUserModelID("Elpool95.PCAgentAI.1")
+        except Exception:
+            pass
     root = tk.Tk()
     start_min_cli = True if "--minimized" in args else None
     PCAgentGUI(root, start_minimized=start_min_cli)
