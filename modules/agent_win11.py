@@ -226,95 +226,97 @@ class PCAgentGUI:
         )
         self.lbl_gaming_status.grid(row=0, column=0, sticky="w", padx=3)
 
-        # --- PULSANTI RAPIDI COMPATTI (2 righe stile RobCo/C64) ---
-        btn_frame = tk.Frame(root, bg="#0b0f0c")
+        # --- PULSANTI RAPIDI COMPATTI (Command Deck RobCo/C64 2 righe bilanciate) ---
+        btn_frame = tk.Frame(
+            root, bg="#0e1410",
+            highlightbackground="#2b4a33", highlightthickness=1,
+            padx=5, pady=4,
+        )
         btn_frame.pack(fill=tk.X, padx=8, pady=(2, 3))
 
-        btn_row1 = tk.Frame(btn_frame, bg="#0b0f0c")
-        btn_row1.pack(fill=tk.X, pady=(0, 2))
-        btn_row2 = tk.Frame(btn_frame, bg="#0b0f0c")
+        btn_row1 = tk.Frame(btn_frame, bg="#0e1410")
+        btn_row1.pack(fill=tk.X, pady=(0, 3))
+        for _c in range(6):
+            btn_row1.columnconfigure(_c, weight=1, uniform="cmd_r1")
+
+        btn_row2 = tk.Frame(btn_frame, bg="#0e1410")
         btn_row2.pack(fill=tk.X)
 
         btn_style = dict(
             bg="#141e17", fg="#b8f2c2",
-            activebackground="#1f3326", activeforeground="#d9f99d",
+            activebackground="#243d28", activeforeground="#d9f99d",
             font=("Consolas", 8, "bold"), relief=tk.FLAT,
             highlightbackground="#2b4a33", highlightthickness=1,
-            padx=7, pady=2,
+            cursor="hand2", padx=6, pady=2,
         )
 
-        tk.Button(
-            btn_row1, text="Top Process", **btn_style,
-            command=lambda: self._avvia_azione_unica("stato", self.azione_stato_locale)
-        ).pack(side=tk.LEFT, padx=(0, 4))
-
-        tk.Button(
-            btn_row1, text="Storage", **btn_style,
-            command=lambda: self._avvia_azione_unica("dischi", self.azione_dischi_locale)
-        ).pack(side=tk.LEFT, padx=(0, 4))
-
-        tk.Button(
-            btn_row1, text="Ram Detail", **btn_style,
-            command=lambda: self._avvia_azione_unica("ram", self.azione_ram_locale)
-        ).pack(side=tk.LEFT, padx=(0, 4))
-
-        tk.Button(
-            btn_row1, text="StartUp App", **btn_style,
-            command=lambda: self._avvia_azione_unica("avvio", self.azione_avvio_locale)
-        ).pack(side=tk.LEFT, padx=(0, 4))
-
-        self.btn_gaming = tk.Button(
-            btn_row1, text="Gaming Mode", **btn_style,
-            command=lambda: self._avvia_azione_unica("mode", self.azione_gaming_locale)
-        )
-        self.btn_gaming.pack(side=tk.LEFT, padx=(0, 4))
-
-        self.btn_bilanciato = tk.Button(
-            btn_row1, text="Balance Mode", **btn_style,
-            command=lambda: self._avvia_azione_unica("mode", self.azione_bilanciato_locale)
-        )
-        self.btn_bilanciato.pack(side=tk.LEFT, padx=(0, 4))
+        btn_r1_specs = [
+            ("Top Process", lambda: self._avvia_azione_unica("stato", self.azione_stato_locale), None),
+            ("Storage", lambda: self._avvia_azione_unica("dischi", self.azione_dischi_locale), None),
+            ("Ram Detail", lambda: self._avvia_azione_unica("ram", self.azione_ram_locale), None),
+            ("StartUp App", lambda: self._avvia_azione_unica("avvio", self.azione_avvio_locale), None),
+            ("Gaming Mode", lambda: self._avvia_azione_unica("mode", self.azione_gaming_locale), "btn_gaming"),
+            ("Balance Mode", lambda: self._avvia_azione_unica("mode", self.azione_bilanciato_locale), "btn_bilanciato"),
+        ]
+        for idx, (lbl_txt, cmd_fn, attr_name) in enumerate(btn_r1_specs):
+            b = tk.Button(btn_row1, text=lbl_txt, **btn_style, command=cmd_fn)
+            b.grid(row=0, column=idx, sticky="ew", padx=(0 if idx == 0 else 2, 0 if idx == 5 else 2))
+            self._collega_animazione_tasto(b)
+            if attr_name:
+                setattr(self, attr_name, b)
 
         self.btn_win_errors = tk.Button(
             btn_row2, text="Win Errors", **btn_style,
             command=self.apri_event_viewer
         )
         self.btn_win_errors.pack(side=tk.LEFT, padx=(0, 4))
+        self._collega_animazione_tasto(self.btn_win_errors)
 
         self.btn_gpu_ddu = tk.Button(
             btn_row2, text="GPU DDU", **btn_style,
             command=lambda: self._avvia_azione_unica("gpu_ddu", self.azione_gpu_ddu_locale)
         )
         self.btn_gpu_ddu.pack(side=tk.LEFT, padx=(0, 4))
+        self._collega_animazione_tasto(self.btn_gpu_ddu)
 
-        tk.Button(
+        self.lbl_cmd_status = tk.Label(
+            btn_row2, text="[ROBCO-C64 // READY]", bg="#0e1410", fg="#4a7054",
+            font=("Consolas", 8), anchor="center",
+        )
+        self.lbl_cmd_status.pack(side=tk.LEFT, fill=tk.X, expand=True, padx=6)
+
+        btn_clear = tk.Button(
             btn_row2, text="Clear", bg="#261616", fg="#ffb74d",
             activebackground="#3d2222", activeforeground="#ffd54f",
             font=("Consolas", 8, "bold"), relief=tk.FLAT,
             highlightbackground="#4a2b2b", highlightthickness=1,
-            padx=7, pady=2,
+            cursor="hand2", padx=8, pady=2,
             command=self.pulisci_console
-        ).pack(side=tk.RIGHT, padx=(4, 0))
+        )
+        btn_clear.pack(side=tk.RIGHT, padx=(4, 0))
+        self._collega_animazione_tasto(btn_clear, hover_bg="#3d2222", hover_fg="#ffd54f", hover_border="#ffb74d")
 
         self.btn_settings = tk.Button(
             btn_row2, text="⚙", bg="#141e17", fg="#4fc3f7",
             activebackground="#1f3326", activeforeground="#ffffff",
-            font=("Segoe UI Symbol", 9), relief=tk.FLAT,
+            font=("Consolas", 8, "bold"), relief=tk.FLAT,
             highlightbackground="#2b4a33", highlightthickness=1,
-            padx=7, pady=0,
+            cursor="hand2", padx=8, pady=2,
             command=self.apri_settings
         )
         self.btn_settings.pack(side=tk.RIGHT, padx=(4, 0))
+        self._collega_animazione_tasto(self.btn_settings, hover_fg="#ffffff", hover_border="#4fc3f7")
 
         self.btn_admin = tk.Button(
             btn_row2, text="🛡 Admin", bg="#141e17", fg="#9e9e9e",
             activebackground="#1f3326", activeforeground="#ffffff",
             font=("Consolas", 8, "bold"), relief=tk.FLAT,
             highlightbackground="#2b4a33", highlightthickness=1,
-            padx=7, pady=2,
+            cursor="hand2", padx=8, pady=2,
             command=self._on_click_admin
         )
         self.btn_admin.pack(side=tk.RIGHT, padx=(4, 0))
+        self._collega_animazione_tasto(self.btn_admin)
         self._aggiorna_stato_btn_admin(tools.e_amministratore())
 
         # --- BARRA INFERIORE VERSIONI SISTEMA (ancorata in basso) ---
@@ -398,6 +400,56 @@ class PCAgentGUI:
         threading.Thread(target=self._loop_telemetria, daemon=True).start()
         threading.Thread(target=self._controlla_aggiornamento_python_avvio, daemon=True).start()
 
+    def _collega_animazione_tasto(
+        self,
+        btn: tk.Button,
+        hover_bg: str = "#1f3326",
+        hover_fg: str = "#d9f99d",
+        hover_border: str = "#4ade80",
+    ) -> None:
+        """Aggiunge animazione hover e impulso visivo al click sui pulsanti rapidi."""
+
+        def _on_enter(_e):
+            try:
+                btn._crt_prev_bg = btn.cget("bg")
+                btn._crt_prev_fg = btn.cget("fg")
+                btn._crt_prev_bd = btn.cget("highlightbackground")
+                btn.config(bg=hover_bg, fg=hover_fg, highlightbackground=hover_border)
+            except Exception:
+                pass
+
+        def _on_leave(_e):
+            try:
+                if hasattr(btn, "_crt_prev_bg"):
+                    btn.config(
+                        bg=btn._crt_prev_bg,
+                        fg=btn._crt_prev_fg,
+                        highlightbackground=btn._crt_prev_bd,
+                    )
+            except Exception:
+                pass
+
+        def _on_press(_e):
+            try:
+                btn.config(bg="#2e7d32" if hover_bg == "#1f3326" else hover_bg)
+            except Exception:
+                pass
+
+        def _on_release(_e):
+            try:
+                btn.after(110, lambda: btn.winfo_exists() and btn.config(bg=hover_bg))
+            except Exception:
+                pass
+
+        btn.bind("<Enter>", _on_enter, add="+")
+        btn.bind("<Leave>", _on_leave, add="+")
+        btn.bind("<ButtonPress-1>", _on_press, add="+")
+        btn.bind("<ButtonRelease-1>", _on_release, add="+")
+
+    def _imposta_stato_comando(self, testo: str, colore: str) -> None:
+        if getattr(self, "lbl_cmd_status", None) is not None and self.root.winfo_exists():
+            self.lbl_cmd_status.config(text=testo, fg=colore)
+
     def _avvia_azione_unica(self, chiave: str, fn) -> bool:
         """Avvia un'azione locale in background impedendo esecuzioni concorrenti sullo stesso gruppo."""
         with self._azioni_lock:
@@ -405,12 +457,17 @@ class PCAgentGUI:
                 return False
             self._azioni_attive.add(chiave)
 
+        self.root.after(0, self._imposta_stato_comando, f"[EXEC: {chiave.upper()}...]", "#ffb74d")
+
         def _runner():
             try:
                 fn()
             finally:
                 with self._azioni_lock:
                     self._azioni_attive.discard(chiave)
+                    vuoto = len(self._azioni_attive) == 0
+                if vuoto and self.root.winfo_exists():
+                    self.root.after(0, self._imposta_stato_comando, "[ROBCO-C64 // READY]", "#4a7054")
 
         threading.Thread(target=_runner, daemon=True).start()
         return True
