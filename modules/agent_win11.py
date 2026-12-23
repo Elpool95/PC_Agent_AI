@@ -22,6 +22,33 @@ from modules.settings_dialog import SettingsDialog
 from modules.tray import TRAY_WINDOW_TITLE, WM_SHOW_EXISTING, WindowsTrayIcon
 
 
+def _crea_icona_ingranaggio(master: tk.Misc, colore: str = "#4fc3f7") -> tk.PhotoImage:
+    """Genera un'icona ingranaggio meccanica nitida 15x15 px in memoria per il pulsante Settings."""
+    righe = (
+        "......###......",
+        "..##..###..##..",
+        ".###.#####.###.",
+        ".#############.",
+        "..###########..",
+        "..####...####..",
+        "#####.....#####",
+        "#####.....#####",
+        "#####.....#####",
+        "..####...####..",
+        "..###########..",
+        ".#############.",
+        ".###.#####.###.",
+        "..##..###..##..",
+        "......###......",
+    )
+    img = tk.PhotoImage(master=master, width=15, height=15)
+    for y, riga in enumerate(righe):
+        for x, ch in enumerate(riga):
+            if ch == "#":
+                img.put(colore, (x, y))
+    return img
+
+
 def _estrai_numero_float(valore) -> float | None:
     """Estrae il primo numero (supportando virgola o punto decimale) da un valore numerico o stringa sensore."""
     if isinstance(valore, (int, float)) and not isinstance(valore, bool):
@@ -139,6 +166,9 @@ class PCAgentGUI:
                 pass
 
         self.agent = None
+        self._closing = False
+        self._stop_event = threading.Event()
+        self.root.bind("<Destroy>", self._on_root_destroy, add="+")
 
         # --- BARRA TELEMETRIA IN TEMPO REALE (RobCo / C64 CRT) ---
         self._tele_frame = tk.Frame(
@@ -231,105 +261,154 @@ class PCAgentGUI:
         )
         self.lbl_gaming_status.grid(row=0, column=0, sticky="w", padx=3)
 
-        # --- PULSANTI RAPIDI COMPATTI (Command Deck RobCo/C64 2 righe bilanciate) ---
+        # --- PULSANTI RAPIDI COMPATTI (Command Deck RobCo/C64: griglia 12 mezze-colonne, 2 righe allineate) ---
         btn_frame = tk.Frame(
             root, bg="#0e1410",
             highlightbackground="#2b4a33", highlightthickness=1,
             padx=5, pady=4,
         )
         btn_frame.pack(fill=tk.X, padx=8, pady=(2, 3))
-
-        btn_row1 = tk.Frame(btn_frame, bg="#0e1410")
-        btn_row1.pack(fill=tk.X, pady=(0, 3))
-        for _c in range(6):
-            btn_row1.columnconfigure(_c, weight=1, uniform="cmd_r1")
-
-        btn_row2 = tk.Frame(btn_frame, bg="#0e1410")
-        btn_row2.pack(fill=tk.X)
+        for _c in range(12):
+            btn_frame.columnconfigure(_c, weight=1, uniform="cmd_half")
 
         btn_style = dict(
             bg="#141e17", fg="#b8f2c2",
             activebackground="#243d28", activeforeground="#d9f99d",
             font=("Consolas", 8, "bold"), relief=tk.FLAT,
             highlightbackground="#2b4a33", highlightthickness=1,
-            cursor="hand2", padx=6, pady=2,
+            cursor="hand2", padx=4, pady=2,
         )
 
         btn_r1_specs = [
-            ("Top Process", lambda: self._avvia_azione_unica("stato", self.azione_stato_locale), None),
-            ("Storage", lambda: self._avvia_azione_unica("dischi", self.azione_dischi_locale), None),
-            ("Ram Detail", lambda: self._avvia_azione_unica("ram", self.azione_ram_locale), None),
-            ("StartUp App", lambda: self._avvia_azione_unica("avvio", self.azione_avvio_locale), None),
-            ("Gaming Mode", lambda: self._avvia_azione_unica("mode", self.azione_gaming_locale), "btn_gaming"),
-            ("Balance Mode", lambda: self._avvia_azione_unica("mode", self.azione_bilanciato_locale), "btn_bilanciato"),
+            (
+                "Top Process",
+                lambda: self._avvia_azione_unica("stato", self.azione_stato_locale),
+                None,
+                "Mostra i processi con maggior consumo di CPU e RAM",
+            ),
+            (
+                "Storage",
+                lambda: self._avvia_azione_unica("dischi", self.azione_dischi_locale),
+                None,
+                "Analizza spazio libero, utilizzo e salute dei dischi",
+            ),
+            (
+                "Ram Detail",
+                lambda: self._avvia_azione_unica("ram", self.azione_ram_locale),
+                None,
+                "Dettaglio utilizzo memoria RAM, commit e standby",
+            ),
+            (
+                "StartUp App",
+                lambda: self._avvia_azione_unica("avvio", self.azione_avvio_locale),
+                None,
+                "Elenca le applicazioni configurate all'avvio di Windows",
+            ),
+            (
+                "Gaming Mode",
+                lambda: self._avvia_azione_unica("mode", self.azione_gaming_locale),
+                "btn_gaming",
+                "Attiva il profilo prestazioni per il gaming",
+            ),
+            (
+                "Balance Mode",
+                lambda: self._avvia_azione_unica("mode", self.azione_bilanciato_locale),
+                "btn_bilanciato",
+                "Ripristina il profilo energetico bilanciato di Windows",
+            ),
         ]
-        for idx, (lbl_txt, cmd_fn, attr_name) in enumerate(btn_r1_specs):
-            b = tk.Button(btn_row1, text=lbl_txt, **btn_style, command=cmd_fn)
-            b.grid(row=0, column=idx, sticky="ew", padx=(0 if idx == 0 else 2, 0 if idx == 5 else 2))
-            self._collega_animazione_tasto(b)
+        for idx, (lbl_txt, cmd_fn, attr_name, tip_txt) in enumerate(btn_r1_specs):
+            b = tk.Button(btn_frame, text=lbl_txt, **btn_style, command=cmd_fn)
+            b.grid(row=0, column=idx * 2, columnspan=2, sticky="nsew", padx=2, pady=(0, 3))
+            self._collega_animazione_tasto(b, tooltip=tip_txt)
             if attr_name:
                 setattr(self, attr_name, b)
 
         self.btn_win_errors = tk.Button(
-            btn_row2, text="Win Errors", **btn_style,
+            btn_frame, text="Win Errors", **btn_style,
             command=self.apri_event_viewer
         )
-        self.btn_win_errors.pack(side=tk.LEFT, padx=(0, 4))
-        self._collega_animazione_tasto(self.btn_win_errors)
+        self.btn_win_errors.grid(row=1, column=0, columnspan=2, sticky="nsew", padx=2)
+        self._collega_animazione_tasto(
+            self.btn_win_errors,
+            tooltip="Apre il Visualizzatore Eventi di Windows (errori recenti)",
+        )
 
         self.btn_gpu_ddu = tk.Button(
-            btn_row2, text="GPU DDU", **btn_style,
+            btn_frame, text="GPU DDU", **btn_style,
             command=lambda: self._avvia_azione_unica("gpu_ddu", self.azione_gpu_ddu_locale)
         )
-        self.btn_gpu_ddu.pack(side=tk.LEFT, padx=(0, 4))
-        self._collega_animazione_tasto(self.btn_gpu_ddu)
+        self.btn_gpu_ddu.grid(row=1, column=2, columnspan=2, sticky="nsew", padx=2)
+        self._collega_animazione_tasto(
+            self.btn_gpu_ddu,
+            tooltip="Mostra stato driver GPU e guida pulizia DDU",
+        )
 
         self.btn_winget = tk.Button(
-            btn_row2, text="Winget", **btn_style,
+            btn_frame, text="Winget", **btn_style,
             command=lambda: self._avvia_azione_unica("winget", self.azione_winget_locale)
         )
-        self.btn_winget.pack(side=tk.LEFT, padx=(0, 4))
-        self._collega_animazione_tasto(self.btn_winget)
+        self.btn_winget.grid(row=1, column=4, columnspan=2, sticky="nsew", padx=2)
+        self._collega_animazione_tasto(
+            self.btn_winget,
+            tooltip="Gestisce pacchetti, aggiornamenti e debloat con Winget",
+        )
 
         self.lbl_cmd_status = tk.Label(
-            btn_row2, text="[ROBCO-C64 // READY]", bg="#0e1410", fg="#4a7054",
+            btn_frame, text="[ROBCO-C64 // READY]", bg="#0e1410", fg="#4a7054",
             font=("Consolas", 8), anchor="center",
         )
-        self.lbl_cmd_status.pack(side=tk.LEFT, fill=tk.X, expand=True, padx=6)
+        self.lbl_cmd_status.grid(row=1, column=6, columnspan=2, sticky="nsew", padx=2)
+
+        self.btn_admin = tk.Button(
+            btn_frame, text="🛡 Admin", bg="#141e17", fg="#9e9e9e",
+            activebackground="#1f3326", activeforeground="#ffffff",
+            font=("Consolas", 8, "bold"), relief=tk.FLAT,
+            highlightbackground="#2b4a33", highlightthickness=1,
+            cursor="hand2", padx=4, pady=2,
+            command=self._on_click_admin
+        )
+        self.btn_admin.grid(row=1, column=8, columnspan=2, sticky="nsew", padx=2)
+        self._collega_animazione_tasto(
+            self.btn_admin,
+            tooltip="Stato privilegi amministratore / Riavvia come Admin",
+        )
+        self._aggiorna_stato_btn_admin(tools.e_amministratore())
+
+        self._icon_settings_gear = _crea_icona_ingranaggio(root, "#4fc3f7")
+        self.btn_settings = tk.Button(
+            btn_frame, text="⚙", image=self._icon_settings_gear,
+            bg="#141e17", fg="#4fc3f7",
+            activebackground="#1f3326", activeforeground="#ffffff",
+            font=("Consolas", 8, "bold"), relief=tk.FLAT,
+            highlightbackground="#2b4a33", highlightthickness=1,
+            cursor="hand2", height=18,
+            command=self.apri_settings
+        )
+        self.btn_settings.grid(row=1, column=10, columnspan=1, sticky="nsew", padx=2)
+        self._collega_animazione_tasto(
+            self.btn_settings,
+            hover_fg="#ffffff",
+            hover_border="#4fc3f7",
+            tooltip="Impostazioni app, API AI, backup e tweak Windows 11",
+        )
 
         btn_clear = tk.Button(
-            btn_row2, text="Clear", bg="#261616", fg="#ffb74d",
+            btn_frame, text="Clear", bg="#261616", fg="#ffb74d",
             activebackground="#3d2222", activeforeground="#ffd54f",
             font=("Consolas", 8, "bold"), relief=tk.FLAT,
             highlightbackground="#4a2b2b", highlightthickness=1,
-            cursor="hand2", padx=8, pady=2,
+            cursor="hand2", padx=2, pady=2,
             command=self.pulisci_console
         )
-        btn_clear.pack(side=tk.RIGHT, padx=(4, 0))
-        self._collega_animazione_tasto(btn_clear, hover_bg="#3d2222", hover_fg="#ffd54f", hover_border="#ffb74d")
-
-        self.btn_settings = tk.Button(
-            btn_row2, text="⚙", bg="#141e17", fg="#4fc3f7",
-            activebackground="#1f3326", activeforeground="#ffffff",
-            font=("Consolas", 8, "bold"), relief=tk.FLAT,
-            highlightbackground="#2b4a33", highlightthickness=1,
-            cursor="hand2", padx=8, pady=2,
-            command=self.apri_settings
+        btn_clear.grid(row=1, column=11, columnspan=1, sticky="nsew", padx=2)
+        self._collega_animazione_tasto(
+            btn_clear,
+            hover_bg="#3d2222",
+            hover_fg="#ffd54f",
+            hover_border="#ffb74d",
+            tooltip="Pulisce la console di output",
         )
-        self.btn_settings.pack(side=tk.RIGHT, padx=(4, 0))
-        self._collega_animazione_tasto(self.btn_settings, hover_fg="#ffffff", hover_border="#4fc3f7")
-
-        self.btn_admin = tk.Button(
-            btn_row2, text="🛡 Admin", bg="#141e17", fg="#9e9e9e",
-            activebackground="#1f3326", activeforeground="#ffffff",
-            font=("Consolas", 8, "bold"), relief=tk.FLAT,
-            highlightbackground="#2b4a33", highlightthickness=1,
-            cursor="hand2", padx=8, pady=2,
-            command=self._on_click_admin
-        )
-        self.btn_admin.pack(side=tk.RIGHT, padx=(4, 0))
-        self._collega_animazione_tasto(self.btn_admin)
-        self._aggiorna_stato_btn_admin(tools.e_amministratore())
 
         # --- BARRA INFERIORE VERSIONI SISTEMA (ancorata in basso) ---
         footer_frame = tk.Frame(
@@ -418,8 +497,10 @@ class PCAgentGUI:
         hover_bg: str = "#1f3326",
         hover_fg: str = "#d9f99d",
         hover_border: str = "#4ade80",
+        tooltip: str | None = None,
     ) -> None:
-        """Aggiunge animazione hover e impulso visivo al click sui pulsanti rapidi."""
+        """Aggiunge animazione hover, tooltip CRT opzionale e impulso visivo al click sui pulsanti rapidi."""
+        btn._crt_tooltip_text = tooltip or ""
 
         def _on_enter(_e):
             try:
@@ -427,6 +508,8 @@ class PCAgentGUI:
                 btn._crt_prev_fg = btn.cget("fg")
                 btn._crt_prev_bd = btn.cget("highlightbackground")
                 btn.config(bg=hover_bg, fg=hover_fg, highlightbackground=hover_border)
+                if tooltip:
+                    self._mostra_tooltip_crt(btn, tooltip, border_color=hover_border)
             except Exception:
                 pass
 
@@ -438,11 +521,15 @@ class PCAgentGUI:
                         fg=btn._crt_prev_fg,
                         highlightbackground=btn._crt_prev_bd,
                     )
+                if tooltip:
+                    self._nascondi_tooltip_badge()
             except Exception:
                 pass
 
         def _on_press(_e):
             try:
+                if tooltip:
+                    self._nascondi_tooltip_badge()
                 btn.config(bg="#2e7d32" if hover_bg == "#1f3326" else hover_bg)
             except Exception:
                 pass
@@ -469,7 +556,7 @@ class PCAgentGUI:
                 return False
             self._azioni_attive.add(chiave)
 
-        self.root.after(0, self._imposta_stato_comando, f"[EXEC: {chiave.upper()}...]", "#ffb74d")
+        self._safe_after(0, self._imposta_stato_comando, f"[EXEC: {chiave.upper()}...]", "#ffb74d")
 
         def _runner():
             try:
@@ -478,11 +565,50 @@ class PCAgentGUI:
                 with self._azioni_lock:
                     self._azioni_attive.discard(chiave)
                     vuoto = len(self._azioni_attive) == 0
-                if vuoto and self.root.winfo_exists():
-                    self.root.after(0, self._imposta_stato_comando, "[ROBCO-C64 // READY]", "#4a7054")
+                if vuoto:
+                    self._safe_after(0, self._imposta_stato_comando, "[ROBCO-C64 // READY]", "#4a7054")
 
         threading.Thread(target=_runner, daemon=True).start()
         return True
+
+    def _safe_after(self, delay_ms: int, fn, *args):
+        """Pianifica una callback sulla main thread Tk ignorando errori durante la chiusura."""
+        if getattr(self, "_closing", False):
+            return None
+        try:
+            if not self.root.winfo_exists():
+                return None
+            return self.root.after(delay_ms, fn, *args)
+        except (tk.TclError, RuntimeError):
+            return None
+
+    def _on_root_destroy(self, event=None) -> None:
+        if event is None or event.widget is self.root:
+            self._cancella_timer_e_risorse()
+
+    def _cancella_timer_e_risorse(self) -> None:
+        """Arresta worker di telemetria, cancella timer `after` pendenti e rilascia risorse Tk."""
+        self._closing = True
+        if getattr(self, "_stop_event", None) is not None:
+            self._stop_event.set()
+        if getattr(self, "_telemetry_wake", None) is not None:
+            self._telemetry_wake.set()
+        for attr in ("_crt_wave_after_id", "_alert_after_id"):
+            after_id = getattr(self, attr, None)
+            if after_id is not None:
+                setattr(self, attr, None)
+                try:
+                    self.root.after_cancel(after_id)
+                except Exception:
+                    pass
+        self._nascondi_tooltip_badge()
+        if getattr(self, "btn_settings", None) is not None:
+            try:
+                if self.btn_settings.winfo_exists():
+                    self.btn_settings.config(image="")
+            except Exception:
+                pass
+        self._icon_settings_gear = None
 
     def nascondi_in_tray(self):
         """Nasconde la finestra principale riducendola nella System Tray e comprime la RAM di PC Agent AI."""
@@ -571,6 +697,7 @@ class PCAgentGUI:
 
     def esci_applicazione(self):
         """Chiude definitivamente PC Agent AI, l'icona nella System Tray e LibreHardwareMonitor."""
+        self._cancella_timer_e_risorse()
         if self.tray:
             self.tray.stop()
         try:
@@ -956,17 +1083,19 @@ class PCAgentGUI:
             pass
         self._nascondi_tooltip_badge()
 
-    def _mostra_tooltip_badge(self, bid: str, widget: tk.Widget):
+    def _mostra_tooltip_crt(
+        self, widget: tk.Widget, testo: str, border_color: str = "#2b4a33"
+    ) -> None:
+        """Mostra un tooltip CRT ancorato al widget passato."""
         self._nascondi_tooltip_badge()
-        testo = self.gaming_badge_meta.get(bid, {}).get("tooltip") or tools.GAMING_BADGE_TOOLTIPS.get(bid, "")
         if not testo:
             return
         try:
             tip = tk.Toplevel(self.root)
             tip.wm_overrideredirect(True)
-            tip.configure(bg="#2b4a33")
+            tip.configure(bg=border_color)
             lbl = tk.Label(
-                tip, text=f"{testo}\n[CLICK TO TOGGLE]", bg="#0e1410", fg="#d4f5dc",
+                tip, text=testo, bg="#0e1410", fg="#d4f5dc",
                 font=("Consolas", 8), justify=tk.LEFT, wraplength=320,
                 padx=8, pady=5,
             )
@@ -975,17 +1104,24 @@ class PCAgentGUI:
             x = widget.winfo_rootx()
             y = widget.winfo_rooty() + widget.winfo_height() + 4
             screen_w = self.root.winfo_screenwidth()
+            screen_h = self.root.winfo_screenheight()
             tip_w = tip.winfo_reqwidth()
+            tip_h = tip.winfo_reqheight()
             if x + tip_w > screen_w - 12:
                 x = max(8, screen_w - tip_w - 12)
+            if y + tip_h > screen_h - 12:
+                y = max(8, widget.winfo_rooty() - tip_h - 4)
             tip.wm_geometry(f"+{x}+{y}")
             self._badge_tooltip_win = tip
         except Exception:
             self._badge_tooltip_win = None
-        self._crt_wave_canvas: tk.Canvas | None = None
-        self._crt_wave_phase = 0.0
-        self._crt_wave_after_id = None
-        self._crt_wave_amp = 0.78
+
+    def _mostra_tooltip_badge(self, bid: str, widget: tk.Widget):
+        testo = self.gaming_badge_meta.get(bid, {}).get("tooltip") or tools.GAMING_BADGE_TOOLTIPS.get(bid, "")
+        if not testo:
+            self._nascondi_tooltip_badge()
+            return
+        self._mostra_tooltip_crt(widget, f"{testo}\n[CLICK TO TOGGLE]")
 
     def _nascondi_tooltip_badge(self):
         tip = self._badge_tooltip_win
@@ -1510,10 +1646,12 @@ class PCAgentGUI:
         ultimo_boost_min = 0.0
         ciclo = 0
 
-        while True:
+        while not self._stop_event.is_set():
             attesa = 0 if ciclo == 0 else (5.0 if self._window_minimized else self._telemetry_interval)
             self._telemetry_wake.wait(timeout=attesa)
             self._telemetry_wake.clear()
+            if self._stop_event.is_set() or self._closing:
+                break
             if self._window_minimized:
                 now_min = time.monotonic()
                 if (now_min - ultimo_boost_min) >= 15.0:
@@ -1597,7 +1735,7 @@ class PCAgentGUI:
                 ]
                 if ram_extra:
                     ram_segs.append((ram_extra, ram_color))
-                self.root.after(
+                self._safe_after(
                     0, self._aggiorna_barra,
                     cpu_segs, cpu_color,
                     ram_segs, ram_color,
@@ -1608,7 +1746,7 @@ class PCAgentGUI:
                 )
                 if ciclo == 1 or ciclo % 5 == 0:
                     stato_g = tools.stato_ottimizzazioni_gaming(usa_cache=True)
-                    self.root.after(0, self._aggiorna_stato_gaming_ui, stato_g["testo_barra"], stato_g["colore"], stato_g.get("badges"))
+                    self._safe_after(0, self._aggiorna_stato_gaming_ui, stato_g["testo_barra"], stato_g["colore"], stato_g.get("badges"))
             except Exception:
                 pass
 
@@ -2167,7 +2305,7 @@ class PCAgentGUI:
     def _chiama_gemini(self, testo):
         def avvisa_retry(msg):
             testo_msg = msg if isinstance(msg, str) else f"Server occupato, nuovo tentativo {msg}/3..."
-            self.root.after(0, self.aggiungi_testo, "Agent", testo_msg)
+            self._safe_after(0, self.aggiungi_testo, "Agent", testo_msg)
 
         if self.agent is None:
             self.agent = GeminiAgent(
@@ -2191,9 +2329,9 @@ class PCAgentGUI:
                 ultimo_flush[0] = now_f
                 if not stream_avviato["ok"]:
                     stream_avviato["ok"] = True
-                    self.root.after(0, self._inizia_risposta_stream, blocco)
+                    self._safe_after(0, self._inizia_risposta_stream, blocco)
                 else:
-                    self.root.after(0, self._accoda_chunk_stream, blocco)
+                    self._safe_after(0, self._accoda_chunk_stream, blocco)
 
             def on_chunk(delta: str):
                 if not delta:
@@ -2204,12 +2342,12 @@ class PCAgentGUI:
             risposta = self.agent.invia_stream(testo, on_chunk=on_chunk, on_retry=avvisa_retry)
             _flush_buf(force=True)
             if stream_avviato["ok"]:
-                self.root.after(0, self._termina_risposta_stream)
+                self._safe_after(0, self._termina_risposta_stream)
             else:
-                self.root.after(0, self._mostra_risposta, risposta)
+                self._safe_after(0, self._mostra_risposta, risposta)
         else:
             risposta = self.agent.invia(testo, on_retry=avvisa_retry)
-            self.root.after(0, self._mostra_risposta, risposta)
+            self._safe_after(0, self._mostra_risposta, risposta)
 
     def _inizia_risposta_stream(self, primo_chunk: str):
         self.chat_area.config(state=tk.NORMAL)

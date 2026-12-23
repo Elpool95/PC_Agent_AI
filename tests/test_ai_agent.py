@@ -312,9 +312,10 @@ def test_gemini_agent_stream_fallback_e_nuovi_tool():
 
         # Verifica nuovi tool consolidati e wrapper HITL Game Mode
         tools_map = {getattr(fn, "__name__", ""): fn for fn in ag._config_chat.tools}
-        assert len(ag._config_chat.tools) == 39
+        assert len(ag._config_chat.tools) == 40
         assert "stato_ottimizzazioni_gaming" in tools_map
         assert "gestisci_game_mode_windows" in tools_map
+        assert "gestisci_app_winget" in tools_map
         assert "tool_leggi_errori_windows" in tools_map
         assert "tool_diagnostica_sospensione_schermo" in tools_map
         with patch("modules.tools.stato_game_mode_windows", return_value={"attivo": False}) as m_gm_st, \

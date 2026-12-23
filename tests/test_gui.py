@@ -1,4 +1,6 @@
+import gc
 import tkinter as tk
+from types import SimpleNamespace
 from unittest.mock import MagicMock, patch
 import pytest
 from modules.agent_win11 import PCAgentGUI
@@ -9,7 +11,15 @@ def tk_root():
     root = tk.Tk()
     root.withdraw()
     yield root
-    root.destroy()
+    try:
+        root.update_idletasks()
+    except tk.TclError:
+        pass
+    try:
+        root.destroy()
+    except tk.TclError:
+        pass
+    gc.collect()
 
 
 @pytest.fixture
@@ -20,9 +30,14 @@ def gui_app(tk_root):
         app = PCAgentGUI(win, enable_tray=False)
     win.update_idletasks()
     yield app, win, mock_thread
-    win.destroy()
+    app._cancella_timer_e_risorse()
+    if win.winfo_exists():
+        win.destroy()
+    del app
+    gc.collect()
 
 
+@pytest.mark.smoke
 def test_gui_usability_labels_and_bottom_anchor(gui_app):
     app, root, _ = gui_app
     # Verifica etichette pulsanti richieste
@@ -34,14 +49,59 @@ def test_gui_usability_labels_and_bottom_anchor(gui_app):
             collect_buttons(child)
     collect_buttons(root)
 
-    expected = {"Top Process", "Storage", "Ram Detail", "StartUp App", "Gaming Mode", "Balance Mode", "⚙", "Clear", "Send"}
+    expected = {"Top Process", "Storage", "Ram Detail", "StartUp App", "Gaming Mode", "Balance Mode", "Winget", "⚙", "Clear", "Send"}
     assert expected.issubset(set(buttons))
     # Verifica ordine esatto dei pulsanti rapidi a sinistra
     assert buttons[:6] == ["Top Process", "Storage", "Ram Detail", "StartUp App", "Gaming Mode", "Balance Mode"]
+    # Verifica griglia proporzionale a 12 mezze-colonne (1 tasto = 2 col, ⚙ + Clear = 1 + 1 = 2 col)
+    assert int(app.btn_win_errors.grid_info()["columnspan"]) == 2
+    assert int(app.btn_gpu_ddu.grid_info()["columnspan"]) == 2
+    assert int(app.btn_winget.grid_info()["columnspan"]) == 2
+    assert int(app.btn_admin.grid_info()["columnspan"]) == 2
+    assert int(app.btn_settings.grid_info()["columnspan"]) == 1
     assert app.lbl_footer.master.pack_info()["side"] == "bottom"
     assert app.entry.master.pack_info()["side"] == "bottom"
 
 
+@pytest.mark.sanity
+def test_gui_command_deck_hover_tooltips(gui_app):
+    app, root, _ = gui_app
+    btn_frame = app.btn_win_errors.master
+    deck_buttons = [w for w in btn_frame.winfo_children() if isinstance(w, tk.Button)]
+    assert len(deck_buttons) == 12
+    for btn in deck_buttons:
+        assert getattr(btn, "_crt_tooltip_text", ""), f"Tooltip mancante su {btn.cget('text')}"
+        assert btn.bind("<Enter>")
+        assert btn.bind("<Leave>")
+
+    app._mostra_tooltip_crt(app.btn_settings, app.btn_settings._crt_tooltip_text)
+    assert app._badge_tooltip_win is not None
+    tip_lbl = app._badge_tooltip_win.winfo_children()[0]
+    assert "Impostazioni" in tip_lbl.cget("text")
+
+    app._nascondi_tooltip_badge()
+    assert app._badge_tooltip_win is None
+
+
+def test_gui_shutdown_stops_workers_and_safe_after(gui_app):
+    app, win, _ = gui_app
+    called = []
+    assert app._safe_after(0, lambda: called.append("ok")) is not None
+    win.update()
+    assert called == ["ok"]
+    app._cancella_timer_e_risorse()
+    assert app._closing is True
+    assert app._stop_event.is_set() is True
+    assert app._icon_settings_gear is None
+    assert app._safe_after(0, lambda: called.append("after_close")) is None
+    with patch.object(app, "_closing", False), \
+         patch.object(app.root, "winfo_exists", side_effect=tk.TclError("destroyed")):
+        assert app._safe_after(0, lambda: called.append("err")) is None
+    win.update()
+    assert called == ["ok"]
+
+
+@pytest.mark.sanity
 def test_gui_disk_colors_per_individual_drive(gui_app):
     app, root, _ = gui_app
     items = [
@@ -232,7 +292,8 @@ def test_gui_local_actions_and_chat_flow(gui_app):
          patch("modules.tools.stato_salute_dischi", return_value={"C": {"modello": "Samsung 850 EVO", "tipo": "SSD", "bus": "SATA", "etichetta": "Good 89%", "temperatura_c": "41°C", "power_on_hours": 29000, "data_written_gb": 44870.0}}), \
          patch("modules.tools.analizza_spazio_disco", return_value={"cartelle_analizzate": [{"cartella": "Temp", "mb": 50.0, "percorso": "C:\\Temp"}]}), \
          patch("modules.tools.analizza_cache_pulibili_c", return_value={"totale_mb": 5.0, "cartelle": [{"id": "dx_shader", "nome": "DirectX Shader Cache", "mb": 5.0, "percorso": "%USERPROFILE%\\D3DSCache"}]}), \
-         patch("modules.tools.analizza_storage_avanzato", return_value={"totale_mb": 0.0, "totale_sistema_mb": 0.0, "totale_dev_mb": 0.0, "cartelle": [], "winsxs_disponibile": True}):
+         patch("modules.tools.analizza_storage_avanzato", return_value={"totale_mb": 0.0, "totale_sistema_mb": 0.0, "totale_dev_mb": 0.0, "cartelle": [], "winsxs_disponibile": True}), \
+         patch("modules.tools.stato_ibernazione", return_value={"abilitata": False, "hiberfil_presente": False, "hiberfil_gb": 0.0}):
         app.azione_dischi_locale()
         root.update()
         txt_disk = app.chat_area.get("1.0", tk.END)
@@ -1309,6 +1370,7 @@ def test_gui_startup_storage_avanzato_hw_audit_e_restore_point(gui_app):
              "cartelle": [{"id": "win_update", "nome": "Windows Update Cache", "mb": 200.0, "percorso": "C:\\Windows\\SoftwareDistribution\\Download"}],
              "winsxs_disponibile": True,
          }), \
+         patch("modules.tools.stato_ibernazione", return_value={"abilitata": False, "hiberfil_presente": False, "hiberfil_gb": 0.0}), \
          patch.object(app, "_chiedi_conferma_utente", return_value=True) as m_conf_adv, \
          patch("modules.tools.pulisci_storage_avanzato", return_value={"messaggio": "Storage Avanzato Pulito OK"}) as m_clean_adv:
         app.azione_dischi_locale()
@@ -1367,7 +1429,7 @@ def test_gui_startup_storage_avanzato_hw_audit_e_restore_point(gui_app):
 
 
 def test_gui_gpu_ddu_button_e_flusso(gui_app):
-    app, root = gui_app
+    app, root, _ = gui_app
     assert app.btn_gpu_ddu.cget("text") == "GPU DDU"
 
     app.pulisci_console()
@@ -1393,7 +1455,7 @@ def test_gui_gpu_ddu_button_e_flusso(gui_app):
 
 def test_gui_ascii_banner_e_dashboard(gui_app):
     from modules import ascii_ui
-    app, root = gui_app
+    app, root, _ = gui_app
     assert not hasattr(app, "btn_ascii")
     assert ascii_ui.mini_barra_crt(50.0, width=6) == "[███░░░]"
     segs = ascii_ui.mini_barra_crt_segmenti(50.0, "#4ade80", width=6)

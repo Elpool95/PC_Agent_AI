@@ -157,7 +157,11 @@ def azione_ram_locale(gui) -> None:
     """Mostra dettaglio RAM, profilo XMP/EXPO, BIOS/Scheda Madre ed errori Gestione Dispositivi."""
     ram_hw = tools.info_banchi_ram()
     ram = psutil.virtual_memory()
-    swap = psutil.swap_memory()
+    try:
+        swap = psutil.swap_memory()
+        swap_str = f"{round(swap.used / (1024**3), 2)} / {round(swap.total / (1024**3), 2)} GB ({swap.percent}%)"
+    except Exception:
+        swap_str = "N/D (Performance Counters disabilitati)"
     xmp_eval = tools.valuta_profilo_xmp_ram(ram_hw)
     bios = tools.leggi_info_bios()
     dev_errs = tools.scansiona_errori_gestione_dispositivi()
@@ -165,7 +169,7 @@ def azione_ram_locale(gui) -> None:
         f"Configurazione RAM: {ram_hw['totale_gb']} GB {ram_hw['tipo']} @ {ram_hw['frequenza_mhz']} MHz ({ram_hw['modalita_canale']})",
         f"Profilo RAM / XMP: {xmp_eval['messaggio']}",
         f"Utilizzo attuale: {round(ram.used / (1024**3), 2)} / {round(ram.total / (1024**3), 2)} GB ({ram.percent}%) | Disponibile: {round(ram.available / (1024**3), 2)} GB",
-        f"Memoria virtuale (Paging): {round(swap.used / (1024**3), 2)} / {round(swap.total / (1024**3), 2)} GB ({swap.percent}%)",
+        f"Memoria virtuale (Paging): {swap_str}",
         f"Scheda Madre / BIOS: {bios.get('scheda_madre', 'N/D')} | {bios.get('produttore', 'N/D')} {bios.get('versione', 'N/D')} ({bios.get('data_rilascio', 'N/D')})",
         "Dettaglio banchi fisici:",
     ]
@@ -255,14 +259,25 @@ def azione_winget_locale(gui) -> None:
     up_info = tools.elenca_aggiornamenti_winget()
     bloat = tools.elenca_bloatware_installato()
     agg = up_info.get("aggiornamenti") or []
+    cve_total = up_info.get("cve_total", 0)
+    pkg_cve = up_info.get("pacchetti_con_cve", 0)
 
     righe = [
         f"Winget Check — Aggiornamenti disponibili: {up_info.get('totale', len(agg))} "
-        f"(di cui {up_info.get('runtime_gaming', 0)} runtime gaming/sistema):"
+        f"(di cui {up_info.get('runtime_gaming', 0)} runtime gaming/sistema, "
+        f"{pkg_cve} con CVE note / {cve_total} CVE totali):"
     ]
     for p in agg[:15]:
         tag = " [RUNTIME]" if p.get("runtime_gaming") else ""
-        righe.append(f"  - {p['nome']} ({p['id']}): {p['versione']} -> {p['disponibile']}{tag}")
+        cves = p.get("cves") or []
+        cve_tag = ""
+        if cves:
+            cve_labels = ", ".join(
+                f"{c['id']} ({c.get('severity', 'HIGH')})" for c in cves[:3]
+            )
+            extra = f" +{len(cves) - 3}" if len(cves) > 3 else ""
+            cve_tag = f" [!] CVE: {cve_labels}{extra}"
+        righe.append(f"  - {p['nome']} ({p['id']}): {p['versione']} -> {p['disponibile']}{tag}{cve_tag}")
     if len(agg) > 15:
         righe.append(f"  ... e altri {len(agg) - 15} pacchetti.")
 
@@ -275,9 +290,16 @@ def azione_winget_locale(gui) -> None:
     righe.append("")
     gui.root.after(0, gui.aggiungi_testo, "Sistema", "\n".join(righe))
 
+    avviso_cve = (
+        f"\n[!] ATTENZIONE SICUREZZA: rilevati {pkg_cve} pacchetti con {cve_total} CVE note "
+        "risolte dalle nuove versioni.\n"
+        if cve_total > 0
+        else "\n"
+    )
     if agg and gui._chiedi_conferma_utente(
         "Winget — Aggiornamento app e runtime",
-        f"Trovati {up_info.get('totale', len(agg))} pacchetti aggiornabili tramite Microsoft Winget.\n\n"
+        f"Trovati {up_info.get('totale', len(agg))} pacchetti aggiornabili tramite Microsoft Winget."
+        f"{avviso_cve}\n"
         "Vuoi eseguire ora 'winget upgrade --all' in modalità silenziosa?",
     ):
         msg_up = tools.aggiorna_app_winget("all")

@@ -6,6 +6,7 @@ import io
 import json
 import os
 import tkinter as tk
+from types import SimpleNamespace
 import zipfile
 from unittest.mock import MagicMock, patch
 
@@ -231,10 +232,19 @@ def test_esegui_cli_successo(tmp_path):
 
 @pytest.fixture(scope="module")
 def tk_root():
+    import gc
     root = tk.Tk()
     root.withdraw()
     yield root
-    root.destroy()
+    try:
+        root.update_idletasks()
+    except tk.TclError:
+        pass
+    try:
+        root.destroy()
+    except tk.TclError:
+        pass
+    gc.collect()
 
 
 def test_installer_gui_layout_e_avanzamento(tk_root, tmp_path):
@@ -1023,14 +1033,16 @@ def test_upgrade_venv_gui_progress_e_rollback_error(tk_root, tmp_path):
     try:
         with patch("threading.Thread"):
             gui = installer.UpgradeVenvGUI(win, base_dir=str(tmp_path), wait_pid=None, relaunch=False)
+        gui.root.after = lambda _delay, fn, *args: fn(*args)
         win.update_idletasks()
         with patch.object(installer, "esegui_upgrade_venv", return_value=(False, "errore simulato")):
             gui._esegui()
-            win.update()
+            win.update_idletasks()
         assert "errore" in gui.lbl_stato.cget("text").lower()
         assert str(gui.btn_chiudi.cget("state")) == "normal"
     finally:
-        win.destroy()
+        if win.winfo_exists():
+            win.destroy()
 
 
 def test_assicura_dotnet_desktop_runtime_rilevamento_e_install(tmp_path):
