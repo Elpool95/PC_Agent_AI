@@ -1216,7 +1216,7 @@ class PCAgentGUI:
             avviso = " [!]" if uso.percent >= config.DISK_CRIT else ""
             uso_col = _soglia_colore(uso.percent, config.DISK_WARN, config.DISK_CRIT, base_col)
             segs = [
-                (f"{lettera}: ", base_col),
+                (f"{lettera}: {ascii_ui.simbolo_telemetria_crt('disk')} ", base_col),
                 (f"{uso.percent}%{avviso}", uso_col),
                 (f" ({int(liberi)}GB)", base_col),
             ]
@@ -1268,7 +1268,7 @@ class PCAgentGUI:
         cpu_bar_segs = ascii_ui.mini_barra_crt_segmenti(cpu, cpu_load_col, width=6)
         cpu_temp_ind = ascii_ui.indicatore_temp_crt(cpu_temp_num, config.CPU_WARN, config.CPU_CRIT)
         cpu_segs = [
-            (f"CPU: {cpu}% ", cpu_load_col),
+            (f"{ascii_ui.simbolo_telemetria_crt('cpu')} CPU: {cpu}% ", cpu_load_col),
             *cpu_bar_segs,
             (" | ", ok_col),
             (f"{cpu_temp} {cpu_temp_ind}", cpu_temp_col),
@@ -1325,7 +1325,7 @@ class PCAgentGUI:
         ul_str = tools.formatta_velocita_rete(ul_bs)
         net_color = _colore_ping_telemetria(ultimo_ping_ms, ultimo_ping)
         net_segs = [
-            (f"Rete ({nome_nic}{link_str} | {rete['ip']}): ↓ {dl_str} | ↑ {ul_str} | ", "#4db6ac"),
+            (f"{ascii_ui.simbolo_telemetria_crt('net')} Rete ({nome_nic}{link_str} | {rete['ip']}): ↓ {dl_str} | ↑ {ul_str} | ", "#4db6ac"),
             (f"Ping: {ultimo_ping}", net_color),
         ]
         return net_segs, net_color
@@ -1358,7 +1358,7 @@ class PCAgentGUI:
         picco_col = _soglia_colore(psu_info["picco_pct"], 75.0, 90.0, "#ffd54f")
         psu_bar_segs = ascii_ui.mini_barra_crt_segmenti(psu_info["carico_pct"], psu_info["colore"], width=6)
         psu_segs = [
-            ("PSU: ", "#ffd54f"),
+            (f"PSU: {ascii_ui.simbolo_fulmine_crt()} ", "#ffd54f"),
             (f"~{round(psu_info['totale_w'])} W / {psu_info['psu_wattage']} W ({round(psu_info['carico_pct'])}%) ", psu_info["colore"]),
             *psu_bar_segs,
             (f" | CPU {cpu_s} + GPU {gpu_s} + Sys {round(psu_info['sys_w'])}W | ", "#ffd54f"),
@@ -1461,7 +1461,7 @@ class PCAgentGUI:
 
                 ram_bar_segs = ascii_ui.mini_barra_crt_segmenti(ram.percent, ram_color, width=6)
                 ram_segs = [
-                    (f"RAM: {ram_used}/{ram_tot} GB ({ram.percent}%) ", ram_color),
+                    (f"RAM: {ascii_ui.simbolo_telemetria_crt('ram')} {ram_used}/{ram_tot} GB ({ram.percent}%) ", ram_color),
                     *ram_bar_segs,
                 ]
                 if ram_extra:

@@ -253,6 +253,25 @@ def rotore_ventola_crt(ciclo: int, valore_rpm_o_pct: str | float | None = None) 
     return f"[{_FAN_ROTOR_FRAMES[int(ciclo) % len(_FAN_ROTOR_FRAMES)]}]"
 
 
+SIMBOLI_TELEMETRIA_CRT: dict[str, str] = {
+    "cpu": "≡[▣]≡",
+    "ram": "[▤]",
+    "disk": "[⛁]",
+    "net": "[⇄]",
+    "psu": "[⚡]",
+}
+
+
+def simbolo_fulmine_crt() -> str:
+    """Restituisce il micro-simbolo CRT fulmine per la riga PSU."""
+    return SIMBOLI_TELEMETRIA_CRT["psu"]
+
+
+def simbolo_telemetria_crt(chiave: str) -> str:
+    """Restituisce il micro-simbolo CRT per un componente ('cpu', 'ram', 'disk', 'net', 'psu')."""
+    return SIMBOLI_TELEMETRIA_CRT.get(str(chiave or "").lower(), "")
+
+
 def renderizza_header_telemetria(parent: tk.Widget) -> tk.Frame:
     """Crea l'intestazione CRT in stile Commodore 64 + Fallout RobCo Terminal."""
     bar = tk.Frame(parent, bg="#0e1410")

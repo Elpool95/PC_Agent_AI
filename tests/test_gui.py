@@ -1402,6 +1402,11 @@ def test_gui_ascii_banner_e_dashboard(gui_app):
     assert ascii_ui.indicatore_temp_crt(92.0, 70, 90) == "[HOT!]"
     assert [ascii_ui.rotore_ventola_crt(i, "40%") for i in range(4)] == ["[|]", "[/]", "[-]", "[\\]"]
     assert ascii_ui.rotore_ventola_crt(1, "0%") == "[·]"
+    assert ascii_ui.simbolo_fulmine_crt() == "[⚡]"
+    assert ascii_ui.simbolo_telemetria_crt("cpu") == "≡[▣]≡"
+    assert ascii_ui.simbolo_telemetria_crt("ram") == "[▤]"
+    assert ascii_ui.simbolo_telemetria_crt("disk") == "[⛁]"
+    assert ascii_ui.simbolo_telemetria_crt("net") == "[⇄]"
 
     # Verifica animazione Red Alert Pip-Boy circoscritta ai soli segmenti critici (#ff5252)
     app.lbl_cpu.set_segments([("CPU: 95%", "#ff5252")], summary_fg="#ff5252")
