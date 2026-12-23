@@ -88,6 +88,7 @@ GAMING_INCLUDE_DEFENDER_CAP = False
 GAMING_CLOSE_BACKGROUND_APPS = True
 GAMING_AUTO_GAME_BOOST = True
 GAMING_CREATE_RESTORE_POINT = False
+GAMING_DISABLE_MOUSE_ACCEL = False
 
 GAMING_PRESETS: dict[str, dict[str, bool]] = {
     "Competitivo": {
@@ -98,6 +99,7 @@ GAMING_PRESETS: dict[str, dict[str, bool]] = {
         "GAMING_CLOSE_BACKGROUND_APPS": True,
         "GAMING_AUTO_GAME_BOOST": True,
         "GAMING_CREATE_RESTORE_POINT": False,
+        "GAMING_DISABLE_MOUSE_ACCEL": True,
     },
     "Bilanciato": {
         "GAMING_INCLUDE_SERVICES": True,
@@ -107,6 +109,7 @@ GAMING_PRESETS: dict[str, dict[str, bool]] = {
         "GAMING_CLOSE_BACKGROUND_APPS": True,
         "GAMING_AUTO_GAME_BOOST": True,
         "GAMING_CREATE_RESTORE_POINT": False,
+        "GAMING_DISABLE_MOUSE_ACCEL": False,
     },
     "Leggero": {
         "GAMING_INCLUDE_SERVICES": False,
@@ -116,6 +119,7 @@ GAMING_PRESETS: dict[str, dict[str, bool]] = {
         "GAMING_CLOSE_BACKGROUND_APPS": False,
         "GAMING_AUTO_GAME_BOOST": True,
         "GAMING_CREATE_RESTORE_POINT": False,
+        "GAMING_DISABLE_MOUSE_ACCEL": False,
     },
 }
 
@@ -271,6 +275,7 @@ USER_SETTINGS_SCHEMA = {
     "GAMING_CLOSE_BACKGROUND_APPS": {"type": bool, "default": GAMING_CLOSE_BACKGROUND_APPS},
     "GAMING_AUTO_GAME_BOOST": {"type": bool, "default": GAMING_AUTO_GAME_BOOST},
     "GAMING_CREATE_RESTORE_POINT": {"type": bool, "default": GAMING_CREATE_RESTORE_POINT},
+    "GAMING_DISABLE_MOUSE_ACCEL": {"type": bool, "default": GAMING_DISABLE_MOUSE_ACCEL},
     "ISLC_STANDBY_THRESHOLD_MB": {"type": int, "min": 256, "max": 16384, "default": ISLC_STANDBY_THRESHOLD_MB},
     "ISLC_FREE_THRESHOLD_MB": {"type": int, "min": 256, "max": 16384, "default": ISLC_FREE_THRESHOLD_MB},
     "ISLC_PURGE_IGNORE_FREE_RAM": {"type": bool, "default": ISLC_PURGE_IGNORE_FREE_RAM},
@@ -380,6 +385,51 @@ def salva_user_settings(valori: dict, path: str = USER_SETTINGS_FILE) -> tuple[b
         return True, "Impostazioni salvate correttamente."
     except Exception as exc:
         return False, f"Impossibile salvare le impostazioni: {exc}"
+
+
+def esporta_user_settings_json(dest_path: str, valori: dict | None = None) -> tuple[bool, str]:
+    """Esporta un profilo JSON portabile (soglie e preferenze Gaming Mode, senza segreti/API key)."""
+    if not isinstance(dest_path, str) or not dest_path.strip():
+        return False, "Percorso di esportazione non valido."
+    sorgente = valori if isinstance(valori, dict) else {
+        k: globals().get(k, spec["default"]) for k, spec in USER_SETTINGS_SCHEMA.items()
+    }
+    ok, puliti, err = valida_e_normalizza_settings(sorgente)
+    if not ok:
+        return False, err
+    payload = {
+        "app": "PC Agent AI",
+        "app_version": APP_VERSION,
+        "settings": puliti,
+    }
+    try:
+        parent = os.path.dirname(os.path.abspath(dest_path))
+        if parent:
+            os.makedirs(parent, exist_ok=True)
+        with open(dest_path, "w", encoding="utf-8") as f:
+            json.dump(payload, f, indent=2, ensure_ascii=False)
+        return True, f"Profilo esportato in {os.path.basename(dest_path)}."
+    except Exception as exc:
+        return False, f"Impossibile esportare il profilo: {exc}"
+
+
+def importa_user_settings_json(src_path: str) -> tuple[bool, dict, str]:
+    """Importa e valida un profilo JSON portabile senza applicarlo finché l'utente non salva."""
+    if not isinstance(src_path, str) or not os.path.isfile(src_path):
+        return False, {}, "File profilo JSON non trovato."
+    try:
+        with open(src_path, "r", encoding="utf-8") as f:
+            dati = json.load(f)
+    except Exception as exc:
+        return False, {}, f"File JSON non valido: {exc}"
+
+    raw_settings = dati.get("settings") if isinstance(dati, dict) and "settings" in dati else dati
+    ok, puliti, err = valida_e_normalizza_settings(raw_settings)
+    if not ok:
+        return False, {}, err
+    if not puliti:
+        return False, {}, "Il file JSON non contiene parametri riconosciuti."
+    return True, puliti, f"Profilo importato ({len(puliti)} parametri)."
 
 
 def stato_gemini_api_key() -> dict:

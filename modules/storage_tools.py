@@ -1266,3 +1266,62 @@ def ripristina_ntfs_tuning(
 
     tag = "1 UAC" if usato_uac else "Admin, zero UAC"
     return f"NTFS SSD Tuning ripristinato ai valori originali (LastAccess={orig_la}, 8.3={orig_83}, {tag}) ○."
+
+
+_HIBER_POWER_SUBKEY = r"SYSTEM\CurrentControlSet\Control\Power"
+_HIBERFIL_PATH = r"C:\hiberfil.sys"
+
+
+def stato_ibernazione() -> dict:
+    """Restituisce lo stato dell'ibernazione Windows e la dimensione stimata di C:\\hiberfil.sys."""
+    abilitata = None
+    if winreg is not None:
+        try:
+            with winreg.OpenKey(winreg.HKEY_LOCAL_MACHINE, _HIBER_POWER_SUBKEY, 0, winreg.KEY_READ) as key:
+                val, _ = winreg.QueryValueEx(key, "HibernateEnabled")
+                abilitata = bool(int(val) == 1)
+        except OSError:
+            pass
+
+    hiber_gb = 0.0
+    file_presente = False
+    try:
+        if os.path.exists(_HIBERFIL_PATH):
+            file_presente = True
+            hiber_gb = round(os.path.getsize(_HIBERFIL_PATH) / (1024 ** 3), 2)
+    except OSError:
+        pass
+
+    return {
+        "abilitata": abilitata if abilitata is not None else file_presente,
+        "hiberfil_presente": file_presente,
+        "hiberfil_gb": hiber_gb,
+    }
+
+
+def imposta_ibernazione(
+    abilita: bool,
+    is_admin_fn=None,
+    esegui_elevato_fn=None,
+) -> str:
+    """Attiva o disattiva l'ibernazione Windows (powercfg /h off|on) liberando hiberfil.sys su C:."""
+    stato_prima = stato_ibernazione()
+    flag = "on" if abilita else "off"
+    comandi = [f"powercfg.exe /hibernate {flag} | Out-Null"]
+    ok, usato_uac, dettaglio = _esegui_fsutil_batch(
+        comandi,
+        "ibernazione Windows",
+        is_admin_fn=is_admin_fn,
+        esegui_elevato_fn=esegui_elevato_fn,
+    )
+    if not ok:
+        if usato_uac and dettaglio == "annullato":
+            return "Modifica ibernazione annullata nella finestra UAC."
+        return f"Errore modifica ibernazione: {dettaglio or 'comando fallito'}"
+
+    tag = "1 UAC" if usato_uac else "Admin, zero UAC"
+    if not abilita:
+        gb = stato_prima.get("hiberfil_gb") or 0.0
+        extra = f" (~{gb:.2f} GB liberati da hiberfil.sys)" if gb > 0 else ""
+        return f"Ibernazione Windows disattivata{extra} ({tag}) ●."
+    return f"Ibernazione Windows riattivata ({tag}) ○."

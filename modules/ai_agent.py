@@ -191,7 +191,7 @@ class GeminiAgent:
             disabilita_mpo: bool = False,
             msi_target: str = "tutti",
         ) -> str | dict:
-            """Gestisce MMCSS Tasks\\Games, CPU Core Parking OFF, GameDVR OFF, MPO e MSI Mode GPU/NIC. azione: 'stato', 'attiva', 'ripristina', 'mpo_off', 'mpo_on', 'msi_attiva', 'msi_ripristina'."""
+            """Gestisce MMCSS Tasks\\Games, CPU Core Parking OFF, GameDVR OFF, MPO, MSI Mode, Accelerazione Mouse e UX Win11. azione: 'stato', 'attiva', 'ripristina', 'mpo_off', 'mpo_on', 'msi_attiva', 'msi_ripristina', 'mouse_accel_off', 'mouse_accel_on', 'ux_stato', 'taskbar_end_task_on', 'taskbar_end_task_off', 'menu_classico_on', 'menu_classico_off'."""
             act = str(azione or "stato").strip().lower()
             if act == "attiva":
                 extra_mpo = " + MPO OFF (riavvio PC)" if disabilita_mpo else ""
@@ -226,6 +226,29 @@ class GeminiAgent:
                 return self._esegui_con_hitl(
                     f"Ripristinare i valori MSI Mode originali su GPU/NIC?\n{self._nota_uac()}",
                     tools.ripristina_msi_mode_dispositivi,
+                )
+            if act in ("mouse_accel_off", "mouse_accel_on"):
+                abilita = act == "mouse_accel_on"
+                verbo = "Attivare" if abilita else "Disattivare"
+                if not self._richiedi_conferma(f"{verbo} l'accelerazione mouse di Windows ('Aumenta precisione puntatore')?"):
+                    return "Operazione annullata dall'utente."
+                ok, _ = tools.imposta_accelerazione_mouse_windows(abilita)
+                return f"Accelerazione mouse Windows {'attivata ○' if abilita else 'disattivata (1:1 raw) ●'}." if ok else "Impossibile modificare l'accelerazione mouse."
+            if act == "ux_stato":
+                return tools.stato_ux_win11_tweaks()
+            if act in ("taskbar_end_task_on", "taskbar_end_task_off"):
+                abilita = act == "taskbar_end_task_on"
+                return self._esegui_con_hitl(
+                    f"{'Attivare' if abilita else 'Disattivare'} 'Termina attività' dal tasto destro sulla taskbar (HKCU, zero UAC)?",
+                    tools.imposta_taskbar_end_task,
+                    abilita=abilita,
+                )
+            if act in ("menu_classico_on", "menu_classico_off"):
+                abilita = act == "menu_classico_on"
+                return self._esegui_con_hitl(
+                    f"{'Attivare' if abilita else 'Ripristinare'} il menu contestuale classico Windows 11 (HKCU, zero UAC)?",
+                    tools.imposta_menu_classico_win11,
+                    abilita=abilita,
                 )
             return tools.stato_win_gaming_tuning()
 
@@ -361,12 +384,22 @@ class GeminiAgent:
             return tools.scansiona_porte_inutilizzate()
 
         def ottimizza_disco(lettera: str = "C", modalita: str = "auto") -> str | dict:
-            """Analizza o ottimizza uno o tutti i dischi Windows (deframmentazione HDD, TRIM SSD, NTFS tuning). lettera: es. 'D', 'C' o 'TUTTI'; modalita: 'auto', 'defrag', 'trim', 'analizza', 'ntfs_stato', 'ntfs_attiva' o 'ntfs_ripristina'."""
+            """Analizza o ottimizza uno o tutti i dischi Windows (defrag HDD, TRIM SSD, NTFS tuning, ibernazione hiberfil.sys). lettera: es. 'D', 'C' o 'TUTTI'; modalita: 'auto', 'defrag', 'trim', 'analizza', 'ntfs_stato', 'ntfs_attiva', 'ntfs_ripristina', 'hibernation_status', 'hibernation_off', 'hibernation_on'."""
             mod = str(modalita or "auto").strip().lower()
             if mod == "analizza":
                 return tools.analizza_ottimizzazione_disco(lettera)
             if mod == "ntfs_stato":
                 return tools.stato_ntfs_tuning()
+            if mod == "hibernation_status":
+                return tools.stato_ibernazione()
+            if mod in ("hibernation_off", "hibernation_on"):
+                abilita = mod == "hibernation_on"
+                verbo = "Riattivare" if abilita else "Disattivare (liberando spazio da C:\\hiberfil.sys)"
+                return self._esegui_con_hitl(
+                    f"{verbo} l'ibernazione Windows?\n{self._nota_uac()}",
+                    tools.imposta_ibernazione,
+                    abilita=abilita,
+                )
             if mod == "ntfs_attiva":
                 return self._esegui_con_hitl(
                     f"Disabilitare NTFS LastAccessUpdate e creazione nomi brevi 8.3 (NTFS SSD Tuning)?\n{self._nota_uac()}",
@@ -448,6 +481,28 @@ class GeminiAgent:
                 return tools.pulisci_driver_vecchi_gpu(modalita=mod)["messaggio"]
             return f"Azione non valida: '{azione}'. Usa 'stato', 'pulisci', 'blocca_wu' o 'sblocca_wu'."
 
+        def gestisci_app_winget(azione: str = "lista_aggiornamenti", package_id: str = "") -> str | dict:
+            """Gestisce aggiornamenti app/runtime e debloat UWP sicuro tramite Winget. azione: 'lista_aggiornamenti', 'aggiorna', 'lista_bloatware', 'rimuovi_bloatware'."""
+            act = str(azione or "lista_aggiornamenti").strip().lower()
+            if act == "lista_aggiornamenti":
+                return tools.elenca_aggiornamenti_winget()
+            if act == "lista_bloatware":
+                return tools.elenca_bloatware_installato()
+            if act == "aggiorna":
+                target = str(package_id or "").strip() or "tutti i pacchetti aggiornabili"
+                return self._esegui_con_hitl(
+                    f"Aggiornare '{target}' tramite Microsoft Winget?",
+                    tools.aggiorna_app_winget,
+                    package_id=package_id,
+                )
+            if act == "rimuovi_bloatware":
+                return self._esegui_con_hitl(
+                    f"Disinstallare l'app UWP '{package_id}' (solo allowlist curata) tramite Winget?",
+                    tools.rimuovi_bloatware_winget,
+                    package_id=package_id,
+                )
+            return f"Azione winget non valida: '{azione}'."
+
         return [
             tools.analizza_sistema,
             tools.leggi_sensori_cpu,
@@ -488,6 +543,7 @@ class GeminiAgent:
             esegui_fix_sistema,
             gestisci_driver_gpu,
             ottimizza_disco,
+            gestisci_app_winget,
         ]
 
     def _costruisci_config(self):

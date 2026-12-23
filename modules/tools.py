@@ -40,6 +40,7 @@ from modules import power_tuning as _power_tuning
 from modules import state_store
 from modules import storage_tools as _storage_tools
 from modules import system_audit as _system_audit
+from modules import winget_tools as _winget_tools
 from modules.net_tuning import (
     _MMCSS_PROFILE_SUBKEY,
     _NET_GUID_RE,
@@ -97,6 +98,10 @@ from modules.win_gaming_tuning import (
     imposta_ignore_timer_resolution_corrente,
     leggi_max_processor_state_ac_win32,
     leggi_accelerazione_mouse_windows,
+    imposta_accelerazione_mouse_windows,
+    stato_ux_win11_tweaks,
+    imposta_taskbar_end_task,
+    imposta_menu_classico_win11,
     stato_game_mode_windows,
     attiva_game_mode_windows,
     ripristina_game_mode_windows,
@@ -1513,6 +1518,15 @@ def _attiva_modalita_prestazioni_tx() -> str:
     # Salva lo snapshot originale di Game Mode / DirectXUserGlobalSettings PRIMA delle modifiche HKCU
     game_mode_msg = attiva_game_mode_windows()
     ottimizzazioni_reg = applica_ottimizzazioni_registro_gaming()
+    mouse_accel_msg = ""
+    if bool(getattr(_cfg_mod, "GAMING_DISABLE_MOUSE_ACCEL", False)):
+        ok_ma, prev_ma = imposta_accelerazione_mouse_windows(False)
+        if ok_ma:
+            stato_ma = _carica_gaming_state()
+            if "mouse_accel_prev" not in stato_ma and prev_ma is not None:
+                stato_ma["mouse_accel_prev"] = bool(prev_ma)
+                _salva_gaming_state(stato_ma)
+            mouse_accel_msg = "Accelerazione mouse Windows disattivata (1:1 raw) ●."
     fps_cap = applica_fps_cap_gaming()
     nv_tuning = applica_tuning_nvidia_gaming()
     timer_res = imposta_timer_resolution_gaming(True)
@@ -1580,6 +1594,8 @@ def _attiva_modalita_prestazioni_tx() -> str:
         righe.append(f"Ottimizzazioni Windows (HKCU): {', '.join(ottimizzazioni_reg)}.")
     if game_mode_msg and "già" not in game_mode_msg.lower():
         righe.append(game_mode_msg)
+    if mouse_accel_msg:
+        righe.append(mouse_accel_msg)
     if fps_cap.get("applicato") and fps_cap.get("messaggio"):
         righe.append(fps_cap["messaggio"])
     if nv_tuning.get("applicato") and nv_tuning.get("messaggio"):
@@ -1644,6 +1660,12 @@ def _ripristina_modalita_bilanciata_tx() -> str:
     extra_boost = f" {boost_rest['messaggio']}" if boost_rest.get("messaggio") else ""
 
     stato = _carica_gaming_state()
+    extra_mouse = ""
+    if "mouse_accel_prev" in stato:
+        prev_ma = bool(stato.pop("mouse_accel_prev"))
+        ok_ma, _ = imposta_accelerazione_mouse_windows(prev_ma)
+        if ok_ma:
+            extra_mouse = f" Accelerazione mouse ripristinata ({'ON' if prev_ma else 'OFF'})."
     stato.pop("prev_power_guid", None)
     stato.pop("prev_power_nome", None)
     _salva_gaming_state(stato)
@@ -1651,7 +1673,7 @@ def _ripristina_modalita_bilanciata_tx() -> str:
 
     extra_reg = f" Ripristinate {ripristinati} impostazioni Windows (notifiche/GameBar)." if ripristinati else ""
     return (
-        f"Piano energetico riportato su '{target_nome}'.{extra_reg}{extra_fps}{extra_nv}{extra_timer}{extra_boost} "
+        f"Piano energetico riportato su '{target_nome}'.{extra_reg}{extra_mouse}{extra_fps}{extra_nv}{extra_timer}{extra_boost} "
         f"Telemetria standard ({getattr(_cfg_mod, 'TELEMETRY_INTERVAL_NORMAL', TELEMETRY_INTERVAL_NORMAL)}s) e priorità normale ripristinate."
     )
 
@@ -2689,6 +2711,45 @@ def ottimizza_disco(lettera: str = "C", modalita: str = "auto") -> str:
 def stato_ntfs_tuning() -> dict:
     """Legge lo stato di NTFS LastAccessUpdate e nomi brevi 8.3 (zero subprocess)."""
     return _storage_tools.stato_ntfs_tuning()
+
+
+def stato_ibernazione() -> dict:
+    """Restituisce lo stato dell'ibernazione Windows e la dimensione stimata di C:\\hiberfil.sys."""
+    return _storage_tools.stato_ibernazione()
+
+
+def imposta_ibernazione(abilita: bool) -> str:
+    """Attiva o disattiva l'ibernazione Windows (powercfg /h off|on) liberando hiberfil.sys su C:."""
+    return _storage_tools.imposta_ibernazione(
+        abilita,
+        is_admin_fn=e_amministratore,
+        esegui_elevato_fn=esegui_comando_elevato,
+    )
+
+
+def winget_disponibile() -> bool:
+    """Verifica se winget.exe è disponibile sul sistema."""
+    return _winget_tools.winget_disponibile()
+
+
+def elenca_aggiornamenti_winget() -> dict:
+    """Restituisce la lista degli aggiornamenti disponibili via winget evidenziando i runtime gaming."""
+    return _winget_tools.elenca_aggiornamenti_winget()
+
+
+def aggiorna_app_winget(package_id: str = "") -> str:
+    """Aggiorna un pacchetto specifico o tutte le app/runtime tramite winget."""
+    return _winget_tools.aggiorna_app_winget(package_id)
+
+
+def elenca_bloatware_installato() -> list[dict]:
+    """Rileva quali app UWP della allowlist di debloat sicuro risultano installate."""
+    return _winget_tools.elenca_bloatware_installato()
+
+
+def rimuovi_bloatware_winget(package_id: str) -> str:
+    """Disinstalla un'app UWP esclusivamente se presente nella allowlist curata WINGET_DEBLOAT_ALLOWLIST."""
+    return _winget_tools.rimuovi_bloatware_winget(package_id)
 
 
 def attiva_ntfs_tuning() -> str:

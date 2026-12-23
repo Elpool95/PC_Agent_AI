@@ -5,6 +5,7 @@
 
 import os
 import tkinter as tk
+from tkinter import filedialog
 import webbrowser
 
 from config import settings as config
@@ -88,6 +89,22 @@ class SettingsDialog(tk.Toplevel):
             highlightbackground=_BORDER_CRT, highlightthickness=1, pady=3, command=self.ripristina_default
         )
         self.btn_reset.pack(side=tk.LEFT)
+
+        self.btn_export = tk.Button(
+            footer, text="Export", width=8, bg="#141e17", fg="#80d8ff",
+            activebackground="#1b2d36", activeforeground="#ffffff",
+            font=("Consolas", 8, "bold"), relief=tk.FLAT,
+            highlightbackground=_BORDER_CRT, highlightthickness=1, pady=3, command=self.esporta_profilo
+        )
+        self.btn_export.pack(side=tk.LEFT, padx=(6, 0))
+
+        self.btn_import = tk.Button(
+            footer, text="Import", width=8, bg="#141e17", fg="#80d8ff",
+            activebackground="#1b2d36", activeforeground="#ffffff",
+            font=("Consolas", 8, "bold"), relief=tk.FLAT,
+            highlightbackground=_BORDER_CRT, highlightthickness=1, pady=3, command=self.importa_profilo
+        )
+        self.btn_import.pack(side=tk.LEFT, padx=(6, 0))
 
         body = tk.Frame(self, bg=_BG_DARK, padx=8)
         body.pack(fill=tk.BOTH, expand=True, pady=(6, 8))
@@ -261,6 +278,7 @@ class SettingsDialog(tk.Toplevel):
             ("GAMING_CLOSE_BACKGROUND_APPS", "Chiudi browser / overlay"),
             ("GAMING_AUTO_GAME_BOOST", "Auto-Game Boost (CPU HIGH)"),
             ("GAMING_CREATE_RESTORE_POINT", "Punto di ripristino pre-tuning"),
+            ("GAMING_DISABLE_MOUSE_ACCEL", "Disattiva accelerazione mouse"),
             ("ISLC_PURGE_IGNORE_FREE_RAM", "Svuota Standby anche con RAM libera"),
         )
         gaming_grid = tk.Frame(sec_gaming, bg=_BG_PANEL)
@@ -321,11 +339,50 @@ class SettingsDialog(tk.Toplevel):
             var.set(bool(config.USER_SETTINGS_SCHEMA[chiave]["default"]))
         self._mostra_messaggio("Valori predefiniti caricati (clicca Save per applicare).", "#ffb74d")
 
-    def salva(self):
-        modello_precedente = config.GEMINI_MODEL
+    def _raccogli_valori_correnti(self) -> dict:
         valori = {chiave: ent.get().strip() for chiave, ent in self.entries.items()}
         for chiave, var in self.bool_vars.items():
             valori[chiave] = bool(var.get())
+        return valori
+
+    def esporta_profilo(self):
+        """Esporta il profilo corrente (senza API Key) in un file JSON portabile."""
+        dest = filedialog.asksaveasfilename(
+            parent=self,
+            title="Esporta profilo PC Agent AI",
+            defaultextension=".json",
+            initialfile="pc_agent_profile.json",
+            filetypes=[("JSON files", "*.json")],
+        )
+        if not dest:
+            return
+        ok, msg = config.esporta_user_settings_json(dest, self._raccogli_valori_correnti())
+        self._mostra_messaggio(msg, "#4ade80" if ok else "#ff5252")
+
+    def importa_profilo(self):
+        """Importa un profilo JSON nei campi della finestra (richiede Save per applicare)."""
+        src = filedialog.askopenfilename(
+            parent=self,
+            title="Importa profilo PC Agent AI",
+            filetypes=[("JSON files", "*.json")],
+        )
+        if not src:
+            return
+        ok, puliti, msg = config.importa_user_settings_json(src)
+        if not ok:
+            self._mostra_messaggio(msg, "#ff5252")
+            return
+        for chiave, val in puliti.items():
+            if chiave in self.entries:
+                self.entries[chiave].delete(0, tk.END)
+                self.entries[chiave].insert(0, str(val))
+            elif chiave in self.bool_vars:
+                self.bool_vars[chiave].set(bool(val))
+        self._mostra_messaggio(f"{msg} Clicca Save per applicare.", "#ffb74d")
+
+    def salva(self):
+        modello_precedente = config.GEMINI_MODEL
+        valori = self._raccogli_valori_correnti()
 
         ok_s, msg_s = config.salva_user_settings(valori)
         if not ok_s:

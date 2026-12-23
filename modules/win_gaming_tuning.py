@@ -194,6 +194,27 @@ def leggi_accelerazione_mouse_windows() -> bool | None:
     return None
 
 
+def imposta_accelerazione_mouse_windows(abilita: bool) -> tuple[bool, bool | None]:
+    """Attiva o disattiva 'Aumenta precisione puntatore' via SPI_SETMOUSE; restituisce (ok, stato_precedente)."""
+    if os.name != "nt":
+        return False, None
+    stato_prec = leggi_accelerazione_mouse_windows()
+    try:
+        user32 = ctypes.windll.user32
+        _imposta_firme_ctypes(
+            user32.SystemParametersInfoW,
+            [wintypes.UINT, wintypes.UINT, ctypes.c_void_p, wintypes.UINT],
+            wintypes.BOOL,
+        )
+        valori = (6, 10, 1) if abilita else (0, 0, 0)
+        params = (ctypes.c_int * 3)(*valori)
+        # SPI_SETMOUSE = 0x0004, SPIF_UPDATEINIFILE | SPIF_SENDCHANGE = 0x0003
+        ok = bool(user32.SystemParametersInfoW(0x0004, 0, ctypes.byref(params), 0x0003))
+        return ok, stato_prec
+    except Exception:
+        return False, stato_prec
+
+
 def _leggi_core_parking_ac() -> int | None:
     """Legge la percentuale minima di core attivi AC (CPMINCORES: 100 = Core Parking OFF) via powrprof.dll con fallback powercfg."""
     # Usa powrprof.dll in-process a zero subprocess (rispettando eventuali mock di subprocess.check_output nei test)
@@ -743,11 +764,17 @@ def _scrivi_hkcu_dword(subkey: str, nome: str, valore: int | None) -> None:
         pass
 
 
+_TASKBAR_DEV_SUBKEY = r"Software\Microsoft\Windows\CurrentVersion\Explorer\Advanced\TaskbarDeveloperSettings"
+_CLASSIC_CTX_SUBKEY = r"Software\Classes\CLSID\{86ca1aa0-34aa-4e8b-a509-50c905bae2a2}\InprocServer32"
+
+
 def stato_ram_windows_lite() -> dict:
-    """Verifica lo stato del profilo RAM & Windows Lite (Widget OFF, App UWP BG OFF, Search Lite, Explorer Lite, Edge Preload OFF)."""
+    """Verifica lo stato del profilo RAM & Windows Lite (Widget OFF, App UWP BG OFF, Search/Bing Lite, Explorer Lite, Edge Preload OFF)."""
     taskbar_da = _leggi_reg_valore(winreg.HKEY_CURRENT_USER, _EXPLORER_ADV_SUBKEY, "TaskbarDa")
     bg_global = _leggi_reg_valore(winreg.HKEY_CURRENT_USER, _BG_APPS_SUBKEY, "GlobalUserDisabled")
     bg_search = _leggi_reg_valore(winreg.HKEY_CURRENT_USER, _SEARCH_SUBKEY, "BackgroundAppGlobalToggle")
+    bing_search = _leggi_reg_valore(winreg.HKEY_CURRENT_USER, _SEARCH_SUBKEY, "BingSearchEnabled")
+    cortana_consent = _leggi_reg_valore(winreg.HKEY_CURRENT_USER, _SEARCH_SUBKEY, "CortanaConsent")
     dyn_search = _leggi_reg_valore(winreg.HKEY_CURRENT_USER, _SEARCH_SETTINGS_SUBKEY, "IsDynamicSearchBoxEnabled")
     no_web_sugg = _leggi_reg_valore(winreg.HKEY_CURRENT_USER, _EXPLORER_POL_SUBKEY, "DisableSearchBoxSuggestions")
     sync_notif = _leggi_reg_valore(winreg.HKEY_CURRENT_USER, _EXPLORER_ADV_SUBKEY, "ShowSyncProviderNotifications")
@@ -763,7 +790,7 @@ def stato_ram_windows_lite() -> dict:
 
     widgets_off = (taskbar_da == 0) or (allow_news == 0)
     bg_apps_off = (bg_global == 1) and (bg_search in (0, None))
-    search_lite = (dyn_search == 0) or (no_web_sugg == 1)
+    search_lite = (dyn_search == 0) or (no_web_sugg == 1) or (bing_search == 0)
     explorer_lite = (sync_notif == 0) and (show_rec in (0, None)) and (show_freq == 0) and (show_recent == 0)
     edge_preload_off = (edge_boost == 0) and (edge_bg == 0)
     browser_memory_saver = (edge_sleep == 1) and (chrome_mem == 1) and (chrome_bg == 0)
@@ -777,12 +804,15 @@ def stato_ram_windows_lite() -> dict:
         "widgets_off": widgets_off,
         "bg_apps_off": bg_apps_off,
         "search_lite": search_lite,
+        "bing_search_off": bing_search == 0,
         "explorer_lite": explorer_lite,
         "edge_preload_off": edge_preload_off,
         "browser_memory_saver": browser_memory_saver,
         "TaskbarDa": taskbar_da,
         "GlobalUserDisabled": bg_global,
         "BackgroundAppGlobalToggle": bg_search,
+        "BingSearchEnabled": bing_search,
+        "CortanaConsent": cortana_consent,
         "IsDynamicSearchBoxEnabled": dyn_search,
         "DisableSearchBoxSuggestions": no_web_sugg,
         "ShowSyncProviderNotifications": sync_notif,
@@ -823,6 +853,7 @@ def attiva_ram_windows_lite(includi_policy_sistema: bool = True) -> str:
         snapshot = {
             k: cur.get(k) for k in (
                 "TaskbarDa", "GlobalUserDisabled", "BackgroundAppGlobalToggle",
+                "BingSearchEnabled", "CortanaConsent",
                 "IsDynamicSearchBoxEnabled", "DisableSearchBoxSuggestions",
                 "ShowSyncProviderNotifications", "ShowRecommendations",
                 "ShowFrequent", "ShowRecent",
@@ -835,6 +866,8 @@ def attiva_ram_windows_lite(includi_policy_sistema: bool = True) -> str:
     _scrivi_hkcu_dword(_EXPLORER_ADV_SUBKEY, "TaskbarDa", 0)
     _scrivi_hkcu_dword(_BG_APPS_SUBKEY, "GlobalUserDisabled", 1)
     _scrivi_hkcu_dword(_SEARCH_SUBKEY, "BackgroundAppGlobalToggle", 0)
+    _scrivi_hkcu_dword(_SEARCH_SUBKEY, "BingSearchEnabled", 0)
+    _scrivi_hkcu_dword(_SEARCH_SUBKEY, "CortanaConsent", 0)
     _scrivi_hkcu_dword(_SEARCH_SETTINGS_SUBKEY, "IsDynamicSearchBoxEnabled", 0)
     _scrivi_hkcu_dword(_EXPLORER_POL_SUBKEY, "DisableSearchBoxSuggestions", 1)
     _scrivi_hkcu_dword(_EXPLORER_ADV_SUBKEY, "ShowSyncProviderNotifications", 0)
@@ -893,6 +926,8 @@ def ripristina_ram_windows_lite() -> str:
     _scrivi_hkcu_dword(_EXPLORER_ADV_SUBKEY, "TaskbarDa", _int_or("TaskbarDa", 1))
     _scrivi_hkcu_dword(_BG_APPS_SUBKEY, "GlobalUserDisabled", _int_or("GlobalUserDisabled", 0))
     _scrivi_hkcu_dword(_SEARCH_SUBKEY, "BackgroundAppGlobalToggle", _int_or("BackgroundAppGlobalToggle", 1))
+    _scrivi_hkcu_dword(_SEARCH_SUBKEY, "BingSearchEnabled", _int_or("BingSearchEnabled", None))
+    _scrivi_hkcu_dword(_SEARCH_SUBKEY, "CortanaConsent", _int_or("CortanaConsent", None))
     _scrivi_hkcu_dword(_SEARCH_SETTINGS_SUBKEY, "IsDynamicSearchBoxEnabled", _int_or("IsDynamicSearchBoxEnabled", 1))
     _scrivi_hkcu_dword(_EXPLORER_POL_SUBKEY, "DisableSearchBoxSuggestions", _int_or("DisableSearchBoxSuggestions", None))
     _scrivi_hkcu_dword(_EXPLORER_ADV_SUBKEY, "ShowSyncProviderNotifications", _int_or("ShowSyncProviderNotifications", 1))
@@ -1840,3 +1875,51 @@ def imposta_memory_compression(
     tag = "1 UAC" if usato_uac else "Admin, zero UAC"
     stato_txt = "riattivata ○" if abilita else "disabilitata (meno carico CPU con >=16 GB RAM) ●"
     return f"Windows Memory Compression {stato_txt} ({tag})."
+
+
+def _leggi_menu_classico_attivo() -> bool:
+    """True se è registrata la chiave HKCU del menu contestuale classico Windows 10/11."""
+    if os.name != "nt":
+        return False
+    try:
+        with winreg.OpenKey(winreg.HKEY_CURRENT_USER, _CLASSIC_CTX_SUBKEY, 0, winreg.KEY_READ):
+            return True
+    except OSError:
+        return False
+
+
+def stato_ux_win11_tweaks() -> dict:
+    """Restituisce lo stato dei micro-tweak UX Windows 11 (Taskbar End Task e Menu contestuale classico)."""
+    end_task = _leggi_reg_valore(winreg.HKEY_CURRENT_USER, _TASKBAR_DEV_SUBKEY, "TaskbarEndTask")
+    return {
+        "taskbar_end_task": end_task == 1,
+        "menu_classico_win11": _leggi_menu_classico_attivo(),
+    }
+
+
+def imposta_taskbar_end_task(abilita: bool) -> str:
+    """Attiva o disattiva 'Termina attività' dal tasto destro sulla barra delle applicazioni (HKCU, zero UAC)."""
+    if os.name != "nt":
+        return "Funzione disponibile solo su Windows."
+    _scrivi_hkcu_dword(_TASKBAR_DEV_SUBKEY, "TaskbarEndTask", 1 if abilita else 0)
+    stato_txt = "attivato ●" if abilita else "disattivato ○"
+    return f"'Termina attività' sulla barra delle applicazioni {stato_txt} (HKCU, zero UAC)."
+
+
+def imposta_menu_classico_win11(abilita: bool) -> str:
+    """Attiva o ripristina il menu contestuale classico in Esplora File Windows 11 (HKCU, zero UAC)."""
+    if os.name != "nt":
+        return "Funzione disponibile solo su Windows."
+    try:
+        if abilita:
+            with winreg.CreateKeyEx(winreg.HKEY_CURRENT_USER, _CLASSIC_CTX_SUBKEY, 0, winreg.KEY_SET_VALUE) as key:
+                winreg.SetValueEx(key, "", 0, winreg.REG_SZ, "")
+            return "Menu contestuale classico Windows 11 attivato ● (effetto al riavvio di Explorer / sessione)."
+        for sub in (_CLASSIC_CTX_SUBKEY, _CLASSIC_CTX_SUBKEY.rsplit("\\", 1)[0]):
+            try:
+                winreg.DeleteKey(winreg.HKEY_CURRENT_USER, sub)
+            except FileNotFoundError:
+                pass
+        return "Menu contestuale moderno Windows 11 ripristinato ○ (effetto al riavvio di Explorer / sessione)."
+    except OSError as exc:
+        return f"Errore modifica menu contestuale: {exc}"
