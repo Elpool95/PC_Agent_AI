@@ -1246,6 +1246,7 @@ class PCAgentGUI:
         cpu: float,
         sensori_lhm: dict,
         gpu: dict,
+        ciclo: int = 0,
     ) -> tuple[list[tuple[str, str]], str, list[tuple[str, str]], str, str]:
         """Compone segmenti e colori per CPU e GPU e restituisce anche cpu_watt."""
         ok_col = "#81c784"
@@ -1255,15 +1256,18 @@ class PCAgentGUI:
             cpu_temp_num = _estrai_numero_float(cpu_temp)
         cpu_watt = sensori_lhm["potenza_w"]
         ventole = sensori_lhm["ventole_rpm"]
-        ventole_str = f"  |  {' '.join(ventole[:3])}" if ventole else ""
+        cpu_rotor = ascii_ui.rotore_ventola_crt(ciclo, " ".join(ventole[:3]) if ventole else None)
+        ventole_str = f" | {cpu_rotor} {' '.join(ventole[:3])}" if ventole else ""
 
         cpu_color = _colore_cpu_telemetria(cpu, cpu_temp_num)
         cpu_load_col = _soglia_colore(cpu, config.CPU_WARN, config.CPU_CRIT, ok_col)
         cpu_temp_col = _soglia_colore(cpu_temp_num, config.CPU_WARN, config.CPU_CRIT, ok_col)
+        cpu_bar = ascii_ui.mini_barra_crt(cpu, width=6)
+        cpu_temp_ind = ascii_ui.indicatore_temp_crt(cpu_temp_num, config.CPU_WARN, config.CPU_CRIT)
         cpu_segs = [
-            (f"CPU: {cpu}%", cpu_load_col),
+            (f"CPU: {cpu}% {cpu_bar}", cpu_load_col),
             (" | ", ok_col),
-            (f"{cpu_temp}", cpu_temp_col),
+            (f"{cpu_temp} {cpu_temp_ind}", cpu_temp_col),
             (f" | {cpu_watt}{ventole_str}", ok_col),
         ]
 
@@ -1274,12 +1278,18 @@ class PCAgentGUI:
             temp_num = gpu["temperatura_num"]
             gpu_nome = gpu["gpu"].replace("NVIDIA GeForce ", "").strip()
             gpu_color = _soglia_colore(temp_num, config.GPU_TEMP_WARN, config.GPU_TEMP_CRIT, ok_col)
+            gpu_load_num = _estrai_numero_float(gpu.get("utilizzo_percent"))
+            gpu_load_col = _soglia_colore(gpu_load_num, 85, 97, ok_col)
+            gpu_bar = ascii_ui.mini_barra_crt(gpu_load_num, width=6)
+            gpu_temp_ind = ascii_ui.indicatore_temp_crt(temp_num, config.GPU_TEMP_WARN, config.GPU_TEMP_CRIT)
+            gpu_rotor = ascii_ui.rotore_ventola_crt(ciclo, gpu.get("ventola_percent"))
             gpu_segs = [
-                (f"{gpu_nome}: {gpu['utilizzo_percent']} | ", ok_col),
-                (f"{gpu['temperatura_c']}", gpu_color),
+                (f"{gpu_nome}: {gpu['utilizzo_percent']} {gpu_bar}", gpu_load_col),
+                (" | ", ok_col),
+                (f"{gpu['temperatura_c']} {gpu_temp_ind}", gpu_color),
                 (
                     f" | VRAM: {gpu['vram_usata_mb']}/{gpu['vram_totale_mb']} MB | "
-                    f"{gpu['consumo_watt']} | Fan: {gpu['ventola_percent']} | {gpu['clock_mhz']}",
+                    f"{gpu['consumo_watt']} | Fan: {gpu['ventola_percent']} {gpu_rotor} | {gpu['clock_mhz']}",
                     ok_col,
                 ),
             ]
@@ -1341,9 +1351,10 @@ class PCAgentGUI:
         cpu_s = f"{round(psu_info['cpu_w'])}W" if psu_info["cpu_w"] is not None else "--"
         gpu_s = f"{round(psu_info['gpu_w'])}W" if psu_info["gpu_w"] is not None else "--"
         picco_col = _soglia_colore(psu_info["picco_pct"], 75.0, 90.0, "#ffd54f")
+        psu_bar = ascii_ui.mini_barra_crt(psu_info["carico_pct"], width=6)
         psu_segs = [
             ("PSU: ", "#ffd54f"),
-            (f"~{round(psu_info['totale_w'])} W / {psu_info['psu_wattage']} W ({round(psu_info['carico_pct'])}% {psu_info['stato']})", psu_info["colore"]),
+            (f"~{round(psu_info['totale_w'])} W / {psu_info['psu_wattage']} W ({round(psu_info['carico_pct'])}% {psu_info['stato']}) {psu_bar}", psu_info["colore"]),
             (f" | CPU {cpu_s} + GPU {gpu_s} + Sys {round(psu_info['sys_w'])}W | ", "#ffd54f"),
             (f"Picco: {round(psu_info['picco_w'])} W", picco_col),
         ]
@@ -1425,7 +1436,9 @@ class PCAgentGUI:
                     ram_extra = f" | {self.ram_info_hw['tipo']} {self.ram_info_hw['frequenza_mhz']} MHz ({self.ram_info_hw['modalita_canale']})"
 
                 gpu = tools.monitora_gpu()
-                cpu_segs, cpu_color, gpu_segs, gpu_color, cpu_watt = self._costruisci_segmenti_cpu_gpu(cpu, sensori_lhm, gpu)
+                cpu_segs, cpu_color, gpu_segs, gpu_color, cpu_watt = self._costruisci_segmenti_cpu_gpu(
+                    cpu, sensori_lhm, gpu, ciclo=ciclo
+                )
 
                 if aggiorna_lenti or rete_cache is None or rete_cache.get("nome") == "Offline":
                     rete_cache = tools.info_rete_attiva()
@@ -1440,10 +1453,11 @@ class PCAgentGUI:
 
                 psu_segs, psu_col = self._costruisci_segmenti_psu(cpu_watt, gpu, mappa_info, len(sensori_lhm["ventole_rpm"]))
 
+                ram_bar = ascii_ui.mini_barra_crt(ram.percent, width=6)
                 self.root.after(
                     0, self._aggiorna_barra,
                     cpu_segs, cpu_color,
-                    f"RAM: {ram_used}/{ram_tot} GB ({ram.percent}%){ram_extra}", ram_color,
+                    f"RAM: {ram_used}/{ram_tot} GB ({ram.percent}%) {ram_bar}{ram_extra}", ram_color,
                     dischi_items,
                     gpu_segs, gpu_color,
                     net_segs, net_color,

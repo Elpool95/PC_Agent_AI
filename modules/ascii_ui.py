@@ -189,6 +189,45 @@ def formatta_barra_ascii(percent: float, width: int = 12) -> str:
     return f"[{'█' * filled}{'░' * (width - filled)}] {round(pct)}%"
 
 
+def mini_barra_crt(percent: float | None, width: int = 6) -> str:
+    """Restituisce una mini-barra CRT stile Pip-Boy/C64 (es. '[███░░░]') per percentuali live."""
+    if percent is None:
+        return f"[{'·' * width}]"
+    try:
+        pct = max(0.0, min(100.0, float(percent)))
+    except (TypeError, ValueError):
+        return f"[{'·' * width}]"
+    filled = round((pct / 100.0) * width)
+    return f"[{'█' * filled}{'░' * (width - filled)}]"
+
+
+def indicatore_temp_crt(temp_c: float | None, warn: float, crit: float) -> str:
+    """Restituisce un tag termico CRT stile RobCo/Pip-Boy ('[COOL]', '[WARM]', '[HOT!]')."""
+    if temp_c is None:
+        return "[N/D]"
+    try:
+        t = float(temp_c)
+    except (TypeError, ValueError):
+        return "[N/D]"
+    if t >= crit:
+        return "[HOT!]"
+    if t >= warn:
+        return "[WARM]"
+    return "[COOL]"
+
+
+_FAN_ROTOR_FRAMES = ("|", "/", "-", "\\")
+
+
+def rotore_ventola_crt(ciclo: int, valore_rpm_o_pct: str | float | None = None) -> str:
+    """Restituisce un rotore ASCII animato ('[|]', '[/]', '[-]', '[\\]') se la ventola gira, altrimenti '[·]'."""
+    if valore_rpm_o_pct is not None:
+        txt = str(valore_rpm_o_pct).strip()
+        if txt in ("", "0", "0%", "0 RPM", "N/D"):
+            return "[·]"
+    return f"[{_FAN_ROTOR_FRAMES[int(ciclo) % len(_FAN_ROTOR_FRAMES)]}]"
+
+
 def renderizza_header_telemetria(parent: tk.Widget) -> tk.Frame:
     """Crea l'intestazione CRT in stile Commodore 64 + Fallout RobCo Terminal."""
     bar = tk.Frame(parent, bg="#0e1410")

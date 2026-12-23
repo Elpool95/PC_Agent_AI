@@ -1391,8 +1391,15 @@ def test_gui_gpu_ddu_button_e_flusso(gui_app):
 
 
 def test_gui_ascii_banner_e_dashboard(gui_app):
+    from modules import ascii_ui
     app, root = gui_app
     assert not hasattr(app, "btn_ascii")
+    assert ascii_ui.mini_barra_crt(50.0, width=6) == "[███░░░]"
+    assert ascii_ui.indicatore_temp_crt(45.0, 70, 90) == "[COOL]"
+    assert ascii_ui.indicatore_temp_crt(75.0, 70, 90) == "[WARM]"
+    assert ascii_ui.indicatore_temp_crt(92.0, 70, 90) == "[HOT!]"
+    assert [ascii_ui.rotore_ventola_crt(i, "40%") for i in range(4)] == ["[|]", "[/]", "[-]", "[\\]"]
+    assert ascii_ui.rotore_ventola_crt(1, "0%") == "[·]"
 
     app.pulisci_console()
     assert app.chat_area.get("1.0", tk.END).strip() == ""
