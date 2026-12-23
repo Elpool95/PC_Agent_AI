@@ -3,8 +3,8 @@
 
 import importlib
 import psutil
-import config.settings as settings
-from modules import tools
+from config import settings
+from modules import tools, windows_events
 
 
 class _LazyModuleProxy:
@@ -434,6 +434,8 @@ class GeminiAgent:
             tools.stato_msi_mode_dispositivi,
             tools.info_versioni_sistema,
             tools.piano_energetico_attivo,
+            windows_events.tool_leggi_errori_windows,
+            windows_events.tool_diagnostica_sospensione_schermo,
             tools.stato_sicurezza_lhm,
             tools.elenca_app_avvio,
             disabilita_app_avvio,
@@ -476,6 +478,7 @@ class GeminiAgent:
             "Prima di applicare modifiche profonde su registro, driver o porte, puoi proporre di creare un punto di ripristino con gestisci_punto_ripristino('crea'). "
             "Quando l'utente segnala lag o ping alto, usa diagnostica_latenza_rete, analizza_processi_rete e gestisci_rete_gaming('stato'); "
             "quando segnala stutter/micro-stutter, usa gestisci_win_gaming_tuning('stato'), gestisci_game_mode_windows('stato') e stato_msi_mode_dispositivi. "
+            "Quando segnala errori Windows, schermate nere, crash o sospensione anomala dello schermo/PC, usa tool_leggi_errori_windows e tool_diagnostica_sospensione_schermo. "
             "Non chiudere né suggerire mai di disabilitare i processi protetti configurati (es. Riot Vanguard, Riot Client, Discord, Steam). "
             "Prima di applicare azioni mutative, chiedi sempre conferma esplicita all'utente."
         )

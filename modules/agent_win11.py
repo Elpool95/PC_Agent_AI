@@ -16,6 +16,7 @@ import psutil
 from config import settings as config
 from modules import installer, lhm_sensors, tools
 from modules.ai_agent import GeminiAgent
+from modules.event_viewer_dialog import EventViewerDialog
 from modules.settings_dialog import SettingsDialog
 from modules.tray import TRAY_WINDOW_TITLE, WM_SHOW_EXISTING, WindowsTrayIcon
 
@@ -258,6 +259,14 @@ class PCAgentGUI:
             command=lambda: self._avvia_azione_unica("mode", self.azione_bilanciato_locale)
         )
         self.btn_bilanciato.pack(side=tk.LEFT, padx=4)
+
+        self.btn_win_errors = tk.Button(
+            btn_frame, text="Win Errors", bg="#2d2d30", fg="#ffffff",
+            activebackground="#3e3e42", activeforeground="#ffffff",
+            relief=tk.FLAT, padx=10, pady=5,
+            command=self.apri_event_viewer
+        )
+        self.btn_win_errors.pack(side=tk.LEFT, padx=4)
 
         tk.Button(
             btn_frame, text="Clear", bg="#3a2626", fg="#ffffff",
@@ -1920,6 +1929,25 @@ class PCAgentGUI:
         self.root.after(0, self.aggiungi_testo, "Sistema", "\n".join(righe))
 
     # --- IMPOSTAZIONI & GEMINI API KEY ---
+
+    def apri_event_viewer(self):
+        """Apre la finestra per visualizzare gli errori di Windows e diagnosticare sospensione/crash."""
+        if getattr(self, "_event_viewer_win", None) is not None and self._event_viewer_win.winfo_exists():
+            self._event_viewer_win.lift()
+            self._event_viewer_win.focus_force()
+            return self._event_viewer_win
+        self._event_viewer_win = EventViewerDialog(self.root, on_ask_ai=self._chiedi_diagnostica_ai)
+        return self._event_viewer_win
+
+    def _chiedi_diagnostica_ai(self, prompt_testo: str) -> None:
+        """Invia un evento o report diagnostico dalla finestra Event Viewer alla chat AI principale."""
+        testo = str(prompt_testo or "").strip()
+        if not testo:
+            return
+        self.entry.delete(0, tk.END)
+        self.entry.insert(0, testo)
+        self.invia_messaggio()
+        self.root.lift()
 
     def apri_settings(self):
         """Apre la finestra modale per configurare GEMINI_API_KEY e i parametri di settings."""
