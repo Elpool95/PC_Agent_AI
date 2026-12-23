@@ -11,12 +11,13 @@ from tkinter import scrolledtext, ttk
 from config import settings as config
 from modules import windows_events
 
-_BG_DARK = "#1e1e1e"
-_BG_PANEL = "#252526"
-_BG_INPUT = "#141414"
-_FG_TEXT = "#e0e0e0"
-_FONT_UI = ("Segoe UI", 9)
-_FONT_MONO = ("Consolas", 9)
+_BG_DARK = "#0b0f0c"
+_BG_PANEL = "#0e1410"
+_BG_INPUT = "#141e17"
+_BORDER_CRT = "#2b4a33"
+_FG_TEXT = "#d4f5dc"
+_FONT_UI = ("Consolas", 8)
+_FONT_MONO = ("Consolas", 8)
 
 _ORE_MAP: dict[str, int] = {
     "1 ora": 1,
@@ -48,8 +49,8 @@ class EventViewerDialog(tk.Toplevel):
 
         self.title("Windows Event & Diagnostics — PC Agent AI")
         self.configure(bg=_BG_DARK)
-        self.geometry("980x640")
-        self.minsize(820, 520)
+        self.geometry("760x500")
+        self.minsize(660, 420)
         self.transient(parent)
 
         icon_path = os.path.join(config.BASE_DIR, "doc", "assets", "icon.ico")
@@ -76,20 +77,20 @@ class EventViewerDialog(tk.Toplevel):
             foreground=_FG_TEXT,
             fieldbackground=_BG_INPUT,
             borderwidth=0,
-            rowheight=22,
+            rowheight=19,
             font=_FONT_MONO,
         )
         style.configure(
             "WinErr.Treeview.Heading",
-            background="#2d2d30",
-            foreground="#ffffff",
+            background="#141e17",
+            foreground="#ffd54f",
             relief="flat",
-            font=("Segoe UI", 9, "bold"),
+            font=("Consolas", 8, "bold"),
         )
         style.map(
             "WinErr.Treeview",
-            background=[("selected", "#094771")],
-            foreground=[("selected", "#ffffff")],
+            background=[("selected", "#1b5e20")],
+            foreground=[("selected", "#d9f99d")],
         )
 
     def _costruisci_ui(self) -> None:
@@ -98,8 +99,16 @@ class EventViewerDialog(tk.Toplevel):
         self._costruisci_area_centrale()
 
     def _costruisci_barra_filtri(self) -> None:
-        top = tk.Frame(self, bg=_BG_PANEL, padx=10, pady=8)
-        top.pack(fill=tk.X, padx=10, pady=(10, 4))
+        top = tk.Frame(
+            self, bg=_BG_PANEL, padx=8, pady=5,
+            highlightbackground=_BORDER_CRT, highlightthickness=1,
+        )
+        top.pack(fill=tk.X, padx=8, pady=(6, 3))
+
+        row_f1 = tk.Frame(top, bg=_BG_PANEL)
+        row_f1.pack(fill=tk.X, pady=(0, 3))
+        row_f2 = tk.Frame(top, bg=_BG_PANEL)
+        row_f2.pack(fill=tk.X)
 
         self.var_registro = tk.StringVar(value="System")
         self.var_livello = tk.StringVar(value="Critical,Error")
@@ -107,55 +116,63 @@ class EventViewerDialog(tk.Toplevel):
         self.var_categoria = tk.StringVar(value="Tutti")
         self.var_cerca = tk.StringVar(value="")
 
-        self._aggiungi_combo(top, "Registro:", self.var_registro, ["System", "Application", "System + App"], 12)
+        self._aggiungi_combo(row_f1, "Registro:", self.var_registro, ["System", "Application", "System + App"], 11)
         self._aggiungi_combo(
-            top,
+            row_f1,
             "Livello:",
             self.var_livello,
             ["Critical,Error", "All", "Critical", "Error", "Warning"],
-            13,
+            12,
         )
-        self._aggiungi_combo(top, "Periodo:", self.var_periodo, list(_ORE_MAP.keys()), 9)
-        self._aggiungi_combo(top, "Focus:", self.var_categoria, list(_CAT_LABEL_TO_KEY.keys()), 20)
+        self._aggiungi_combo(row_f1, "Periodo:", self.var_periodo, list(_ORE_MAP.keys()), 8)
+        self._aggiungi_combo(row_f1, "Focus:", self.var_categoria, list(_CAT_LABEL_TO_KEY.keys()), 18)
 
-        tk.Label(top, text="Cerca:", bg=_BG_PANEL, fg="#cccccc", font=_FONT_UI).pack(side=tk.LEFT, padx=(6, 3))
+        tk.Label(row_f2, text="Cerca:", bg=_BG_PANEL, fg="#b8f2c2", font=_FONT_UI).pack(side=tk.LEFT, padx=(4, 3))
         self.entry_cerca = tk.Entry(
-            top,
+            row_f2,
             textvariable=self.var_cerca,
-            width=16,
+            width=20,
             bg=_BG_INPUT,
-            fg="#ffffff",
-            insertbackground="#ffffff",
+            fg="#d9f99d",
+            insertbackground="#4ade80",
             relief=tk.FLAT,
+            highlightbackground=_BORDER_CRT,
+            highlightthickness=1,
             font=_FONT_UI,
         )
-        self.entry_cerca.pack(side=tk.LEFT, padx=(0, 8), ipady=2)
+        self.entry_cerca.pack(side=tk.LEFT, padx=(0, 8), ipady=1)
         self.var_cerca.trace_add("write", lambda *_: self._applica_filtro_locale())
 
         self.btn_aggiorna = tk.Button(
-            top,
+            row_f2,
             text="Aggiorna",
-            bg="#2d2d30",
-            fg="#ffffff",
-            activebackground="#3e3e42",
-            activeforeground="#ffffff",
+            bg="#141e17",
+            fg="#b8f2c2",
+            activebackground="#1f3326",
+            activeforeground="#d9f99d",
+            font=("Consolas", 8, "bold"),
             relief=tk.FLAT,
-            padx=10,
-            pady=3,
+            highlightbackground=_BORDER_CRT,
+            highlightthickness=1,
+            padx=8,
+            pady=1,
             command=self.aggiorna_eventi,
         )
         self.btn_aggiorna.pack(side=tk.LEFT, padx=(0, 6))
 
         self.btn_diag_sleep = tk.Button(
-            top,
+            row_f2,
             text="Diagnostica Sospensione",
-            bg="#007acc",
-            fg="#ffffff",
-            activebackground="#005a9e",
+            bg="#1b5e20",
+            fg="#d9f99d",
+            activebackground="#2e7d32",
             activeforeground="#ffffff",
+            font=("Consolas", 8, "bold"),
             relief=tk.FLAT,
-            padx=10,
-            pady=3,
+            highlightbackground="#4ade80",
+            highlightthickness=1,
+            padx=8,
+            pady=1,
             command=self.esegui_diagnostica_sospensione,
         )
         self.btn_diag_sleep.pack(side=tk.RIGHT)
@@ -183,12 +200,12 @@ class EventViewerDialog(tk.Toplevel):
         self.tree = ttk.Treeview(tree_frame, columns=cols, show="headings", style="WinErr.Treeview")
 
         headings = [
-            ("level", "Livello", 85, tk.W),
-            ("time", "Data / Ora", 145, tk.W),
-            ("log", "Registro", 90, tk.W),
-            ("provider", "Origine (Provider)", 200, tk.W),
-            ("id", "ID", 60, tk.CENTER),
-            ("message", "Messaggio", 360, tk.W),
+            ("level", "Livello", 70, tk.W),
+            ("time", "Data / Ora", 125, tk.W),
+            ("log", "Registro", 75, tk.W),
+            ("provider", "Origine (Provider)", 155, tk.W),
+            ("id", "ID", 48, tk.CENTER),
+            ("message", "Messaggio", 250, tk.W),
         ]
         for col, title, width, anchor in headings:
             self.tree.heading(col, text=title)
@@ -239,13 +256,16 @@ class EventViewerDialog(tk.Toplevel):
         self.btn_chiudi = tk.Button(
             footer,
             text="Chiudi",
-            bg="#3a3a3d",
-            fg="#ffffff",
-            activebackground="#4c4c50",
-            activeforeground="#ffffff",
+            bg="#261616",
+            fg="#ffb74d",
+            activebackground="#3d2222",
+            activeforeground="#ffd54f",
+            font=("Consolas", 8, "bold"),
             relief=tk.FLAT,
-            padx=12,
-            pady=3,
+            highlightbackground="#4a2b2b",
+            highlightthickness=1,
+            padx=10,
+            pady=2,
             command=self.destroy,
         )
         self.btn_chiudi.pack(side=tk.RIGHT, padx=(6, 0))
@@ -253,13 +273,16 @@ class EventViewerDialog(tk.Toplevel):
         self.btn_copia = tk.Button(
             footer,
             text="Copia Dettaglio",
-            bg="#2d2d30",
-            fg="#ffffff",
-            activebackground="#3e3e42",
-            activeforeground="#ffffff",
+            bg="#141e17",
+            fg="#b8f2c2",
+            activebackground="#1f3326",
+            activeforeground="#d9f99d",
+            font=("Consolas", 8, "bold"),
             relief=tk.FLAT,
-            padx=10,
-            pady=3,
+            highlightbackground=_BORDER_CRT,
+            highlightthickness=1,
+            padx=9,
+            pady=2,
             command=self.copia_dettaglio,
         )
         self.btn_copia.pack(side=tk.RIGHT, padx=(6, 0))
@@ -268,13 +291,16 @@ class EventViewerDialog(tk.Toplevel):
             self.btn_ask_ai = tk.Button(
                 footer,
                 text="Analizza con AI",
-                bg="#2e7d32",
-                fg="#ffffff",
-                activebackground="#388e3c",
+                bg="#1b5e20",
+                fg="#d9f99d",
+                activebackground="#2e7d32",
                 activeforeground="#ffffff",
+                font=("Consolas", 8, "bold"),
                 relief=tk.FLAT,
-                padx=10,
-                pady=3,
+                highlightbackground="#4ade80",
+                highlightthickness=1,
+                padx=9,
+                pady=2,
                 command=self.chiedi_ad_ai,
             )
             self.btn_ask_ai.pack(side=tk.RIGHT)

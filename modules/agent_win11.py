@@ -147,57 +147,65 @@ class PCAgentGUI:
         tele_frame.pack(fill=tk.X, padx=8, pady=(6, 3))
 
         row1 = tk.Frame(tele_frame, bg="#0e1410")
-        row1.pack(fill=tk.X, padx=6, pady=(2, 1))
+        row1.pack(fill=tk.X, padx=6, pady=(4, 1))
 
-        self.lbl_cpu = _RichTelemetryRow(row1, text="CPU: --% | -- °C | -- W", bg="#0e1410", fg="#4ade80", font=("Consolas", 9, "bold"))
-        self.lbl_cpu.pack(side=tk.LEFT, padx=3)
+        self.lbl_cpu = _RichTelemetryRow(row1, text="CPU: --% | -- °C | -- W", bg="#0e1410", fg="#4ade80", font=("Consolas", 8, "bold"))
+        self.lbl_cpu.pack(side=tk.LEFT, padx=0)
 
         row_ram_main = tk.Frame(tele_frame, bg="#0e1410")
         row_ram_main.pack(fill=tk.X, padx=6, pady=1)
 
-        self.lbl_ram = tk.Label(row_ram_main, text="RAM: --/-- GB (--%)", bg="#0e1410", fg="#4fc3f7", font=("Consolas", 9, "bold"))
-        self.lbl_ram.pack(side=tk.LEFT, padx=3)
+        self.lbl_ram = tk.Label(row_ram_main, text="RAM: --/-- GB (--%)", bg="#0e1410", fg="#4fc3f7", font=("Consolas", 8, "bold"))
+        self.lbl_ram.pack(side=tk.LEFT, padx=0)
 
         row_ram = tk.Frame(tele_frame, bg="#0e1410")
-        row_ram.pack(fill=tk.X, padx=6, pady=(0, 1))
+        row_ram.pack(fill=tk.X, padx=6, pady=(0, 2))
 
         self.lbl_ram_banchi = tk.Label(
             row_ram, text="Banchi RAM: rilevamento in corso...", bg="#0e1410", fg="#80deea",
             font=("Consolas", 8), justify=tk.LEFT, anchor="w"
         )
-        self.lbl_ram_banchi.pack(side=tk.LEFT, fill=tk.X, padx=3)
+        self.lbl_ram_banchi.pack(side=tk.LEFT, fill=tk.X, padx=0)
+
+        tk.Frame(tele_frame, bg="#1d3022", height=1).pack(fill=tk.X, padx=6, pady=1)
 
         row2 = tk.Frame(tele_frame, bg="#0e1410")
         row2.pack(fill=tk.X, padx=6, pady=1)
+        row2.columnconfigure(0, weight=1, uniform="disk_col")
+        row2.columnconfigure(1, weight=1, uniform="disk_col")
 
         self.disk_frame = row2
         self.disk_labels = {}
         self.lbl_disk_placeholder = tk.Label(
             row2, text="Dischi: rilevamento in corso...", bg="#0e1410", fg="#ce93d8",
-            font=("Consolas", 9, "bold"), justify=tk.LEFT, anchor="w"
+            font=("Consolas", 8, "bold"), justify=tk.LEFT, anchor="w"
         )
-        self.lbl_disk_placeholder.grid(row=0, column=0, sticky="w", padx=3)
+        self.lbl_disk_placeholder.grid(row=0, column=0, sticky="w", padx=0)
+
+        tk.Frame(tele_frame, bg="#1d3022", height=1).pack(fill=tk.X, padx=6, pady=1)
 
         row3 = tk.Frame(tele_frame, bg="#0e1410")
         row3.pack(fill=tk.X, padx=6, pady=1)
 
-        self.lbl_gpu = _RichTelemetryRow(row3, text="GPU: --% | --°C | VRAM: --/-- MB | -- W", bg="#0e1410", fg="#ffb74d", font=("Consolas", 9, "bold"))
-        self.lbl_gpu.pack(side=tk.LEFT, padx=3)
+        self.lbl_gpu = _RichTelemetryRow(row3, text="GPU: --% | --°C | VRAM: --/-- MB | -- W", bg="#0e1410", fg="#ffb74d", font=("Consolas", 8, "bold"))
+        self.lbl_gpu.pack(side=tk.LEFT, padx=0)
 
         row4 = tk.Frame(tele_frame, bg="#0e1410")
         row4.pack(fill=tk.X, padx=6, pady=1)
 
-        self.lbl_net = _RichTelemetryRow(row4, text="Rete: rilevamento in corso...", bg="#0e1410", fg="#4db6ac", font=("Consolas", 9, "bold"))
-        self.lbl_net.pack(side=tk.LEFT, padx=3)
+        self.lbl_net = _RichTelemetryRow(row4, text="Rete: rilevamento in corso...", bg="#0e1410", fg="#4db6ac", font=("Consolas", 8, "bold"))
+        self.lbl_net.pack(side=tk.LEFT, padx=0)
 
         row_psu = tk.Frame(tele_frame, bg="#0e1410")
-        row_psu.pack(fill=tk.X, padx=6, pady=1)
+        row_psu.pack(fill=tk.X, padx=6, pady=(1, 2))
 
-        self.lbl_psu = _RichTelemetryRow(row_psu, text="PSU: rilevamento consumo...", bg="#0e1410", fg="#ffd54f", font=("Consolas", 9, "bold"))
-        self.lbl_psu.pack(side=tk.LEFT, padx=3)
+        self.lbl_psu = _RichTelemetryRow(row_psu, text="PSU: rilevamento consumo...", bg="#0e1410", fg="#ffd54f", font=("Consolas", 8, "bold"))
+        self.lbl_psu.pack(side=tk.LEFT, padx=0)
+
+        tk.Frame(tele_frame, bg="#1d3022", height=1).pack(fill=tk.X, padx=6, pady=1)
 
         row5 = tk.Frame(tele_frame, bg="#0e1410")
-        row5.pack(fill=tk.X, padx=6, pady=(1, 4))
+        row5.pack(fill=tk.X, padx=6, pady=(2, 4))
 
         self.gaming_grid_frame = row5
         for _col in range(3):
@@ -743,25 +751,43 @@ class PCAgentGUI:
         if badges:
             if self.lbl_gaming_status is not None:
                 self.lbl_gaming_status.grid_remove()
+            cat_accents = {
+                "fps": "#ffb74d", "dldsr": "#ffb74d", "physx": "#ffb74d", "nv_tuning": "#ffb74d",
+                "timer": "#4fc3f7", "standby": "#4fc3f7", "servizi": "#4fc3f7", "net_tuning": "#4fc3f7",
+                "hags": "#4ade80", "vbs": "#4ade80", "lhm": "#4ade80", "win_gaming": "#4ade80", "ports": "#4ade80",
+            }
             for idx, b in enumerate(badges):
                 bid = b["id"]
                 r, c = divmod(idx, 3)
-                bg_col = b.get("bg", "#202020")
+                bg_col = b.get("bg", "#141e17")
                 fg_col = b.get("fg", colore)
                 attivo = bool(b.get("attivo", bg_col == "#1a2b1d"))
                 tooltip = b.get("tooltip") or tools.GAMING_BADGE_TOOLTIPS.get(bid, "")
+                accent = cat_accents.get(bid, "#4ade80") if attivo else "#3d4a40"
+                border_col = "#2b4a33" if attivo else "#263029"
                 self.gaming_badge_meta[bid] = {
                     "bg": bg_col, "fg": fg_col, "attivo": attivo, "tooltip": tooltip
                 }
                 lbl = self.gaming_badges.get(bid)
                 if lbl is None:
-                    lbl = tk.Label(
+                    card = tk.Frame(
                         self.gaming_grid_frame,
-                        text=b["testo"], bg=bg_col, fg=fg_col,
-                        font=("Consolas", 9, "bold"), padx=8, pady=3, anchor="w",
-                        bd=1, relief=tk.SOLID, cursor="hand2",
+                        bg=bg_col,
+                        highlightbackground=border_col,
+                        highlightthickness=1,
                     )
-                    lbl.grid(row=r, column=c, sticky="ew", padx=3, pady=2)
+                    card.grid(row=r, column=c, sticky="ew", padx=2, pady=1)
+                    bar = tk.Frame(card, bg=accent, width=3)
+                    bar.pack(side=tk.LEFT, fill=tk.Y)
+                    lbl = tk.Label(
+                        card,
+                        text=b["testo"], bg=bg_col, fg=fg_col,
+                        font=("Consolas", 8, "bold"), padx=6, pady=2, anchor="w",
+                        bd=0, relief=tk.FLAT, cursor="hand2",
+                    )
+                    lbl.pack(side=tk.LEFT, fill=tk.X, expand=True)
+                    lbl._crt_card = card
+                    lbl._crt_bar = bar
                     lbl.bind("<Enter>", lambda _e, b_id=bid, w=lbl: self._on_gaming_badge_enter(b_id, w))
                     lbl.bind("<Leave>", lambda _e, b_id=bid, w=lbl: self._on_gaming_badge_leave(b_id, w))
                     lbl.bind("<Button-1>", lambda _e, b_id=bid: self._on_gaming_badge_click(b_id))
@@ -771,6 +797,10 @@ class PCAgentGUI:
                     stato_vis = (b["testo"], bg_col, fg_col)
                     if self._gaming_badge_rendered.get(bid) != stato_vis:
                         lbl.config(text=b["testo"], bg=bg_col, fg=fg_col)
+                        if getattr(lbl, "_crt_card", None) is not None:
+                            lbl._crt_card.config(bg=bg_col, highlightbackground=border_col)
+                        if getattr(lbl, "_crt_bar", None) is not None:
+                            lbl._crt_bar.config(bg=accent)
                         self._gaming_badge_rendered[bid] = stato_vis
         else:
             if self.lbl_gaming_status is not None:
@@ -779,17 +809,23 @@ class PCAgentGUI:
 
     def _on_gaming_badge_enter(self, bid: str, widget: tk.Widget):
         meta = self.gaming_badge_meta.get(bid, {})
-        hover_bg = "#243d28" if meta.get("attivo") else "#2f2f32"
+        hover_bg = "#243d28" if meta.get("attivo") else "#263029"
         try:
             widget.config(bg=hover_bg)
+            if getattr(widget, "_crt_card", None) is not None:
+                widget._crt_card.config(bg=hover_bg, highlightbackground="#4ade80")
         except Exception:
             pass
         self._mostra_tooltip_badge(bid, widget)
 
     def _on_gaming_badge_leave(self, bid: str, widget: tk.Widget):
         meta = self.gaming_badge_meta.get(bid, {})
+        base_bg = meta.get("bg", "#141e17")
+        border_col = "#2b4a33" if meta.get("attivo") else "#263029"
         try:
-            widget.config(bg=meta.get("bg", "#202020"))
+            widget.config(bg=base_bg)
+            if getattr(widget, "_crt_card", None) is not None:
+                widget._crt_card.config(bg=base_bg, highlightbackground=border_col)
         except Exception:
             pass
         self._nascondi_tooltip_badge()
@@ -802,11 +838,11 @@ class PCAgentGUI:
         try:
             tip = tk.Toplevel(self.root)
             tip.wm_overrideredirect(True)
-            tip.configure(bg="#555555")
+            tip.configure(bg="#2b4a33")
             lbl = tk.Label(
-                tip, text=testo, bg="#252526", fg="#f0f0f0",
-                font=("Segoe UI", 9), justify=tk.LEFT, wraplength=330,
-                padx=8, pady=6,
+                tip, text=f"{testo}\n[CLICK TO TOGGLE]", bg="#0e1410", fg="#d4f5dc",
+                font=("Consolas", 8), justify=tk.LEFT, wraplength=320,
+                padx=8, pady=5,
             )
             lbl.pack(padx=1, pady=1)
             tip.update_idletasks()
@@ -1457,13 +1493,13 @@ class PCAgentGUI:
                 r, c = divmod(idx, 2)
                 lbl = _RichTelemetryRow(
                     self.disk_frame, text="", bg="#0e1410", fg=colore,
-                    font=("Consolas", 9, "bold")
+                    font=("Consolas", 8, "bold")
                 )
                 if isinstance(contenuto, list):
                     lbl.set_segments(contenuto, summary_fg=colore)
                 else:
                     lbl.config(text=contenuto, fg=colore)
-                lbl.grid(row=r, column=c, sticky="w", padx=(4, 24))
+                lbl.grid(row=r, column=c, sticky="w", padx=(0, 8))
                 self.disk_labels[lettera] = lbl
         else:
             for lettera, contenuto, colore in dischi_items:

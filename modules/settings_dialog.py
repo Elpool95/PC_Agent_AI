@@ -9,9 +9,10 @@ import webbrowser
 
 from config import settings as config
 
-_BG_DARK = "#1e1e1e"
-_BG_PANEL = "#252526"
-_BG_INPUT = "#141414"
+_BG_DARK = "#0b0f0c"
+_BG_PANEL = "#0e1410"
+_BG_INPUT = "#141e17"
+_BORDER_CRT = "#2b4a33"
 
 
 class SettingsDialog(tk.Toplevel):
@@ -55,38 +56,41 @@ class SettingsDialog(tk.Toplevel):
 
         self._costruisci_ui()
         self.update_idletasks()
-        req_w = max(500, self.winfo_reqwidth())
+        req_w = max(460, self.winfo_reqwidth())
         req_h = self.winfo_reqheight()
         self.geometry(f"{req_w}x{req_h}")
-        self.minsize(470, req_h)
+        self.minsize(430, req_h)
 
     def _costruisci_ui(self):
         footer = tk.Frame(self, bg=_BG_PANEL, padx=12, pady=5)
         footer.pack(side=tk.BOTTOM, fill=tk.X)
 
         self.btn_cancel = tk.Button(
-            footer, text="Cancel", width=10, bg="#3a3a3d", fg="#ffffff",
-            activebackground="#4c4c50", activeforeground="#ffffff",
-            relief=tk.FLAT, pady=3, command=self.destroy
+            footer, text="Cancel", width=10, bg="#261616", fg="#ffb74d",
+            activebackground="#3d2222", activeforeground="#ffd54f",
+            font=("Consolas", 8, "bold"), relief=tk.FLAT,
+            highlightbackground="#4a2b2b", highlightthickness=1, pady=3, command=self.destroy
         )
         self.btn_cancel.pack(side=tk.RIGHT, padx=(8, 0))
 
         self.btn_save = tk.Button(
-            footer, text="Save", width=11, bg="#007acc", fg="#ffffff",
-            activebackground="#005a9e", activeforeground="#ffffff",
-            relief=tk.FLAT, pady=3, command=self.salva
+            footer, text="Save", width=11, bg="#1b5e20", fg="#d9f99d",
+            activebackground="#2e7d32", activeforeground="#ffffff",
+            font=("Consolas", 8, "bold"), relief=tk.FLAT,
+            highlightbackground="#4ade80", highlightthickness=1, pady=3, command=self.salva
         )
         self.btn_save.pack(side=tk.RIGHT)
 
         self.btn_reset = tk.Button(
-            footer, text="Reset Default", width=13, bg="#2d2d30", fg="#e0e0e0",
-            activebackground="#3e3e42", activeforeground="#ffffff",
-            relief=tk.FLAT, pady=3, command=self.ripristina_default
+            footer, text="Reset Default", width=13, bg="#141e17", fg="#b8f2c2",
+            activebackground="#1f3326", activeforeground="#d9f99d",
+            font=("Consolas", 8, "bold"), relief=tk.FLAT,
+            highlightbackground=_BORDER_CRT, highlightthickness=1, pady=3, command=self.ripristina_default
         )
         self.btn_reset.pack(side=tk.LEFT)
 
-        body = tk.Frame(self, bg=_BG_DARK, padx=12)
-        body.pack(fill=tk.BOTH, expand=True, pady=(8, 12))
+        body = tk.Frame(self, bg=_BG_DARK, padx=8)
+        body.pack(fill=tk.BOTH, expand=True, pady=(6, 8))
 
         self._costruisci_sezione_ai(body)
         self._costruisci_sezione_soglie(body)
@@ -100,10 +104,11 @@ class SettingsDialog(tk.Toplevel):
     def _costruisci_sezione_ai(self, body: tk.Frame) -> None:
         sec_ai = tk.LabelFrame(
             body, text=" Google Gemini AI (config\\.env) ",
-            bg=_BG_PANEL, fg="#4fc3f7", font=("Segoe UI", 9, "bold"),
-            padx=10, pady=7, bd=1, relief=tk.SOLID
+            bg=_BG_PANEL, fg="#4fc3f7", font=("Consolas", 8, "bold"),
+            padx=8, pady=4, bd=1, relief=tk.SOLID,
+            highlightbackground=_BORDER_CRT, highlightthickness=1,
         )
-        sec_ai.pack(fill=tk.X, pady=(0, 8))
+        sec_ai.pack(fill=tk.X, pady=(0, 5))
 
         stato_key = config.stato_gemini_api_key()
         testo_stato = (
@@ -111,25 +116,25 @@ class SettingsDialog(tk.Toplevel):
             if stato_key["configurata"]
             else "Stato chiave: Non configurata"
         )
-        colore_stato = "#4ec9b0" if stato_key["configurata"] else "#ffb74d"
+        colore_stato = "#4ade80" if stato_key["configurata"] else "#ffb74d"
         self.lbl_key_status = tk.Label(
             sec_ai, text=testo_stato, bg=_BG_PANEL, fg=colore_stato,
-            font=("Consolas", 9, "bold"), anchor="w"
+            font=("Consolas", 8, "bold"), anchor="w"
         )
-        self.lbl_key_status.pack(fill=tk.X, pady=(0, 4))
+        self.lbl_key_status.pack(fill=tk.X, pady=(0, 2))
 
         key_row = tk.Frame(sec_ai, bg=_BG_PANEL)
-        key_row.pack(fill=tk.X, pady=(0, 3))
+        key_row.pack(fill=tk.X, pady=(0, 2))
         tk.Label(
             key_row, text="GEMINI_API_KEY:", width=15, anchor="w",
-            bg=_BG_PANEL, fg="#e0e0e0", font=("Segoe UI", 9)
+            bg=_BG_PANEL, fg="#d4f5dc", font=("Consolas", 8)
         ).pack(side=tk.LEFT)
 
         self.entry_api_key = tk.Entry(
-            key_row, bg=_BG_INPUT, fg="#ffffff", insertbackground="#ffffff",
-            font=("Consolas", 9), relief=tk.FLAT, show="•"
+            key_row, bg=_BG_INPUT, fg="#d9f99d", insertbackground="#4ade80",
+            font=("Consolas", 8), relief=tk.FLAT, show="•"
         )
-        self.entry_api_key.pack(side=tk.LEFT, fill=tk.X, expand=True, ipady=3, padx=(0, 5))
+        self.entry_api_key.pack(side=tk.LEFT, fill=tk.X, expand=True, ipady=1, padx=(0, 4))
 
         self.btn_toggle_key = tk.Button(
             key_row, text="👁", width=3, bg="#3a3a3d", fg="#e0e0e0",
@@ -161,21 +166,22 @@ class SettingsDialog(tk.Toplevel):
         mod_row.pack(fill=tk.X)
         tk.Label(
             mod_row, text="Modello Gemini:", width=15, anchor="w",
-            bg=_BG_PANEL, fg="#e0e0e0", font=("Segoe UI", 9)
+            bg=_BG_PANEL, fg="#d4f5dc", font=("Consolas", 8)
         ).pack(side=tk.LEFT)
         ent_mod = tk.Entry(
-            mod_row, bg=_BG_INPUT, fg="#ffffff", insertbackground="#ffffff",
-            font=("Consolas", 9), relief=tk.FLAT
+            mod_row, bg=_BG_INPUT, fg="#d9f99d", insertbackground="#4ade80",
+            font=("Consolas", 8), relief=tk.FLAT
         )
         ent_mod.insert(0, str(config.GEMINI_MODEL))
-        ent_mod.pack(side=tk.LEFT, fill=tk.X, expand=True, ipady=3)
+        ent_mod.pack(side=tk.LEFT, fill=tk.X, expand=True, ipady=1)
         self.entries["GEMINI_MODEL"] = ent_mod
 
     def _costruisci_sezione_soglie(self, body: tk.Frame) -> None:
         sec_thr = tk.LabelFrame(
             body, text=" Soglie Telemetria & Gaming (config\\user_settings.json) ",
-            bg=_BG_PANEL, fg="#81c784", font=("Segoe UI", 9, "bold"),
-            padx=10, pady=7, bd=1, relief=tk.SOLID
+            bg=_BG_PANEL, fg="#4ade80", font=("Consolas", 8, "bold"),
+            padx=8, pady=4, bd=1, relief=tk.SOLID,
+            highlightbackground=_BORDER_CRT, highlightthickness=1,
         )
         sec_thr.pack(fill=tk.X)
 
@@ -188,36 +194,37 @@ class SettingsDialog(tk.Toplevel):
             r, col_pair = divmod(idx, 2)
             base_c = col_pair * 2
             tk.Label(
-                grid_frame, text=etichetta, bg=_BG_PANEL, fg="#dcdcdc",
-                font=("Segoe UI", 9), anchor="w"
-            ).grid(row=r, column=base_c, sticky="w", padx=(0, 6), pady=2)
+                grid_frame, text=etichetta, bg=_BG_PANEL, fg="#d4f5dc",
+                font=("Consolas", 8), anchor="w"
+            ).grid(row=r, column=base_c, sticky="w", padx=(0, 4), pady=1)
 
             ent = tk.Entry(
-                grid_frame, width=8, bg=_BG_INPUT, fg="#ffffff",
-                insertbackground="#ffffff", font=("Consolas", 9), relief=tk.FLAT
+                grid_frame, width=7, bg=_BG_INPUT, fg="#d9f99d",
+                insertbackground="#4ade80", font=("Consolas", 8), relief=tk.FLAT
             )
             ent.insert(0, str(getattr(config, chiave)))
-            ent.grid(row=r, column=base_c + 1, sticky="ew", padx=(0, 12 if col_pair == 0 else 0), pady=2, ipady=2)
+            ent.grid(row=r, column=base_c + 1, sticky="ew", padx=(0, 10 if col_pair == 0 else 0), pady=1, ipady=1)
             self.entries[chiave] = ent
 
         self.var_start_minimized = tk.BooleanVar(value=bool(getattr(config, "START_MINIMIZED", False)))
         self.bool_vars: dict[str, tk.BooleanVar] = {"START_MINIMIZED": self.var_start_minimized}
         tk.Checkbutton(
             sec_thr,
-            text="Avvia minimizzato nella System Tray (icona accanto all'orologio)",
+            text="Avvia minimizzato nella System Tray",
             variable=self.var_start_minimized,
-            bg=_BG_PANEL, fg="#dcdcdc", selectcolor=_BG_INPUT,
+            bg=_BG_PANEL, fg="#d4f5dc", selectcolor=_BG_INPUT,
             activebackground=_BG_PANEL, activeforeground="#ffffff",
-            font=("Segoe UI", 9), anchor="w",
-        ).pack(fill=tk.X, pady=(6, 0))
+            font=("Consolas", 8), anchor="w",
+        ).pack(fill=tk.X, pady=(4, 0))
 
     def _costruisci_sezione_gaming(self, body: tk.Frame) -> None:
         sec_gaming = tk.LabelFrame(
             body, text=" Profilo Gaming Mode ",
-            bg=_BG_PANEL, fg="#ffb74d", font=("Segoe UI", 9, "bold"),
-            padx=10, pady=6, bd=1, relief=tk.SOLID
+            bg=_BG_PANEL, fg="#ffb74d", font=("Consolas", 8, "bold"),
+            padx=8, pady=4, bd=1, relief=tk.SOLID,
+            highlightbackground=_BORDER_CRT, highlightthickness=1,
         )
-        sec_gaming.pack(fill=tk.X, pady=(8, 0))
+        sec_gaming.pack(fill=tk.X, pady=(5, 0))
 
         preset_row = tk.Frame(sec_gaming, bg=_BG_PANEL)
         preset_row.pack(fill=tk.X, pady=(0, 5))
@@ -230,12 +237,14 @@ class SettingsDialog(tk.Toplevel):
             btn = tk.Button(
                 preset_row,
                 text=nome_preset,
-                bg="#2d2d30",
-                fg="#e0e0e0",
-                activebackground="#3e3e42",
-                activeforeground="#ffffff",
-                font=("Segoe UI", 8),
+                bg="#141e17",
+                fg="#b8f2c2",
+                activebackground="#1f3326",
+                activeforeground="#d9f99d",
+                font=("Consolas", 8, "bold"),
                 relief=tk.FLAT,
+                highlightbackground=_BORDER_CRT,
+                highlightthickness=1,
                 padx=8,
                 pady=1,
                 cursor="hand2",
@@ -266,10 +275,10 @@ class SettingsDialog(tk.Toplevel):
                 gaming_grid,
                 text=testo_chk,
                 variable=var,
-                bg=_BG_PANEL, fg="#dcdcdc", selectcolor=_BG_INPUT,
+                bg=_BG_PANEL, fg="#d4f5dc", selectcolor=_BG_INPUT,
                 activebackground=_BG_PANEL, activeforeground="#ffffff",
-                font=("Segoe UI", 9), anchor="w",
-            ).grid(row=r, column=c, sticky="w", padx=(0, 8), pady=1)
+                font=("Consolas", 8), anchor="w",
+            ).grid(row=r, column=c, sticky="w", padx=(0, 6), pady=0)
 
     def _mostra_messaggio(self, testo: str, colore: str):
         self.lbl_errore.config(text=testo, fg=colore)
