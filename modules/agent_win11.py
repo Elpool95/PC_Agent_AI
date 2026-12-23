@@ -1268,7 +1268,7 @@ class PCAgentGUI:
         cpu_bar_segs = ascii_ui.mini_barra_crt_segmenti(cpu, cpu_load_col, width=6)
         cpu_temp_ind = ascii_ui.indicatore_temp_crt(cpu_temp_num, config.CPU_WARN, config.CPU_CRIT)
         cpu_segs = [
-            (f"{ascii_ui.simbolo_telemetria_crt('cpu')} CPU: {cpu}% ", cpu_load_col),
+            (f"CPU: {ascii_ui.simbolo_telemetria_crt('cpu')} {cpu}% ", cpu_load_col),
             *cpu_bar_segs,
             (" | ", ok_col),
             (f"{cpu_temp} {cpu_temp_ind}", cpu_temp_col),
@@ -1325,7 +1325,7 @@ class PCAgentGUI:
         ul_str = tools.formatta_velocita_rete(ul_bs)
         net_color = _colore_ping_telemetria(ultimo_ping_ms, ultimo_ping)
         net_segs = [
-            (f"{ascii_ui.simbolo_telemetria_crt('net')} Rete ({nome_nic}{link_str} | {rete['ip']}): ↓ {dl_str} | ↑ {ul_str} | ", "#4db6ac"),
+            (f"Rete {ascii_ui.simbolo_telemetria_crt('net')} ({nome_nic}{link_str} | {rete['ip']}): ↓ {dl_str} | ↑ {ul_str} | ", "#4db6ac"),
             (f"Ping: {ultimo_ping}", net_color),
         ]
         return net_segs, net_color

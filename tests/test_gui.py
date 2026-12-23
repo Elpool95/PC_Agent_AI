@@ -178,7 +178,8 @@ def test_gui_loop_telemetria_single_tick(gui_app):
             app._loop_telemetria()
         root.update()
 
-    assert "CPU: 22.0%" in app.lbl_cpu.cget("text")
+    assert "CPU:" in app.lbl_cpu.cget("text")
+    assert "22.0%" in app.lbl_cpu.cget("text")
     assert "RTX 3070" in app.lbl_gpu.cget("text")
     assert "Ping: 12 ms" in app.lbl_net.cget("text")
     assert "PSU:" in app.lbl_psu.cget("text")
