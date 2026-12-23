@@ -1032,3 +1032,36 @@ def test_upgrade_venv_gui_progress_e_rollback_error(tk_root, tmp_path):
     finally:
         win.destroy()
 
+
+def test_assicura_dotnet_desktop_runtime_rilevamento_e_install(tmp_path):
+    lhm_exe = tmp_path / "LibreHardwareMonitor.exe"
+    lhm_exe.write_bytes(b"MZ")
+    (tmp_path / "LibreHardwareMonitor.runtimeconfig.json").write_text(
+        json.dumps({"runtimeOptions": {"tfm": "net10.0-windows"}}),
+        encoding="utf-8",
+    )
+    assert installer._rileva_dotnet_major_da_lhm(str(lhm_exe)) == 10
+
+    # Allowlist URL Microsoft
+    assert installer._is_trusted_dotnet_url("https://builds.dotnet.microsoft.com/dotnet/Runtime/10.0.3/a.exe") is True
+    assert installer._is_trusted_dotnet_url("http://builds.dotnet.microsoft.com/a.exe") is False
+    assert installer._is_trusted_dotnet_url("https://evil.example.com/a.exe") is False
+
+    # Rilevamento da cartella ProgramFiles\dotnet\shared\Microsoft.WindowsDesktop.App\10.0.3
+    pf_dir = tmp_path / "ProgramFiles"
+    (pf_dir / "dotnet" / "shared" / "Microsoft.WindowsDesktop.App" / "10.0.3").mkdir(parents=True)
+    with patch.dict("os.environ", {"ProgramFiles": str(pf_dir)}):
+        assert installer._dotnet_desktop_runtime_installato(10) is True
+        ok, msg = installer.assicura_dotnet_desktop_runtime(10)
+        assert ok is True
+        assert "già installato" in msg
+
+    # Installazione automatica tramite winget se assente
+    with patch.object(installer, "_dotnet_desktop_runtime_installato", return_value=False), \
+         patch("shutil.which", return_value="winget.exe"), \
+         patch("subprocess.run", return_value=SimpleNamespace(returncode=0, stdout="", stderr="")) as m_run:
+        ok_w, msg_w = installer.assicura_dotnet_desktop_runtime(10)
+    assert ok_w is True
+    assert "winget" in msg_w
+    assert m_run.call_args[0][0][0] == "winget"
+

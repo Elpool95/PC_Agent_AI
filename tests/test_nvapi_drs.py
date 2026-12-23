@@ -26,6 +26,15 @@ def test_apri_pannello_nvidia_usa_app_id_uwp_verificato():
     m_startfile.assert_called_once_with(f"shell:AppsFolder\\{valid_id}")
 
 
+def test_apri_pannello_nvidia_fallback_nvidia_app():
+    with patch("modules.nvapi_drs.os.path.isfile", return_value=False), \
+         patch("modules.nvapi_drs.subprocess.check_output", return_value="com.nvidia.nvapp"), \
+         patch("modules.nvapi_drs.os.startfile", create=True) as m_startfile:
+        assert nvapi_drs.apri_pannello_nvidia() is True
+
+    m_startfile.assert_called_once_with("shell:AppsFolder\\com.nvidia.nvapp")
+
+
 def test_apri_pannello_nvidia_non_apre_documenti_se_assente_o_malformato():
     with patch("modules.nvapi_drs.os.path.isfile", return_value=False), \
          patch("modules.nvapi_drs.subprocess.check_output", return_value=""), \

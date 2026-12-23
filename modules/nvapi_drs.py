@@ -280,11 +280,13 @@ _NVIDIA_APP_ID_RE = re.compile(r"^[A-Za-z0-9._!-]{5,180}$")
 
 
 def _trova_nvcpl_app_id() -> str | None:
-    """Rileva dinamicamente l'AppUserModelId UWP del Pannello di Controllo NVIDIA tramite Get-StartApps."""
+    """Rileva dinamicamente l'AppUserModelId UWP del Pannello di Controllo NVIDIA (o NVIDIA App come fallback)."""
     ps_cmd = (
-        "Get-StartApps | Where-Object { "
-        "$_.AppID -like '*NVIDIAControlPanel*' -or $_.Name -like '*NVIDIA Control Panel*' "
-        "} | Select-Object -First 1 -ExpandProperty AppID"
+        "$apps = @(Get-StartApps '*NVIDIA*'); "
+        "$cpl = $apps | Where-Object { $_.AppID -like '*NVIDIAControlPanel*' -or $_.Name -like '*NVIDIA Control Panel*' } | Select-Object -First 1 -ExpandProperty AppID; "
+        "if ($cpl) { $cpl } else { "
+        "$apps | Where-Object { $_.AppID -eq 'com.nvidia.nvapp' -or $_.Name -like '*NVIDIA App*' } | Select-Object -First 1 -ExpandProperty AppID "
+        "}"
     )
     try:
         out = subprocess.check_output(
@@ -303,11 +305,13 @@ def _trova_nvcpl_app_id() -> str | None:
 
 
 def apri_pannello_nvidia() -> bool:
-    """Apre il Pannello di Controllo NVIDIA verificando prima l'eseguibile o l'AppID UWP reale (evita aperture a vuoto su Documenti)."""
+    """Apre il Pannello di Controllo NVIDIA (o NVIDIA App) verificando eseguibile o AppID UWP reale."""
     prog_files = os.environ.get("ProgramFiles", r"C:\Program Files")
     candidati_exe = (
         os.path.join(prog_files, "NVIDIA Corporation", "Control Panel Client", "nvcplui.exe"),
         r"C:\Program Files\NVIDIA Corporation\Control Panel Client\nvcplui.exe",
+        os.path.join(prog_files, "NVIDIA Corporation", "NVIDIA App", "CEF", "NVIDIA App.exe"),
+        r"C:\Program Files\NVIDIA Corporation\NVIDIA App\CEF\NVIDIA App.exe",
     )
     for nvcpl in dict.fromkeys(candidati_exe):
         if os.path.isfile(nvcpl):

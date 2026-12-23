@@ -75,6 +75,7 @@ PYTHON_RELEASES_API = (
 )
 PYTHON_DOWNLOADS_PAGE = "https://www.python.org/downloads/windows/"
 PYTHON_TRUSTED_HOSTS = frozenset({"www.python.org"})
+DOTNET_TRUSTED_HOSTS = frozenset({"builds.dotnet.microsoft.com", "dotnetcli.azureedge.net"})
 PYTHON_MIN_VERSION = (3, 10, 0)
 _PYTHON_REL_NAME_RE = re.compile(r"^Python (\d+\.\d+\.\d+)$")
 _PYTHON_VER_RE = re.compile(r"(\d+)\.(\d+)\.(\d+)")
@@ -1313,6 +1314,173 @@ def chiudi_libre_hardware_monitor(silenzioso: bool = False) -> tuple[bool, str]:
         return False, f"Errore durante la chiusura di LibreHardwareMonitor: {exc}"
 
 
+def _rileva_dotnet_major_da_lhm(exe_path: str, default_major: int = 10) -> int:
+    """Legge la versione major .NET richiesta da LibreHardwareMonitor.runtimeconfig.json, se presente."""
+    if not exe_path:
+        return default_major
+    cfg_path = os.path.join(os.path.dirname(exe_path), "LibreHardwareMonitor.runtimeconfig.json")
+    if not os.path.isfile(cfg_path):
+        return default_major
+    try:
+        with open(cfg_path, "r", encoding="utf-8") as f:
+            data = json.load(f)
+        ro = data.get("runtimeOptions", {}) if isinstance(data, dict) else {}
+        tfm = str(ro.get("tfm") or "")
+        m = re.search(r"net(\d+)\.", tfm)
+        if m:
+            return int(m.group(1))
+        for fw in ro.get("frameworks", []) or ([ro.get("framework")] if ro.get("framework") else []):
+            if isinstance(fw, dict) and "WindowsDesktop" in str(fw.get("name") or ""):
+                ver = str(fw.get("version") or "")
+                m_ver = re.match(r"^(\d+)\.", ver)
+                if m_ver:
+                    return int(m_ver.group(1))
+    except Exception:
+        pass
+    return default_major
+
+
+def _dotnet_desktop_runtime_installato(major: int = 10) -> bool:
+    """Verifica se .NET Desktop Runtime (es. 10.x) è già installato sul sistema."""
+    prog_files = os.environ.get("ProgramFiles", r"C:\Program Files")
+    for base_pf in dict.fromkeys((prog_files, r"C:\Program Files")):
+        shared_dir = os.path.join(base_pf, "dotnet", "shared", "Microsoft.WindowsDesktop.App")
+        if os.path.isdir(shared_dir):
+            try:
+                for entry in os.scandir(shared_dir):
+                    if entry.is_dir() and entry.name.startswith(f"{major}."):
+                        return True
+            except OSError:
+                pass
+    try:
+        res = subprocess.run(
+            ["dotnet", "--list-runtimes"],
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            timeout=6,
+            creationflags=NO_WINDOW,
+        )
+        if res.returncode == 0:
+            pattern = re.compile(rf"Microsoft\.WindowsDesktop\.App\s+{major}\.\d+\.\d+", re.IGNORECASE)
+            if pattern.search(res.stdout or ""):
+                return True
+    except (OSError, subprocess.SubprocessError):
+        pass
+    return False
+
+
+def _is_trusted_dotnet_url(url: str) -> bool:
+    """Verifica che l'URL di download .NET usi HTTPS e punti a host ufficiali Microsoft."""
+    if not isinstance(url, str) or not url.strip():
+        return False
+    try:
+        parsed = urllib.parse.urlparse(url.strip())
+    except ValueError:
+        return False
+    return parsed.scheme == "https" and (parsed.hostname or "").lower() in DOTNET_TRUSTED_HOSTS
+
+
+def _scarica_e_installa_dotnet_da_microsoft(major: int = 10, log_cb=None) -> tuple[bool, str]:
+    """Scarica e installa silenziosamente .NET Desktop Runtime dal feed ufficiale Microsoft."""
+    meta_url = f"https://builds.dotnet.microsoft.com/dotnet/release-metadata/{major}.0/releases.json"
+    if not _is_trusted_dotnet_url(meta_url):
+        return False, "URL metadata .NET non valido."
+    try:
+        req = urllib.request.Request(meta_url, headers={"User-Agent": f"PC_Agent_AI/{APP_VERSION}"})
+        with urllib.request.urlopen(req, timeout=HTTP_TIMEOUT_SEC) as resp:  # nosec B310
+            meta = json.loads(resp.read(4 * 1024 * 1024).decode("utf-8", errors="ignore"))
+    except Exception as exc:
+        return False, f"Impossibile interrogare il feed Microsoft .NET {major}.0: {exc}"
+
+    arch = "arm64" if os.environ.get("PROCESSOR_ARCHITECTURE", "").strip().upper() == "ARM64" else "x64"
+    dl_url = ""
+    for rel in meta.get("releases", []) if isinstance(meta, dict) else []:
+        if not isinstance(rel, dict):
+            continue
+        wd = rel.get("windowsdesktop") or {}
+        for fitem in wd.get("files", []) if isinstance(wd, dict) else []:
+            if not isinstance(fitem, dict):
+                continue
+            if fitem.get("rid") == f"win-{arch}" and str(fitem.get("name", "")).endswith(".exe"):
+                dl_url = str(fitem.get("url") or "").strip()
+                break
+        if dl_url:
+            break
+
+    if not dl_url or not _is_trusted_dotnet_url(dl_url):
+        return False, f"Installer .NET Desktop Runtime {major}.0 ({arch}) non trovato."
+
+    if log_cb:
+        log_cb(f"Download .NET Desktop Runtime {major}.0 ({arch}) da Microsoft...")
+    tmp_exe = os.path.join(tempfile.gettempdir(), f"windowsdesktop-runtime-{major}-{arch}.exe")
+    try:
+        req_dl = urllib.request.Request(dl_url, headers={"User-Agent": f"PC_Agent_AI/{APP_VERSION}"})
+        with urllib.request.urlopen(req_dl, timeout=LHM_DOWNLOAD_TIMEOUT_SEC) as resp:  # nosec B310
+            with open(tmp_exe, "wb") as out_f:
+                shutil.copyfileobj(resp, out_f)
+        if log_cb:
+            log_cb(f"Installazione silenziosa .NET Desktop Runtime {major}.0 in corso...")
+        proc = subprocess.run(
+            [tmp_exe, "/install", "/quiet", "/norestart"],
+            capture_output=True,
+            text=True,
+            timeout=180,
+            creationflags=NO_WINDOW,
+        )
+        if proc.returncode in (0, 3010):
+            return True, f".NET Desktop Runtime {major}.0 installato correttamente."
+        return False, f"Installer .NET terminato con codice {proc.returncode}."
+    except Exception as exc:
+        return False, f"Errore installazione .NET Desktop Runtime {major}.0: {exc}"
+    finally:
+        try:
+            if os.path.isfile(tmp_exe):
+                os.remove(tmp_exe)
+        except OSError:
+            pass
+
+
+def assicura_dotnet_desktop_runtime(major: int = 10, log_cb=None) -> tuple[bool, str]:
+    """Verifica e installa automaticamente .NET Desktop Runtime se mancante (winget + fallback Microsoft)."""
+    if _dotnet_desktop_runtime_installato(major):
+        return True, f".NET Desktop Runtime {major}.x già installato."
+
+    if log_cb:
+        log_cb(f".NET Desktop Runtime {major}.x non rilevato: avvio installazione automatica...")
+
+    if shutil.which("winget"):
+        try:
+            res = subprocess.run(
+                [
+                    "winget",
+                    "install",
+                    "-e",
+                    "--id",
+                    f"Microsoft.DotNet.DesktopRuntime.{major}",
+                    "--accept-package-agreements",
+                    "--accept-source-agreements",
+                    "--silent",
+                ],
+                capture_output=True,
+                text=True,
+                encoding="utf-8",
+                errors="replace",
+                timeout=180,
+                creationflags=NO_WINDOW,
+            )
+            if res.returncode == 0 or _dotnet_desktop_runtime_installato(major):
+                msg = f".NET Desktop Runtime {major}.x installato tramite winget."
+                if log_cb:
+                    log_cb(msg)
+                return True, msg
+        except (OSError, subprocess.SubprocessError):
+            pass
+
+    return _scarica_e_installa_dotnet_da_microsoft(major=major, log_cb=log_cb)
+
+
 def step_verifica_lhm(base_dir: str = BASE_DIR, log_cb=None, progress_cb=None) -> tuple[str, str]:
     """Verifica se LibreHardwareMonitor è installato, altrimenti lo scarica, configura 127.0.0.1:8085 e registra l'avvio automatico.
 
@@ -1323,6 +1491,10 @@ def step_verifica_lhm(base_dir: str = BASE_DIR, log_cb=None, progress_cb=None) -
     trovato = trova_libre_hardware_monitor(base_dir=base_dir)
     if trovato:
         if os.path.isfile(trovato):
+            dotnet_major = _rileva_dotnet_major_da_lhm(trovato)
+            ok_dn, msg_dn = assicura_dotnet_desktop_runtime(major=dotnet_major, log_cb=log_cb)
+            if log_cb and not ok_dn:
+                log_cb(f"Avviso .NET Desktop Runtime: {msg_dn}")
             if _percorso_lhm_configurabile(trovato, base_dir) and not _lhm_processo_attivo():
                 ok_cfg, cfg_msg = configura_lhm_config(trovato)
                 if ok_cfg and log_cb:
@@ -1347,6 +1519,11 @@ def step_verifica_lhm(base_dir: str = BASE_DIR, log_cb=None, progress_cb=None) -
         if log_cb:
             log_cb(msg)
         if res.get("path"):
+            if os.path.isfile(res["path"]):
+                dotnet_major = _rileva_dotnet_major_da_lhm(res["path"])
+                ok_dn, msg_dn = assicura_dotnet_desktop_runtime(major=dotnet_major, log_cb=log_cb)
+                if log_cb and not ok_dn:
+                    log_cb(f"Avviso .NET Desktop Runtime: {msg_dn}")
             ok_cfg, cfg_msg = configura_lhm_config(res["path"])
             if log_cb:
                 log_cb(cfg_msg if ok_cfg else f"Avviso configurazione LHM: {cfg_msg}")
