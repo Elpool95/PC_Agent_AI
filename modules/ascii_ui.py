@@ -4,6 +4,7 @@
 """Componenti ASCII / Code-Particle in stile Commodore 64 + Fallout RobCo Terminal."""
 
 import tkinter as tk
+from tkinter import ttk
 
 # Ritratto ASCII ad alta densità (16 righe, Consolas 8) ispirato al profilo cybernetico
 # che si dissolve a sinistra in frammenti di codice e token C64/RobCo.
@@ -319,3 +320,50 @@ def renderizza_banner_ascii(
     text_widget.insert(tk.END, "\n")
     text_widget.see(tk.END)
     text_widget.config(state=prev_state)
+
+
+def configura_stile_scrollbar_crt(widget: tk.Misc) -> ttk.Style:
+    """Configura lo stile scuro RobCo/C64 CRT per le scrollbar ttk (Vertical e Horizontal)."""
+    style = ttk.Style(widget)
+    try:
+        style.theme_use("clam")
+    except tk.TclError:
+        pass
+    for orient in ("Vertical", "Horizontal"):
+        style_name = f"WinErr.{orient}.TScrollbar"
+        style.configure(
+            style_name,
+            background="#141e17",
+            troughcolor="#0b0f0c",
+            bordercolor="#2b4a33",
+            lightcolor="#2b4a33",
+            darkcolor="#0b0f0c",
+            arrowcolor="#4ade80",
+        )
+        style.map(
+            style_name,
+            background=[("active", "#1f3326"), ("pressed", "#243d28")],
+            arrowcolor=[("active", "#d9f99d")],
+        )
+    return style
+
+
+def crea_scrolled_text_crt(
+    parent: tk.Misc,
+    *,
+    border: bool = True,
+    **text_kwargs,
+) -> tuple[tk.Frame, tk.Text, ttk.Scrollbar]:
+    """Crea un widget Text con scrollbar ttk verticale in stile CRT scuro."""
+    configura_stile_scrollbar_crt(parent)
+    bg_col = text_kwargs.get("bg", "#0e1410")
+    frame_kw: dict = {"bg": bg_col}
+    if border:
+        frame_kw.update({"highlightbackground": "#2b4a33", "highlightthickness": 1})
+    container = tk.Frame(parent, **frame_kw)
+    vbar = ttk.Scrollbar(container, orient=tk.VERTICAL, style="WinErr.Vertical.TScrollbar")
+    txt = tk.Text(container, **text_kwargs, yscrollcommand=vbar.set)
+    vbar.configure(command=txt.yview)
+    vbar.pack(side=tk.RIGHT, fill=tk.Y)
+    txt.pack(side=tk.LEFT, fill=tk.BOTH, expand=True)
+    return container, txt, vbar

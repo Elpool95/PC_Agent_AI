@@ -6,10 +6,10 @@
 import os
 import threading
 import tkinter as tk
-from tkinter import scrolledtext, ttk
+from tkinter import ttk
 
 from config import settings as config
-from modules import windows_events
+from modules import ascii_ui, windows_events
 
 _BG_DARK = "#0b0f0c"
 _BG_PANEL = "#0e1410"
@@ -66,11 +66,7 @@ class EventViewerDialog(tk.Toplevel):
             self.aggiorna_eventi()
 
     def _configura_stile_ttk(self) -> None:
-        style = ttk.Style(self)
-        try:
-            style.theme_use("clam")
-        except tk.TclError:
-            pass
+        style = ascii_ui.configura_stile_scrollbar_crt(self)
         style.configure(
             "WinErr.Treeview",
             background=_BG_INPUT,
@@ -111,14 +107,6 @@ class EventViewerDialog(tk.Toplevel):
             selectbackground=[("readonly", "#1b5e20")],
             selectforeground=[("readonly", "#d9f99d")],
         )
-        for orient in ("Vertical", "Horizontal"):
-            style.configure(
-                f"WinErr.{orient}.TScrollbar",
-                background="#141e17",
-                troughcolor=_BG_DARK,
-                bordercolor=_BORDER_CRT,
-                arrowcolor="#4ade80",
-            )
 
     def _costruisci_ui(self) -> None:
         self._costruisci_barra_filtri()
@@ -266,8 +254,9 @@ class EventViewerDialog(tk.Toplevel):
             paned, bg=_BG_PANEL,
             highlightbackground=_BORDER_CRT, highlightthickness=1,
         )
-        self.txt_dettaglio = scrolledtext.ScrolledText(
+        detail_inner, self.txt_dettaglio, self._detail_vbar = ascii_ui.crea_scrolled_text_crt(
             detail_frame,
+            border=False,
             height=9,
             wrap=tk.WORD,
             bg=_BG_INPUT,
@@ -278,7 +267,7 @@ class EventViewerDialog(tk.Toplevel):
             padx=8,
             pady=8,
         )
-        self.txt_dettaglio.pack(fill=tk.BOTH, expand=True)
+        detail_inner.pack(fill=tk.BOTH, expand=True)
 
         paned.add(tree_frame, minsize=210)
         paned.add(detail_frame, minsize=140)

@@ -246,6 +246,7 @@ def test_gui_win_errors_button_integration(tk_root):
         assert int(dlg1.btn_aggiorna.grid_info()["columnspan"]) == 2
         assert int(dlg1.btn_diag_sleep.grid_info()["row"]) == 1
         assert int(dlg1.btn_diag_sleep.grid_info()["columnspan"]) == 2
+        assert dlg1._detail_vbar.cget("style") == "WinErr.Vertical.TScrollbar"
         dlg2 = app.apri_event_viewer()
         assert dlg1 is dlg2
         dlg1.destroy()

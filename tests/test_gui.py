@@ -59,6 +59,7 @@ def test_gui_usability_labels_and_bottom_anchor(gui_app):
     assert int(app.btn_winget.grid_info()["columnspan"]) == 2
     assert int(app.btn_admin.grid_info()["columnspan"]) == 2
     assert int(app.btn_settings.grid_info()["columnspan"]) == 1
+    assert app._chat_scrollbar.cget("style") == "WinErr.Vertical.TScrollbar"
     assert app.lbl_footer.master.pack_info()["side"] == "bottom"
     assert app.entry.master.pack_info()["side"] == "bottom"
 

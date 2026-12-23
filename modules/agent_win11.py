@@ -11,7 +11,7 @@ import sys
 import threading
 import time
 import tkinter as tk
-from tkinter import messagebox, scrolledtext
+from tkinter import messagebox
 import webbrowser
 import psutil
 from config import settings as config
@@ -445,12 +445,20 @@ class PCAgentGUI:
         self.send_btn.pack(side=tk.RIGHT)
 
         # --- AREA CHAT ---
-        self.chat_area = scrolledtext.ScrolledText(
-            root, height=9, wrap=tk.WORD, bg="#0e1410", fg="#d4f5dc",
-            font=("Consolas", 9), state=tk.DISABLED, relief=tk.FLAT,
-            highlightbackground="#2b4a33", highlightthickness=1, padx=8, pady=6
+        chat_container, self.chat_area, self._chat_scrollbar = ascii_ui.crea_scrolled_text_crt(
+            root,
+            border=True,
+            height=9,
+            wrap=tk.WORD,
+            bg="#0e1410",
+            fg="#d4f5dc",
+            font=("Consolas", 9),
+            state=tk.DISABLED,
+            relief=tk.FLAT,
+            padx=8,
+            pady=6,
         )
-        self.chat_area.pack(fill=tk.BOTH, expand=True, padx=8, pady=3)
+        chat_container.pack(fill=tk.BOTH, expand=True, padx=8, pady=3)
         self.chat_area.tag_config("utente", foreground="#4fc3f7", font=("Consolas", 9, "bold"))
         self.chat_area.tag_config("agent", foreground="#4ade80", font=("Consolas", 9, "bold"))
         self.chat_area.tag_config("locale", foreground="#ffb74d", font=("Consolas", 9, "bold"))
