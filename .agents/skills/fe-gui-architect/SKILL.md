@@ -2,51 +2,50 @@
 name: fe-gui-architect
 description: >-
   Guida alla progettazione, ottimizzazione e aggiunta di interfacce grafiche
-  Tkinter (pulsanti, badge telemetria, dialog modali) in PC Agent AI. Usare quando
-  si aggiungono nuovi pulsanti, finestre modali o componenti FE in modules/agent_win11.py.
+  Tkinter in stile RobCo/C64 CRT (pulsanti compatti, quadranti telemetria, dialog
+  modali) in PC Agent AI. Usare quando si aggiungono nuovi pulsanti, finestre
+  modali o componenti FE in modules/agent_win11.py.
 ---
 
 > **PC Agent AI — Workspace Skill** | **Categoria:** Frontend & Tkinter GUI | **Versione:** 1.0.0 | **Autore:** Elpool95
 
 ---
 
-# Frontend & Tkinter GUI Architect
+# Frontend & Tkinter GUI Architect (RobCo / C64 CRT)
 
-Workflow standard per aggiungere o ottimizzare interfacce grafiche in `PC_Agent_AI` mantenendo reattività, coerenza visiva, modularità e compatibilità con i test GUI.
+Workflow standard per aggiungere o ottimizzare interfacce grafiche in `PC_Agent_AI` mantenendo lo stile compatto **Commodore 64 + Fallout (RobCo / Pip-Boy CRT)**, reattività e compatibilità con i test GUI.
 
-## 1. Architettura e Modularità
+## 1. Architettura e Dimensioni Compatte
 
-- **Finestra principale**: `PCAgentGUI` in `modules/agent_win11.py`.
-- **Nuove finestre modali / dialog**: creare un modulo dedicato in `modules/` (es. `modules/settings_dialog.py`, `modules/event_viewer_dialog.py`) ereditando da `tk.Toplevel`, impostando `self.transient(parent)` e l'icona `doc/assets/icon.ico`.
-- **Separazione responsabilità**: nessuna logica OS/registro/subprocess nella GUI; richiamare solo funzioni esposte in `modules/tools.py` o moduli dedicati.
+- **Finestra principale**: `PCAgentGUI` (`740x560`, `minsize 680x500`) in `modules/agent_win11.py`.
+- **Finestre modali**: moduli dedicati in `modules/` (`settings_dialog.py` da `460px+`, `event_viewer_dialog.py` `760x500` / `minsize 660x420`) con `tk.Toplevel`, `self.transient(parent)` e `doc/assets/icon.ico`.
+- **Separazione responsabilità**: nessuna logica OS/registro/subprocess nella GUI; richiamare solo `modules/tools.py` o `modules/ascii_ui.py` per i micro-widget CRT.
 
-## 2. Regole di Layout e Tema Scuro
+## 2. Palette RobCo / C64 CRT & Tipografia
 
-- **Ancoraggio critico**: `footer_frame` e `input_frame` devono essere impacchettati con `side=tk.BOTTOM` **prima** di `chat_area` (`expand=True`), così non vengono mai tagliati a `820x620` o `900x760`.
-- **Palette ufficiale**:
-  - Sfondo principale: `#1e1e1e` | Pannelli/header: `#252526` | Input/console/Treeview: `#141414`
-  - Pulsanti standard: `#2d2d30` (`activebackground="#3e3e42"`, `relief=tk.FLAT`)
-  - Stati: attivo/OK `#2e7d32` / `#81c784`, warning `#ffb74d`, critico `#ff5252`, info `#4fc3f7`
-- **Etichette pulsanti**: brevi in inglese (2–3 parole, es. `Win Errors`, `GPU DDU`); preservare l'ordine dei primi 6 pulsanti in `btn_frame` (`Top Process` .. `Balance Mode`) verificato da `tests/test_gui.py`.
+- **Sfondo & Bordi**: root `#0b0f0c`, pannelli/console `#0e1410`, input/pulsanti `#141e17`, bordi fosforo `highlightbackground="#2b4a33"`, `highlightthickness=1`, separatori `1px` `#1d3022`.
+- **Font uniforme**: `Consolas 8` (`bold` per intestazioni e valori chiave), `Consolas 9` per console chat e input.
+- **Colori semantici**: Pip-Boy green `#4ade80` / `#d9f99d`, C64 cyan `#4fc3f7`, Vault-Tec amber/gold `#ffb74d` / `#ffd54f`, critico `#ff5252`, azione primaria `#1b5e20`, chiusura/cancel `#261616`.
+- **Ancoraggio critico**: `footer_frame` e `input_frame` impacchettati con `side=tk.BOTTOM` **prima** di `chat_area` (`expand=True`).
 
-## 3. Reattività, Threading e Sicurezza (HITL)
+## 3. Pulsanti, Quadranti & Indicatori Live
 
-1. **Zero blocchi sul thread UI**: eseguire qualsiasi scansione o comando di sistema dentro `threading.Thread(..., daemon=True)` o tramite `self._avvia_azione_unica("chiave", fn)`.
-2. **Aggiornamenti thread-safe**: aggiornare i widget solo sul thread principale con `self.root.after(0, ...)` (verificando `winfo_exists()` nelle finestre modali).
-3. **Conferma utente (HITL)**: per azioni mutative avviate dalla GUI usare sempre `self._chiedi_conferma_utente(titolo, prompt)` (già thread-safe).
+- **Pulsanti rapidi**: su 2 righe compatte (`padx=7, pady=2`) in `btn_frame`; preservare sempre l'ordine dei primi 6 pulsanti (`Top Process` .. `Balance Mode`) verificato da `tests/test_gui.py`.
+- **Quadranti Gaming**: card con bordo `#2b4a33`/`#263029` e barra laterale `3px` per categoria (Ambra GPU, Ciano Timer/RAM/Rete, Verde Windows/HW) + tooltip CRT `[CLICK TO TOGGLE]`.
+- **Effetti telemetria (`modules/ascii_ui.py`)**:
+  - Percentuali (CPU, RAM, GPU, PSU): `mini_barra_crt()` → `[███░░░]`.
+  - Temperature (CPU, GPU): `indicatore_temp_crt()` → `[COOL]` / `[WARM]` / `[HOT!]`.
+  - Ventole (CPU, GPU): `rotore_ventola_crt()` → `[|]`, `[/]`, `[-]`, `[\]` (o `[·]` se ferme).
 
-## 4. Verifica Obbligatoria
+## 4. Reattività, Sicurezza HITL & Verifica
 
-1. Compilazione statica dei file modificati:
-   ```bash
-   python -m py_compile modules/agent_win11.py
-   ```
-2. Test GUI headless/offscreen e suite completa (`config/pytest.ini`):
-   ```bash
-   python -m pytest -c config/pytest.ini --rootdir=. tests/test_gui.py -v --no-cov
-   python -m pytest -c config/pytest.ini --rootdir=.
-   ```
-3. Applicare la checklist della skill `usability-test` per contrasto, troncamenti e chiusura pulita.
+- Eseguire query/comandi in `threading.Thread(..., daemon=True)` o `_avvia_azione_unica()`, aggiornare la UI con `self.root.after(0, ...)` e chiedere conferma con `_chiedi_conferma_utente()`.
+- Verifica obbligatoria dopo ogni modifica FE:
+  ```bash
+  python -m py_compile modules/agent_win11.py modules/ascii_ui.py modules/settings_dialog.py modules/event_viewer_dialog.py
+  python -m pytest -c config/pytest.ini --rootdir=. tests/test_gui.py -v --no-cov
+  python -m pytest -c config/pytest.ini --rootdir=.
+  ```
 
 ---
 
