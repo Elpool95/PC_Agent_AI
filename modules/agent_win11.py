@@ -268,6 +268,14 @@ class PCAgentGUI:
         )
         self.btn_win_errors.pack(side=tk.LEFT, padx=4)
 
+        self.btn_gpu_ddu = tk.Button(
+            btn_frame, text="GPU DDU", bg="#2d2d30", fg="#ffffff",
+            activebackground="#3e3e42", activeforeground="#ffffff",
+            relief=tk.FLAT, padx=10, pady=5,
+            command=lambda: self._avvia_azione_unica("gpu_ddu", self.azione_gpu_ddu_locale)
+        )
+        self.btn_gpu_ddu.pack(side=tk.LEFT, padx=4)
+
         tk.Button(
             btn_frame, text="Clear", bg="#3a2626", fg="#ffffff",
             activebackground="#5a3434", activeforeground="#ffffff",
@@ -1929,6 +1937,47 @@ class PCAgentGUI:
         self.root.after(0, self.aggiungi_testo, "Sistema", "\n".join(righe))
 
     # --- IMPOSTAZIONI & GEMINI API KEY ---
+
+    def azione_gpu_ddu_locale(self):
+        """Scansiona Driver Store GPU / cache shader / blocco Windows Update e avvia la pulizia DDU nativa previa conferma."""
+        scan = tools.scansiona_driver_gpu_store()
+        riepilogo = scan.get("riepilogo") or "Scansione driver GPU completata."
+        self.root.after(0, self.aggiungi_testo, "Sistema", f"{riepilogo}\n")
+
+        vecchi = scan.get("pacchetti_vecchi") or []
+        cache_mb = (scan.get("cache_shader") or {}).get("totale_mb", 0.0)
+        wu_attivo = bool((scan.get("blocco_wu") or {}).get("attivo", False))
+
+        if not vecchi and cache_mb <= 0 and wu_attivo:
+            self.root.after(
+                0,
+                self.aggiungi_testo,
+                "Sistema",
+                "Driver Store GPU già pulito e blocco Windows Update attivo ●.\n",
+            )
+            return
+
+        nomi_vecchi = ", ".join(v.get("published_name", "") for v in vecchi[:8])
+        if len(vecchi) > 8:
+            nomi_vecchi += f" (+{len(vecchi) - 8})"
+        prompt = (
+            "Pulizia DDU nativa GPU:\n\n"
+            f"- Pacchetti driver GPU vecchi/inutilizzati: {len(vecchi)}"
+            + (f" ({nomi_vecchi})" if nomi_vecchi else "")
+            + f"\n- Cache shader GPU da pulire: {cache_mb} MB"
+            + (
+                "\n- Blocco driver Windows Update: verrà ATTIVATO (impedisce sovrascritture future)"
+                if not wu_attivo
+                else "\n- Blocco driver Windows Update: già attivo"
+            )
+            + "\n\nIl driver GPU attualmente in uso NON verrà toccato.\nProcedere con la pulizia?"
+        )
+        if not self._chiedi_conferma_utente("GPU DDU — Pulizia driver vecchi", prompt):
+            self.root.after(0, self.aggiungi_testo, "Sistema", "Pulizia GPU DDU annullata dall'utente.\n")
+            return
+
+        res = tools.pulisci_driver_vecchi_gpu(modalita="solo_vecchi", includi_cache_shader=True, blocca_wu=True)
+        self.root.after(0, self.aggiungi_testo, "Sistema", f"{res.get('messaggio', 'Pulizia completata.')}\n")
 
     def apri_event_viewer(self):
         """Apre la finestra per visualizzare gli errori di Windows e diagnosticare sospensione/crash."""

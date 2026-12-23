@@ -1365,3 +1365,28 @@ def test_gui_startup_storage_avanzato_hw_audit_e_restore_point(gui_app):
     assert "Punto Ripristino Pre-Gaming OK" in app.chat_area.get("1.0", tk.END)
 
 
+def test_gui_gpu_ddu_button_e_flusso(gui_app):
+    app, root = gui_app
+    assert app.btn_gpu_ddu.cget("text") == "GPU DDU"
+
+    app.pulisci_console()
+    fake_scan = {
+        "ok": True,
+        "pacchetti_vecchi": [{"published_name": "oem18.inf"}],
+        "cache_shader": {"totale_mb": 45.2},
+        "blocco_wu": {"attivo": False},
+        "riepilogo": "Driver Store Display: 2 pacchetti (1 vecchio: oem18.inf).",
+    }
+    with patch("modules.tools.scansiona_driver_gpu_store", return_value=fake_scan), \
+         patch.object(app, "_chiedi_conferma_utente", return_value=True) as m_conf, \
+         patch("modules.tools.pulisci_driver_vecchi_gpu", return_value={"ok": True, "messaggio": "Pulizia GPU DDU OK"}) as m_clean:
+        app.azione_gpu_ddu_locale()
+        root.update()
+
+    m_conf.assert_called_once()
+    m_clean.assert_called_once_with(modalita="solo_vecchi", includi_cache_shader=True, blocca_wu=True)
+    txt = app.chat_area.get("1.0", tk.END)
+    assert "oem18.inf" in txt
+    assert "Pulizia GPU DDU OK" in txt
+
+
