@@ -15,7 +15,7 @@ from tkinter import messagebox, scrolledtext
 import webbrowser
 import psutil
 from config import settings as config
-from modules import ascii_ui, installer, lhm_sensors, tools
+from modules import ascii_ui, gui_actions, installer, lhm_sensors, tools
 from modules.ai_agent import GeminiAgent
 from modules.event_viewer_dialog import EventViewerDialog
 from modules.settings_dialog import SettingsDialog
@@ -283,6 +283,13 @@ class PCAgentGUI:
         )
         self.btn_gpu_ddu.pack(side=tk.LEFT, padx=(0, 4))
         self._collega_animazione_tasto(self.btn_gpu_ddu)
+
+        self.btn_winget = tk.Button(
+            btn_row2, text="Winget", **btn_style,
+            command=lambda: self._avvia_azione_unica("winget", self.azione_winget_locale)
+        )
+        self.btn_winget.pack(side=tk.LEFT, padx=(0, 4))
+        self._collega_animazione_tasto(self.btn_winget)
 
         self.lbl_cmd_status = tk.Label(
             btn_row2, text="[ROBCO-C64 // READY]", bg="#0e1410", fg="#4a7054",
@@ -1739,117 +1746,14 @@ class PCAgentGUI:
     # --- AZIONI LOCALI ---
 
     def azione_stato_locale(self):
-        sys_info = tools.analizza_sistema(limite=10)
-        righe = [
-            f"Stato istantaneo — CPU: {sys_info.get('cpu_percent', 0)}% | "
-            f"RAM: {sys_info.get('ram_usata_gb', 0)}/{sys_info.get('ram_totale_gb', 0)} GB ({sys_info.get('ram_percent', 0)}%)",
-            f"Top {len(sys_info['top_processi_cpu'])} processi CPU (con processo padre):"
-        ]
-        for p in sys_info['top_processi_cpu']:
-            padre = f"  ← {p['parent']}" if p.get('parent') else ""
-            ram_s = f" | {p['ram_mb']} MB" if 'ram_mb' in p else ""
-            righe.append(f"  - {p['name']} (PID {p['pid']}): {p['cpu_percent']}%{ram_s}{padre}")
-
-        righe.append(f"Top {len(sys_info['top_processi_ram'])} processi RAM (con processo padre):")
-        for p in sys_info['top_processi_ram']:
-            padre = f"  ← {p['parent']}" if p.get('parent') else ""
-            cpu_s = f" | CPU {p['cpu_percent']}%" if 'cpu_percent' in p else ""
-            righe.append(f"  - {p['name']} (PID {p['pid']}): {p['ram_mb']} MB{cpu_s}{padre}")
-
-        if sys_info.get('top_app_ram'):
-            righe.append("Totale aggregato per applicazione (Top 5 RAM):")
-            for a in sys_info['top_app_ram']:
-                righe.append(f"  - {a['name']} ({a['istanze']} proc.): {a['ram_mb']} MB | CPU {a['cpu_percent']}%")
-
-        righe.append("")
-        self.root.after(0, self.aggiungi_testo, "Sistema", "\n".join(righe))
+        gui_actions.azione_stato_locale(self)
 
     def azione_dischi_locale(self):
-        dischi = tools.monitora_archiviazione()
-        salute_map = tools.stato_salute_dischi(self.dischi_info_hw or None)
-        righe = ["Stato partizioni, salute S.M.A.R.T. e temperature:"]
-        for d in dischi:
-            lettera = str(d["unita"])[0].upper() if d.get("unita") else ""
-            s = salute_map.get(lettera, {})
-            avviso = "  [SPAZIO CRITICO]" if d['percent'] >= config.DISK_CRIT else ""
-            mod_str = f" [{s['modello']} | {s['tipo']} {s['bus']}]" if s.get("modello") else ""
-            righe.append(
-                f"  - {d['unita']}{mod_str}  Usati: {d['usati_gb']}/{d['totali_gb']} GB ({d['percent']}%) | Liberi: {d['liberi_gb']} GB{avviso}"
-            )
-            if s:
-                dettagli = [f"Salute: {s.get('etichetta', 'N/D')}", f"Temp: {s.get('temperatura_c', 'N/D')}"]
-                if s.get("power_on_hours") is not None:
-                    dettagli.append(f"Ore: {s['power_on_hours']} h")
-                if s.get("data_written_gb") is not None:
-                    gb_w = s["data_written_gb"]
-                    dettagli.append(f"Scritture: {gb_w / 1024:.1f} TB" if gb_w >= 1024 else f"Scritture: {gb_w:.0f} GB")
-                righe.append("    " + " | ".join(dettagli))
-        cache_c = tools.analizza_cache_pulibili_c()
-        if getattr(tools.analizza_spazio_disco, "__module__", "") == "modules.tools":
-            pre_mb = {c["percorso"]: c["mb"] for c in cache_c.get("cartelle", []) if "percorso" in c and "mb" in c}
-            analisi_c = tools.analizza_spazio_disco("C:", cache_mb=pre_mb)
-        else:
-            analisi_c = tools.analizza_spazio_disco("C:")
-        if analisi_c["cartelle_analizzate"]:
-            righe.append("Principali cartelle/cache su C::")
-            for c in analisi_c["cartelle_analizzate"]:
-                righe.append(f"  - {c['cartella']}: {c['mb']} MB ({c['percorso']})")
-        if cache_c.get("cartelle"):
-            righe.append(f"Cache pulibili in sicurezza su C: (totale ~{cache_c['totale_mb']} MB):")
-            for item in cache_c["cartelle"]:
-                if item["mb"] > 0:
-                    righe.append(f"  - {item['nome']}: {item['mb']} MB ({item['percorso']})")
-        storage_adv = tools.analizza_storage_avanzato()
-        voci_adv = [c for c in storage_adv.get("cartelle", []) if c.get("mb", 0) > 0]
-        if voci_adv:
-            righe.append(
-                f"Cache avanzate opt-in (totale ~{storage_adv.get('totale_mb', 0)} MB; WinSxS pulibile via Agent AI):"
-            )
-            for item in voci_adv:
-                righe.append(f"  - {item['nome']}: {item['mb']} MB ({item['percorso']})")
-        consigli_opt = []
-        for d in dischi:
-            lettera = str(d["unita"])[0].upper() if d.get("unita") else ""
-            s = salute_map.get(lettera, {})
-            tipo_d = str(s.get("tipo") or "").upper()
-            bus_d = str(s.get("bus") or "").upper()
-            if not lettera:
-                continue
-            if tipo_d == "SSD" or bus_d == "NVME":
-                consigli_opt.append(f"{lettera}: TRIM (SSD)")
-            elif tipo_d == "HDD":
-                consigli_opt.append(f"{lettera}: Deframmentazione (HDD)")
-        if consigli_opt:
-            righe.append(
-                "Ottimizzazione dischi consigliata (chiedi all'Agent es. 'deframmenta D:' o 'ottimizza tutti i dischi'):"
-            )
-            righe.append("  - " + " | ".join(consigli_opt))
-        righe.append("")
-        self.root.after(0, self.aggiungi_testo, "Sistema", "\n".join(righe))
-
-        c_pct = next((d["percent"] for d in dischi if str(d.get("unita", "")).upper().startswith("C")), 0)
-        if cache_c.get("totale_mb", 0) >= 50 or (c_pct >= config.DISK_WARN and cache_c.get("totale_mb", 0) >= 10):
-            if self._chiedi_conferma_utente(
-                f"Rilevate cache pulibili in sicurezza su C: per ~{cache_c['totale_mb']} MB "
-                "(DirectX Shader Cache, NVIDIA DX/GLCache, Temp).\n\n"
-                "Vuoi eseguire ora la pulizia mirata (elimina solo file non in uso)?"
-            ):
-                res_clean = tools.pulisci_cache_mirata_c()
-                self.root.after(0, self.aggiungi_testo, "Sistema", f"{res_clean['messaggio']}\n")
-        self._chiedi_pulizia_storage_avanzato(storage_adv)
+        gui_actions.azione_dischi_locale(self)
 
     def _chiedi_pulizia_storage_avanzato(self, storage_adv: dict) -> None:
         """Propone in opt-in la pulizia delle cache avanzate (Windows Update, Delivery, dev cache)."""
-        tot_adv = float(storage_adv.get("totale_mb", 0) or 0)
-        voci = [c["nome"] for c in storage_adv.get("cartelle", []) if c.get("mb", 0) > 0]
-        if tot_adv < 100 or not voci:
-            return
-        if self._chiedi_conferma_utente(
-            f"Rilevate cache avanzate opt-in per ~{tot_adv:.1f} MB ({', '.join(voci)}).\n\n"
-            "Vuoi svuotare ora queste cache (azione facoltativa)?"
-        ):
-            res_adv = tools.pulisci_storage_avanzato()
-            self.root.after(0, self.aggiungi_testo, "Sistema", f"{res_adv['messaggio']}\n")
+        gui_actions.chiedi_pulizia_storage_avanzato(self, storage_adv)
 
     def _chiedi_opzione_uac_gaming(self, is_admin: bool, prompt: str, skip_msg: str | None = None) -> bool:
         """Restituisce True se già admin o se l'utente conferma il prompt; altrimenti logga skip_msg opzionale."""
@@ -2162,95 +2066,21 @@ class PCAgentGUI:
         self.root.after(0, self.aggiungi_testo, "Sistema", "\n".join(righe))
 
     def azione_ram_locale(self):
-        ram_hw = tools.info_banchi_ram()
-        ram = psutil.virtual_memory()
-        swap = psutil.swap_memory()
-        xmp_eval = tools.valuta_profilo_xmp_ram(ram_hw)
-        bios = tools.leggi_info_bios()
-        dev_errs = tools.scansiona_errori_gestione_dispositivi()
-        righe = [
-            f"Configurazione RAM: {ram_hw['totale_gb']} GB {ram_hw['tipo']} @ {ram_hw['frequenza_mhz']} MHz ({ram_hw['modalita_canale']})",
-            f"Profilo RAM / XMP: {xmp_eval['messaggio']}",
-            f"Utilizzo attuale: {round(ram.used / (1024**3), 2)} / {round(ram.total / (1024**3), 2)} GB ({ram.percent}%) | Disponibile: {round(ram.available / (1024**3), 2)} GB",
-            f"Memoria virtuale (Paging): {round(swap.used / (1024**3), 2)} / {round(swap.total / (1024**3), 2)} GB ({swap.percent}%)",
-            f"Scheda Madre / BIOS: {bios.get('scheda_madre', 'N/D')} | {bios.get('produttore', 'N/D')} {bios.get('versione', 'N/D')} ({bios.get('data_rilascio', 'N/D')})",
-            "Dettaglio banchi fisici:"
-        ]
-        for b in ram_hw["banchi"]:
-            righe.append(
-                f"  - {b['slot']} ({b['bank']}): {b['gb']} GB {b['tipo']} @ {b['frequenza_mhz']} MHz | {b['voltaggio']} | Modello: {b['part_number'] or 'N/D'}"
-            )
-        if dev_errs:
-            righe.append(f"Gestione Dispositivi ({len(dev_errs)} errori rilevati):")
-            for err in dev_errs:
-                righe.append(f"  - {err['nome']} [Codice {err['codice_errore']}]: {err['descrizione_errore']}")
-        else:
-            righe.append("Gestione Dispositivi: nessun errore hardware/driver rilevato ●.")
-        righe.append("")
-        self.root.after(0, self.aggiungi_testo, "Sistema", "\n".join(righe))
+        gui_actions.azione_ram_locale(self)
 
     # --- IMPOSTAZIONI & GEMINI API KEY ---
 
     def mostra_dashboard_ascii(self):
         """Renderizza nella console il ritratto ASCII code-particle con barre telemetriche live."""
-        cpu_pct = psutil.cpu_percent(interval=None)
-        ram_pct = psutil.virtual_memory().percent
-        try:
-            disk_pct = psutil.disk_usage(os.environ.get("SystemDrive", "C:") + "\\").percent
-        except OSError:
-            disk_pct = 0.0
-        righe = [
-            ("┌──────────────────────────────────────────┐", "ascii_cyan"),
-            ("│  PC AGENT AI // ASCII TELEMETRY SNAPSHOT │", "ascii_white"),
-            ("├──────────────────────────────────────────┤", "ascii_cyan"),
-            (f"│  CPU  {ascii_ui.formatta_barra_ascii(cpu_pct):<34} │", "ascii_cyan"),
-            (f"│  RAM  {ascii_ui.formatta_barra_ascii(ram_pct):<34} │", "ascii_amber"),
-            (f"│  DISK {ascii_ui.formatta_barra_ascii(disk_pct):<34} │", "ascii_green"),
-            ("│  MODI: Gaming · Balance · DDU · Events   │", "ascii_gold"),
-            ("└──────────────────────────────────────────┘", "ascii_cyan"),
-        ]
-        ascii_ui.renderizza_banner_ascii(self.chat_area, info_righe=righe)
+        gui_actions.mostra_dashboard_ascii(self)
 
     def azione_gpu_ddu_locale(self):
         """Scansiona Driver Store GPU / cache shader / blocco Windows Update e avvia la pulizia DDU nativa previa conferma."""
-        scan = tools.scansiona_driver_gpu_store()
-        riepilogo = scan.get("riepilogo") or "Scansione driver GPU completata."
-        self.root.after(0, self.aggiungi_testo, "Sistema", f"{riepilogo}\n")
+        gui_actions.azione_gpu_ddu_locale(self)
 
-        vecchi = scan.get("pacchetti_vecchi") or []
-        cache_mb = (scan.get("cache_shader") or {}).get("totale_mb", 0.0)
-        wu_attivo = bool((scan.get("blocco_wu") or {}).get("attivo", False))
-
-        if not vecchi and cache_mb <= 0 and wu_attivo:
-            self.root.after(
-                0,
-                self.aggiungi_testo,
-                "Sistema",
-                "Driver Store GPU già pulito e blocco Windows Update attivo ●.\n",
-            )
-            return
-
-        nomi_vecchi = ", ".join(v.get("published_name", "") for v in vecchi[:8])
-        if len(vecchi) > 8:
-            nomi_vecchi += f" (+{len(vecchi) - 8})"
-        prompt = (
-            "Pulizia DDU nativa GPU:\n\n"
-            f"- Pacchetti driver GPU vecchi/inutilizzati: {len(vecchi)}"
-            + (f" ({nomi_vecchi})" if nomi_vecchi else "")
-            + f"\n- Cache shader GPU da pulire: {cache_mb} MB"
-            + (
-                "\n- Blocco driver Windows Update: verrà ATTIVATO (impedisce sovrascritture future)"
-                if not wu_attivo
-                else "\n- Blocco driver Windows Update: già attivo"
-            )
-            + "\n\nIl driver GPU attualmente in uso NON verrà toccato.\nProcedere con la pulizia?"
-        )
-        if not self._chiedi_conferma_utente("GPU DDU — Pulizia driver vecchi", prompt):
-            self.root.after(0, self.aggiungi_testo, "Sistema", "Pulizia GPU DDU annullata dall'utente.\n")
-            return
-
-        res = tools.pulisci_driver_vecchi_gpu(modalita="solo_vecchi", includi_cache_shader=True, blocca_wu=True)
-        self.root.after(0, self.aggiungi_testo, "Sistema", f"{res.get('messaggio', 'Pulizia completata.')}\n")
+    def azione_winget_locale(self):
+        """Verifica aggiornamenti app/runtime e bloatware UWP tramite Winget senza richiedere AI."""
+        gui_actions.azione_winget_locale(self)
 
     def apri_event_viewer(self):
         """Apre la finestra per visualizzare gli errori di Windows e diagnosticare sospensione/crash."""

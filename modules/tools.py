@@ -37,6 +37,7 @@ from modules import islc_memory as _islc_memory
 from modules import net_tuning as _net_tuning
 from modules import nvapi_drs as _nvapi_drs
 from modules import power_tuning as _power_tuning
+from modules import process_tools as _process_tools
 from modules import state_store
 from modules import storage_tools as _storage_tools
 from modules import system_audit as _system_audit
@@ -139,94 +140,7 @@ def _trova_nvidia_smi() -> str:
 
 def analizza_sistema(limite: int = 10) -> dict:
     """Campiona l'utilizzo reale di CPU, RAM, i Top N processi CPU/RAM (con processo padre) e il riepilogo aggregato per app."""
-    limite = max(1, min(int(limite), 25))
-    n_logici = psutil.cpu_count(logical=True) or 1
-
-    # Passo 1: priming dei contatori CPU per processo (la 1a lettura di psutil è sempre 0.0%)
-    snapshot_procs = []
-    for p in psutil.process_iter(['pid', 'ppid', 'name', 'cpu_percent', 'memory_info']):
-        try:
-            nome = p.info.get('name')
-            if not nome or nome == 'System Idle Process':
-                continue
-            if callable(getattr(p, "cpu_percent", None)):
-                p.cpu_percent(interval=None)
-            snapshot_procs.append(p)
-        except (psutil.NoSuchProcess, psutil.AccessDenied):
-            pass
-
-    # Passo 2: finestra di campionamento condivisa (0.8s) per CPU globale e delta per-processo
-    cpu = psutil.cpu_percent(interval=0.8)
-    ram = psutil.virtual_memory()
-
-    # Mappa PID -> nome per risolvere velocemente il processo padre senza chiamate extra
-    pid_to_name = {}
-    for p in snapshot_procs:
-        pid_val = p.info.get('pid')
-        if pid_val is not None:
-            pid_to_name[pid_val] = p.info.get('name') or ""
-
-    processi = []
-    per_app = {}
-    for p in snapshot_procs:
-        try:
-            nome = p.info.get('name')
-            if not nome or nome == 'System Idle Process':
-                continue
-            if callable(getattr(p, "cpu_percent", None)):
-                raw_cpu = p.cpu_percent(interval=None)
-                cpu_norm = round(min(raw_cpu / n_logici, 100.0), 1)
-            else:
-                cpu_norm = round(float(p.info.get('cpu_percent') or 0.0), 1)
-
-            mem = None
-            if callable(getattr(p, "memory_info", None)):
-                try:
-                    mem = p.memory_info()
-                except (psutil.NoSuchProcess, psutil.AccessDenied):
-                    mem = p.info.get('memory_info')
-            else:
-                mem = p.info.get('memory_info')
-            ram_mb = round(mem.rss / (1024 * 1024), 1) if mem else 0.0
-
-            ppid = p.info.get('ppid')
-            parent_name = pid_to_name.get(ppid, "") if ppid else ""
-            if not parent_name and ppid and ppid > 0:
-                try:
-                    parent_name = psutil.Process(ppid).name()
-                except Exception:
-                    parent_name = f"PID {ppid}"
-            parent_label = f"{parent_name} ({ppid})" if (parent_name and ppid and not parent_name.startswith("PID ")) else (parent_name or "Sistema")
-
-            item = {
-                'pid': p.info['pid'],
-                'ppid': ppid,
-                'name': nome,
-                'parent': parent_label,
-                'cpu_percent': cpu_norm,
-                'ram_mb': ram_mb,
-            }
-            processi.append(item)
-
-            agg = per_app.setdefault(nome, {'name': nome, 'istanze': 0, 'cpu_percent': 0.0, 'ram_mb': 0.0})
-            agg['istanze'] += 1
-            agg['cpu_percent'] = round(agg['cpu_percent'] + cpu_norm, 1)
-            agg['ram_mb'] = round(agg['ram_mb'] + ram_mb, 1)
-        except (psutil.NoSuchProcess, psutil.AccessDenied):
-            pass
-
-    top_cpu = sorted(processi, key=lambda x: (x['cpu_percent'], x['ram_mb']), reverse=True)[:limite]
-    top_ram = sorted(processi, key=lambda x: x['ram_mb'], reverse=True)[:limite]
-    top_app_ram = sorted(per_app.values(), key=lambda x: x['ram_mb'], reverse=True)[:5]
-    return {
-        "cpu_percent": cpu,
-        "ram_percent": ram.percent,
-        "ram_usata_gb": round(ram.used / (1024**3), 2),
-        "ram_totale_gb": round(ram.total / (1024**3), 2),
-        "top_processi_cpu": top_cpu,
-        "top_processi_ram": top_ram,
-        "top_app_ram": top_app_ram,
-    }
+    return _process_tools.analizza_sistema(limite=limite, psutil_mod=psutil)
 
 _NVML_INITIALIZED = False
 _NVML_HANDLE = None
@@ -737,71 +651,12 @@ def analizza_spazio_disco(unita: str = "C:", cache_mb: dict[str, float] | None =
     """Analizza le principali cartelle cache/utente sul disco indicato (es. 'C:') per individuare cosa occupa spazio."""
     return _storage_tools.analizza_spazio_disco(unita=unita, cache_mb=cache_mb)
 
-_PROCESSI_SISTEMA_PROTETTI = {
-    "system", "system idle process", "registry", "smss.exe", "csrss.exe",
-    "wininit.exe", "winlogon.exe", "services.exe", "lsass.exe", "svchost.exe",
-    "dwm.exe", "explorer.exe", "taskmgr.exe", "audiodg.exe", "fontdrvhost.exe",
-    "memory compression", "sihost.exe", "ctfmon.exe", "searchhost.exe",
-    "librehardwaremonitor.exe"
-}
+_PROCESSI_SISTEMA_PROTETTI = _process_tools._PROCESSI_SISTEMA_PROTETTI
+
 
 def termina_processo(target: str) -> str:
     """Termina in modo sicuro un processo dato il suo PID numerico o il nome esatto (es. 'notepad.exe'). Blocca sempre processi di sistema e protetti."""
-    target_str = str(target).strip()
-    if not target_str or any(c in target_str for c in ("\\", "/", ";", "&", "|", "`", "$", "\n", "\r")):
-        return "Specificare un PID numerico o un nome processo valido (senza percorsi o metacaratteri)."
-
-    bloccati = PROTECTED_PROCESSES | _PROCESSI_SISTEMA_PROTETTI
-    mio_pid = os.getpid()
-
-    if target_str.isdigit():
-        pid = int(target_str)
-        if pid == mio_pid:
-            return "Operazione bloccata: non posso terminare me stesso."
-        try:
-            p = psutil.Process(pid)
-            nome = p.name()
-            if nome.lower() in bloccati:
-                return f"Operazione bloccata: '{nome}' (PID {pid}) è un processo protetto o di sistema."
-            p.terminate()
-            return f"Processo '{nome}' (PID {pid}) terminato correttamente."
-        except psutil.NoSuchProcess:
-            return f"Nessun processo trovato con PID {pid}."
-        except psutil.AccessDenied:
-            return f"Permessi insufficienti per terminare il PID {pid}."
-        except Exception as e:
-            return f"Errore durante la terminazione del PID {pid}: {e}"
-
-    nome_target = target_str.lower()
-    if not nome_target.endswith(".exe"):
-        nome_target_exe = nome_target + ".exe"
-    else:
-        nome_target_exe = nome_target
-
-    if nome_target in bloccati or nome_target_exe in bloccati:
-        return f"Operazione bloccata: '{target_str}' è un processo protetto o di sistema."
-
-    terminati = 0
-    errori_permessi = 0
-    for p in psutil.process_iter(['pid', 'name']):
-        try:
-            nome = (p.info['name'] or "").lower()
-            if nome in (nome_target, nome_target_exe):
-                if p.info['pid'] == mio_pid:
-                    continue
-                p.terminate()
-                terminati += 1
-        except psutil.AccessDenied:
-            errori_permessi += 1
-        except psutil.NoSuchProcess:
-            pass
-
-    if terminati > 0:
-        extra = f" ({errori_permessi} istanze non terminate per permessi insufficienti)" if errori_permessi else ""
-        return f"Terminati {terminati} processi '{target_str}'{extra}."
-    if errori_permessi > 0:
-        return f"Permessi insufficienti per terminare '{target_str}'."
-    return f"Nessun processo attivo trovato con nome '{target_str}'."
+    return _process_tools.termina_processo(target, psutil_mod=psutil)
 
 def monitora_archiviazione() -> list:
     """Legge spazio usato, libero e percentuale di tutte le partizioni fisse."""

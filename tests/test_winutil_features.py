@@ -7,7 +7,7 @@ import os
 from unittest.mock import MagicMock, patch
 
 from config import settings as cfg
-from modules import storage_tools, win_gaming_tuning, winget_tools
+from modules import gui_actions, process_tools, storage_tools, win_gaming_tuning, winget_tools
 
 
 def test_export_import_user_settings_json(tmp_path):
@@ -111,3 +111,37 @@ def test_hibernation_status_and_toggle():
         msg = storage_tools.imposta_ibernazione(False)
         assert "disattivata" in msg.lower()
         assert "8.00 gb" in msg.lower()
+
+
+def test_process_tools_security_guard():
+    res_meta = process_tools.termina_processo("notepad.exe & calc")
+    assert "valido" in res_meta.lower()
+    res_sys = process_tools.termina_processo("svchost.exe")
+    assert "bloccata" in res_sys.lower()
+
+
+def test_gui_actions_winget_and_hiberfil():
+    fake_gui = MagicMock()
+    fake_gui.dischi_info_hw = None
+    fake_gui.root.after.side_effect = lambda _ms, fn, *a: fn(*a)
+    fake_gui._chiedi_conferma_utente.return_value = True
+
+    with patch("modules.gui_actions.tools.winget_disponibile", return_value=True), \
+         patch("modules.gui_actions.tools.elenca_aggiornamenti_winget", return_value={
+             "disponibile": True, "totale": 1, "runtime_gaming": 1,
+             "aggiornamenti": [{"nome": ".NET 8", "id": "Microsoft.DotNet.Runtime.8", "versione": "8.0.10", "disponibile": "8.0.11", "runtime_gaming": True}],
+         }), \
+         patch("modules.gui_actions.tools.elenca_bloatware_installato", return_value=[]), \
+         patch("modules.gui_actions.tools.aggiorna_app_winget", return_value="Aggiornamento ok") as mock_up:
+        gui_actions.azione_winget_locale(fake_gui)
+        mock_up.assert_called_once_with("all")
+
+    with patch("modules.gui_actions.tools.monitora_archiviazione", return_value=[{"unita": "C:\\", "usati_gb": 50, "totali_gb": 100, "liberi_gb": 50, "percent": 50}]), \
+         patch("modules.gui_actions.tools.stato_salute_dischi", return_value={}), \
+         patch("modules.gui_actions.tools.analizza_cache_pulibili_c", return_value={"totale_mb": 0, "cartelle": []}), \
+         patch("modules.gui_actions.tools.analizza_spazio_disco", return_value={"cartelle_analizzate": []}), \
+         patch("modules.gui_actions.tools.analizza_storage_avanzato", return_value={"totale_mb": 0, "cartelle": []}), \
+         patch("modules.gui_actions.tools.stato_ibernazione", return_value={"abilitata": True, "hiberfil_presente": True, "hiberfil_gb": 6.5}), \
+         patch("modules.gui_actions.tools.imposta_ibernazione", return_value="Ibernazione disattivata") as mock_hib:
+        gui_actions.azione_dischi_locale(fake_gui)
+        mock_hib.assert_called_once_with(False)
