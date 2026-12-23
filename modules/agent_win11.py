@@ -140,11 +140,14 @@ class PCAgentGUI:
         self.agent = None
 
         # --- BARRA TELEMETRIA IN TEMPO REALE (RobCo / C64 CRT) ---
-        tele_frame = tk.Frame(
+        self._tele_frame = tk.Frame(
             root, bg="#0e1410", bd=0,
             highlightbackground="#2b4a33", highlightthickness=1,
         )
-        tele_frame.pack(fill=tk.X, padx=8, pady=(6, 3))
+        self._tele_frame.pack(fill=tk.X, padx=8, pady=(6, 3))
+        tele_frame = self._tele_frame
+        self._alert_blink_on = True
+        self._alert_after_id = None
 
         row1 = tk.Frame(tele_frame, bg="#0e1410")
         row1.pack(fill=tk.X, padx=6, pady=(4, 1))
@@ -1356,7 +1359,7 @@ class PCAgentGUI:
         psu_bar_segs = ascii_ui.mini_barra_crt_segmenti(psu_info["carico_pct"], psu_info["colore"], width=6)
         psu_segs = [
             ("PSU: ", "#ffd54f"),
-            (f"~{round(psu_info['totale_w'])} W / {psu_info['psu_wattage']} W ({round(psu_info['carico_pct'])}% {psu_info['stato']}) ", psu_info["colore"]),
+            (f"~{round(psu_info['totale_w'])} W / {psu_info['psu_wattage']} W ({round(psu_info['carico_pct'])}%) ", psu_info["colore"]),
             *psu_bar_segs,
             (f" | CPU {cpu_s} + GPU {gpu_s} + Sys {round(psu_info['sys_w'])}W | ", "#ffd54f"),
             (f"Picco: {round(psu_info['picco_w'])} W", picco_col),
@@ -1504,6 +1507,63 @@ class PCAgentGUI:
                 self.lbl_psu.set_segments(psu_txt, summary_fg=psu_col or "#ffd54f")
             else:
                 self.lbl_psu.config(text=psu_txt, fg=psu_col or "#ffd54f")
+        self._aggiorna_stato_red_alert()
+
+    def _ha_allerta_critica(self) -> bool:
+        """Verifica se almeno un sensore o disco è in stato critico (#ff5252)."""
+        righe = [self.lbl_cpu, self.lbl_ram, self.lbl_gpu, self.lbl_net, self.lbl_psu, *self.disk_labels.values()]
+        for w in righe:
+            if any(col == "#ff5252" for _txt, col in getattr(w, "_segments", [])):
+                return True
+            if w.cget("fg") == "#ff5252":
+                return True
+        return False
+
+    def _applica_fase_red_alert(self, acceso: bool) -> None:
+        """Applica la fase luminosa/attenuata ai segmenti critici e al bordo CRT."""
+        col_crit = "#ff5252" if acceso else "#8c2424"
+        righe = [self.lbl_cpu, self.lbl_ram, self.lbl_gpu, self.lbl_net, self.lbl_psu, *self.disk_labels.values()]
+        for w in righe:
+            segs = getattr(w, "_segments", None)
+            labels = getattr(w, "_labels", None)
+            if segs and labels:
+                for lbl_seg, (_txt, col) in zip(labels, segs):
+                    if col == "#ff5252":
+                        lbl_seg.config(fg=col_crit)
+        if getattr(self, "_tele_frame", None) is not None:
+            self._tele_frame.config(highlightbackground="#ff5252" if acceso else "#2b4a33")
+
+    def _aggiorna_stato_red_alert(self) -> None:
+        """Avvia o ferma il lampeggio Pip-Boy Red Alert in base alla presenza di criticità."""
+        if not self.root.winfo_exists():
+            return
+        if self._ha_allerta_critica():
+            if self._alert_after_id is None:
+                self._alert_blink_on = True
+                self._applica_fase_red_alert(True)
+                self._alert_after_id = self.root.after(550, self._tick_red_alert)
+        else:
+            if self._alert_after_id is not None:
+                try:
+                    self.root.after_cancel(self._alert_after_id)
+                except Exception:
+                    pass
+                self._alert_after_id = None
+            self._alert_blink_on = True
+            if getattr(self, "_tele_frame", None) is not None:
+                self._tele_frame.config(highlightbackground="#2b4a33")
+
+    def _tick_red_alert(self) -> None:
+        """Ciclo animazione Red Alert Pip-Boy: alterna '#ff5252' e '#8c2424' sugli elementi critici."""
+        self._alert_after_id = None
+        if not self.root.winfo_exists() or not self._ha_allerta_critica():
+            self._alert_blink_on = True
+            if getattr(self, "_tele_frame", None) is not None:
+                self._tele_frame.config(highlightbackground="#2b4a33")
+            return
+        self._alert_blink_on = not self._alert_blink_on
+        self._applica_fase_red_alert(self._alert_blink_on)
+        self._alert_after_id = self.root.after(550, self._tick_red_alert)
 
     def _aggiorna_dischi_ui(self, dischi_items):
         if self.lbl_disk_placeholder is not None:

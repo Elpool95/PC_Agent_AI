@@ -36,6 +36,7 @@ Workflow standard per aggiungere o ottimizzare interfacce grafiche in `PC_Agent_
   - Percentuali (CPU, RAM, GPU, PSU): `mini_barra_crt_segmenti()` → `[███░░░]` (`█` nel colore attivo, `░` attenuato `#3d5e46`, parentesi `#5b8a67`).
   - Temperature (CPU, GPU): `indicatore_temp_crt()` → `[COOL]` / `[WARM]` / `[HOT!]`.
   - Ventole (CPU, GPU): `rotore_ventola_crt()` → `[|]`, `[/]`, `[-]`, `[\]` (o `[·]` se ferme).
+  - **Red Alert Pip-Boy**: gli elementi critici (`#ff5252`) e il bordo del pannello telemetria lampeggiano ogni `550 ms` (`#ff5252` ↔ `#8c2424`) solo in presenza di criticità reali (`_tick_red_alert`).
 
 ## 4. Reattività, Sicurezza HITL & Verifica
 

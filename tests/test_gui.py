@@ -1403,6 +1403,19 @@ def test_gui_ascii_banner_e_dashboard(gui_app):
     assert [ascii_ui.rotore_ventola_crt(i, "40%") for i in range(4)] == ["[|]", "[/]", "[-]", "[\\]"]
     assert ascii_ui.rotore_ventola_crt(1, "0%") == "[·]"
 
+    # Verifica animazione Red Alert Pip-Boy sui segmenti critici (#ff5252)
+    app.lbl_cpu.set_segments([("CPU: 95%", "#ff5252")], summary_fg="#ff5252")
+    app._aggiorna_stato_red_alert()
+    assert app._tele_frame.cget("highlightbackground") == "#ff5252"
+    app._tick_red_alert()
+    assert app.lbl_cpu._labels[0].cget("fg") == "#8c2424"
+    assert app._tele_frame.cget("highlightbackground") == "#2b4a33"
+    app._tick_red_alert()
+    assert app.lbl_cpu._labels[0].cget("fg") == "#ff5252"
+    app.lbl_cpu.set_segments([("CPU: 20%", "#4ade80")], summary_fg="#4ade80")
+    app._aggiorna_stato_red_alert()
+    assert app._tele_frame.cget("highlightbackground") == "#2b4a33"
+
     app.pulisci_console()
     assert app.chat_area.get("1.0", tk.END).strip() == ""
 
