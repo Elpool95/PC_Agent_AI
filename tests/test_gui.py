@@ -1413,6 +1413,14 @@ def test_gui_ascii_banner_e_dashboard(gui_app):
     app.lbl_cpu.set_segments([("CPU: 95%", "#ff5252")], summary_fg="#ff5252")
     app._aggiorna_stato_red_alert()
     assert app._tele_frame.cget("highlightbackground") == "#2b4a33"
+
+    # Verifica oscilloscopio CRT a onda nello spazio vuoto dell'ultima riga badge
+    app._aggiorna_onda_crt_slot(13)
+    assert app._crt_wave_canvas is not None
+    assert app._crt_wave_canvas.grid_info()["column"] == 1
+    assert app._crt_wave_canvas.grid_info()["columnspan"] == 2
+    app._aggiorna_onda_crt_slot(9)
+    assert app._crt_wave_after_id is None
     app._tick_red_alert()
     assert app.lbl_cpu._labels[0].cget("fg") == "#8c2424"
     assert app._tele_frame.cget("highlightbackground") == "#2b4a33"
@@ -1421,6 +1429,14 @@ def test_gui_ascii_banner_e_dashboard(gui_app):
     app.lbl_cpu.set_segments([("CPU: 20%", "#4ade80")], summary_fg="#4ade80")
     app._aggiorna_stato_red_alert()
     assert app._tele_frame.cget("highlightbackground") == "#2b4a33"
+
+    # Verifica oscilloscopio CRT a onda nello spazio vuoto dell'ultima riga badge
+    app._aggiorna_onda_crt_slot(13)
+    assert app._crt_wave_canvas is not None
+    assert app._crt_wave_canvas.grid_info()["column"] == 1
+    assert app._crt_wave_canvas.grid_info()["columnspan"] == 2
+    app._aggiorna_onda_crt_slot(9)
+    assert app._crt_wave_after_id is None
 
     app.pulisci_console()
     assert app.chat_area.get("1.0", tk.END).strip() == ""

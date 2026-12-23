@@ -4,6 +4,7 @@
 import atexit
 import concurrent.futures
 import ctypes
+import math
 import os
 import re
 import sys
@@ -217,6 +218,10 @@ class PCAgentGUI:
         self.gaming_badge_meta = {}
         self._gaming_badge_rendered: dict[str, tuple[str, str, str]] = {}
         self._badge_tooltip_win = None
+        self._crt_wave_canvas: tk.Canvas | None = None
+        self._crt_wave_phase = 0.0
+        self._crt_wave_after_id = None
+        self._crt_wave_amp = 0.78
         self._azioni_lock = threading.Lock()
         self._azioni_attive: set[str] = set()
         self._hw_info_cache: dict | None = None
@@ -862,10 +867,64 @@ class PCAgentGUI:
                         if getattr(lbl, "_crt_bar", None) is not None:
                             lbl._crt_bar.config(bg=accent)
                         self._gaming_badge_rendered[bid] = stato_vis
+            self._aggiorna_onda_crt_slot(len(badges))
         else:
             if self.lbl_gaming_status is not None:
                 self.lbl_gaming_status.grid(row=0, column=0, sticky="w", padx=4)
                 self.lbl_gaming_status.config(text=testo, fg=colore)
+
+    def _aggiorna_onda_crt_slot(self, num_badges: int) -> None:
+        """Posiziona un oscilloscopio CRT a onda fitta nello spazio vuoto dell'ultima riga badge."""
+        rem = num_badges % 3
+        if rem == 0:
+            if self._crt_wave_canvas is not None:
+                self._crt_wave_canvas.grid_remove()
+            if self._crt_wave_after_id is not None:
+                try:
+                    self.root.after_cancel(self._crt_wave_after_id)
+                except Exception:
+                    pass
+                self._crt_wave_after_id = None
+            return
+
+        last_row = num_badges // 3
+        span = 3 - rem
+        if self._crt_wave_canvas is None:
+            self._crt_wave_canvas = tk.Canvas(
+                self.gaming_grid_frame,
+                height=19,
+                bg="#0e1410",
+                bd=0,
+                highlightbackground="#2b4a33",
+                highlightthickness=1,
+            )
+        self._crt_wave_canvas.grid(row=last_row, column=rem, columnspan=span, sticky="ew", padx=2, pady=1)
+        if self._crt_wave_after_id is None:
+            self._tick_onda_crt()
+
+    def _tick_onda_crt(self) -> None:
+        """Anima l'onda sinusoidale fitta stile oscilloscopio Pip-Boy/C64 nel Canvas."""
+        self._crt_wave_after_id = None
+        cv = self._crt_wave_canvas
+        if cv is None or not self.root.winfo_exists() or not cv.winfo_ismapped():
+            return
+        if not self._window_minimized:
+            w = max(cv.winfo_width(), 180)
+            h = max(cv.winfo_height(), 19)
+            mid_y = h / 2.0
+            amp = max(3.5, (h / 2.0 - 2.5) * self._crt_wave_amp)
+            cv.delete("all")
+            cv.create_line(0, mid_y, w, mid_y, fill="#1d3022", width=1)
+            pts: list[float] = []
+            step = 3
+            freq = 0.24
+            for x in range(0, w + step, step):
+                y = mid_y + amp * math.sin(x * freq - self._crt_wave_phase)
+                pts.extend((x, y))
+            if len(pts) >= 4:
+                cv.create_line(*pts, fill="#4ade80", width=1.4, smooth=True)
+            self._crt_wave_phase = (self._crt_wave_phase + 0.45) % (2 * math.pi)
+        self._crt_wave_after_id = self.root.after(80, self._tick_onda_crt)
 
     def _on_gaming_badge_enter(self, bid: str, widget: tk.Widget):
         meta = self.gaming_badge_meta.get(bid, {})
@@ -916,10 +975,18 @@ class PCAgentGUI:
             self._badge_tooltip_win = tip
         except Exception:
             self._badge_tooltip_win = None
+        self._crt_wave_canvas: tk.Canvas | None = None
+        self._crt_wave_phase = 0.0
+        self._crt_wave_after_id = None
+        self._crt_wave_amp = 0.78
 
     def _nascondi_tooltip_badge(self):
         tip = self._badge_tooltip_win
         self._badge_tooltip_win = None
+        self._crt_wave_canvas: tk.Canvas | None = None
+        self._crt_wave_phase = 0.0
+        self._crt_wave_after_id = None
+        self._crt_wave_amp = 0.78
         if tip is not None:
             try:
                 tip.destroy()
