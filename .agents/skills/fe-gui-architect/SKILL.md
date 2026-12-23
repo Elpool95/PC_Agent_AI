@@ -33,7 +33,7 @@ Workflow standard per aggiungere o ottimizzare interfacce grafiche in `PC_Agent_
 - **Pulsanti rapidi**: su 2 righe compatte (`padx=7, pady=2`) in `btn_frame`; preservare sempre l'ordine dei primi 6 pulsanti (`Top Process` .. `Balance Mode`) verificato da `tests/test_gui.py`.
 - **Quadranti Gaming**: card con bordo `#2b4a33`/`#263029` e barra laterale `3px` per categoria (Ambra GPU, Ciano Timer/RAM/Rete, Verde Windows/HW) + tooltip CRT `[CLICK TO TOGGLE]`.
 - **Effetti telemetria (`modules/ascii_ui.py`)**:
-  - Percentuali (CPU, RAM, GPU, PSU): `mini_barra_crt()` → `[███░░░]`.
+  - Percentuali (CPU, RAM, GPU, PSU): `mini_barra_crt()` → `[###---]` (ASCII puro per allineamento esatto in `Consolas`).
   - Temperature (CPU, GPU): `indicatore_temp_crt()` → `[COOL]` / `[WARM]` / `[HOT!]`.
   - Ventole (CPU, GPU): `rotore_ventola_crt()` → `[|]`, `[/]`, `[-]`, `[\]` (o `[·]` se ferme).
 

@@ -180,17 +180,17 @@ def configura_tag_ascii(text_widget: tk.Text) -> None:
 
 
 def formatta_barra_ascii(percent: float, width: int = 12) -> str:
-    """Formatta una barra di avanzamento ASCII/Unicode compatta (es. '[██████░░░░░░] 50%')."""
+    """Formatta una barra di avanzamento ASCII compatta (es. '[######------] 50%')."""
     try:
         pct = max(0.0, min(100.0, float(percent)))
     except (TypeError, ValueError):
         pct = 0.0
     filled = round((pct / 100.0) * width)
-    return f"[{'█' * filled}{'░' * (width - filled)}] {round(pct)}%"
+    return f"[{'#' * filled}{'-' * (width - filled)}] {round(pct)}%"
 
 
 def mini_barra_crt(percent: float | None, width: int = 6) -> str:
-    """Restituisce una mini-barra CRT stile Pip-Boy/C64 (es. '[███░░░]') per percentuali live."""
+    """Restituisce una mini-barra CRT stile Pip-Boy/C64 in ASCII puro (es. '[###---]')."""
     if percent is None:
         return f"[{'·' * width}]"
     try:
@@ -198,7 +198,7 @@ def mini_barra_crt(percent: float | None, width: int = 6) -> str:
     except (TypeError, ValueError):
         return f"[{'·' * width}]"
     filled = round((pct / 100.0) * width)
-    return f"[{'█' * filled}{'░' * (width - filled)}]"
+    return f"[{'#' * filled}{'-' * (width - filled)}]"
 
 
 def indicatore_temp_crt(temp_c: float | None, warn: float, crit: float) -> str:

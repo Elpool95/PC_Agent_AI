@@ -1394,7 +1394,7 @@ def test_gui_ascii_banner_e_dashboard(gui_app):
     from modules import ascii_ui
     app, root = gui_app
     assert not hasattr(app, "btn_ascii")
-    assert ascii_ui.mini_barra_crt(50.0, width=6) == "[███░░░]"
+    assert ascii_ui.mini_barra_crt(50.0, width=6) == "[###---]"
     assert ascii_ui.indicatore_temp_crt(45.0, 70, 90) == "[COOL]"
     assert ascii_ui.indicatore_temp_crt(75.0, 70, 90) == "[WARM]"
     assert ascii_ui.indicatore_temp_crt(92.0, 70, 90) == "[HOT!]"
