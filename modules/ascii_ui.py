@@ -180,25 +180,50 @@ def configura_tag_ascii(text_widget: tk.Text) -> None:
 
 
 def formatta_barra_ascii(percent: float, width: int = 12) -> str:
-    """Formatta una barra di avanzamento ASCII compatta (es. '[######------] 50%')."""
+    """Formatta una barra di avanzamento ASCII/Unicode compatta (es. '[██████░░░░░░] 50%')."""
     try:
         pct = max(0.0, min(100.0, float(percent)))
     except (TypeError, ValueError):
         pct = 0.0
     filled = round((pct / 100.0) * width)
-    return f"[{'#' * filled}{'-' * (width - filled)}] {round(pct)}%"
+    return f"[{'█' * filled}{'░' * (width - filled)}] {round(pct)}%"
 
 
 def mini_barra_crt(percent: float | None, width: int = 6) -> str:
-    """Restituisce una mini-barra CRT stile Pip-Boy/C64 in ASCII puro (es. '[###---]')."""
+    """Restituisce una mini-barra CRT stile Pip-Boy/C64 (es. '[███░░░]')."""
     if percent is None:
-        return f"[{'·' * width}]"
+        return f"[{'░' * width}]"
     try:
         pct = max(0.0, min(100.0, float(percent)))
     except (TypeError, ValueError):
-        return f"[{'·' * width}]"
+        return f"[{'░' * width}]"
     filled = round((pct / 100.0) * width)
-    return f"[{'#' * filled}{'-' * (width - filled)}]"
+    return f"[{'█' * filled}{'░' * (width - filled)}]"
+
+
+def mini_barra_crt_segmenti(
+    percent: float | None,
+    active_col: str,
+    width: int = 6,
+    dim_col: str = "#3d5e46",
+    bracket_col: str = "#5b8a67",
+) -> list[tuple[str, str]]:
+    """Restituisce segmenti colorati per '[█░░░░░]' separando '█' acceso da '░' attenuato."""
+    if percent is None:
+        return [("[", bracket_col), ("░" * width, dim_col), ("]", bracket_col)]
+    try:
+        pct = max(0.0, min(100.0, float(percent)))
+    except (TypeError, ValueError):
+        return [("[", bracket_col), ("░" * width, dim_col), ("]", bracket_col)]
+    filled = round((pct / 100.0) * width)
+    empty = width - filled
+    segs: list[tuple[str, str]] = [("[", bracket_col)]
+    if filled > 0:
+        segs.append(("█" * filled, active_col))
+    if empty > 0:
+        segs.append(("░" * empty, dim_col))
+    segs.append(("]", bracket_col))
+    return segs
 
 
 def indicatore_temp_crt(temp_c: float | None, warn: float, crit: float) -> str:

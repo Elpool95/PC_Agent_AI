@@ -155,7 +155,7 @@ class PCAgentGUI:
         row_ram_main = tk.Frame(tele_frame, bg="#0e1410")
         row_ram_main.pack(fill=tk.X, padx=6, pady=1)
 
-        self.lbl_ram = tk.Label(row_ram_main, text="RAM: --/-- GB (--%)", bg="#0e1410", fg="#4fc3f7", font=("Consolas", 8, "bold"))
+        self.lbl_ram = _RichTelemetryRow(row_ram_main, text="RAM: --/-- GB (--%)", bg="#0e1410", fg="#4fc3f7", font=("Consolas", 8, "bold"))
         self.lbl_ram.pack(side=tk.LEFT, padx=0)
 
         row_ram = tk.Frame(tele_frame, bg="#0e1410")
@@ -1262,10 +1262,11 @@ class PCAgentGUI:
         cpu_color = _colore_cpu_telemetria(cpu, cpu_temp_num)
         cpu_load_col = _soglia_colore(cpu, config.CPU_WARN, config.CPU_CRIT, ok_col)
         cpu_temp_col = _soglia_colore(cpu_temp_num, config.CPU_WARN, config.CPU_CRIT, ok_col)
-        cpu_bar = ascii_ui.mini_barra_crt(cpu, width=6)
+        cpu_bar_segs = ascii_ui.mini_barra_crt_segmenti(cpu, cpu_load_col, width=6)
         cpu_temp_ind = ascii_ui.indicatore_temp_crt(cpu_temp_num, config.CPU_WARN, config.CPU_CRIT)
         cpu_segs = [
-            (f"CPU: {cpu}% {cpu_bar}", cpu_load_col),
+            (f"CPU: {cpu}% ", cpu_load_col),
+            *cpu_bar_segs,
             (" | ", ok_col),
             (f"{cpu_temp} {cpu_temp_ind}", cpu_temp_col),
             (f" | {cpu_watt}{ventole_str}", ok_col),
@@ -1280,11 +1281,12 @@ class PCAgentGUI:
             gpu_color = _soglia_colore(temp_num, config.GPU_TEMP_WARN, config.GPU_TEMP_CRIT, ok_col)
             gpu_load_num = _estrai_numero_float(gpu.get("utilizzo_percent"))
             gpu_load_col = _soglia_colore(gpu_load_num, 85, 97, ok_col)
-            gpu_bar = ascii_ui.mini_barra_crt(gpu_load_num, width=6)
+            gpu_bar_segs = ascii_ui.mini_barra_crt_segmenti(gpu_load_num, gpu_load_col, width=6)
             gpu_temp_ind = ascii_ui.indicatore_temp_crt(temp_num, config.GPU_TEMP_WARN, config.GPU_TEMP_CRIT)
             gpu_rotor = ascii_ui.rotore_ventola_crt(ciclo, gpu.get("ventola_percent"))
             gpu_segs = [
-                (f"{gpu_nome}: {gpu['utilizzo_percent']} {gpu_bar}", gpu_load_col),
+                (f"{gpu_nome}: {gpu['utilizzo_percent']} ", gpu_load_col),
+                *gpu_bar_segs,
                 (" | ", ok_col),
                 (f"{gpu['temperatura_c']} {gpu_temp_ind}", gpu_color),
                 (
@@ -1351,10 +1353,11 @@ class PCAgentGUI:
         cpu_s = f"{round(psu_info['cpu_w'])}W" if psu_info["cpu_w"] is not None else "--"
         gpu_s = f"{round(psu_info['gpu_w'])}W" if psu_info["gpu_w"] is not None else "--"
         picco_col = _soglia_colore(psu_info["picco_pct"], 75.0, 90.0, "#ffd54f")
-        psu_bar = ascii_ui.mini_barra_crt(psu_info["carico_pct"], width=6)
+        psu_bar_segs = ascii_ui.mini_barra_crt_segmenti(psu_info["carico_pct"], psu_info["colore"], width=6)
         psu_segs = [
             ("PSU: ", "#ffd54f"),
-            (f"~{round(psu_info['totale_w'])} W / {psu_info['psu_wattage']} W ({round(psu_info['carico_pct'])}% {psu_info['stato']}) {psu_bar}", psu_info["colore"]),
+            (f"~{round(psu_info['totale_w'])} W / {psu_info['psu_wattage']} W ({round(psu_info['carico_pct'])}% {psu_info['stato']}) ", psu_info["colore"]),
+            *psu_bar_segs,
             (f" | CPU {cpu_s} + GPU {gpu_s} + Sys {round(psu_info['sys_w'])}W | ", "#ffd54f"),
             (f"Picco: {round(psu_info['picco_w'])} W", picco_col),
         ]
@@ -1453,11 +1456,17 @@ class PCAgentGUI:
 
                 psu_segs, psu_col = self._costruisci_segmenti_psu(cpu_watt, gpu, mappa_info, len(sensori_lhm["ventole_rpm"]))
 
-                ram_bar = ascii_ui.mini_barra_crt(ram.percent, width=6)
+                ram_bar_segs = ascii_ui.mini_barra_crt_segmenti(ram.percent, ram_color, width=6)
+                ram_segs = [
+                    (f"RAM: {ram_used}/{ram_tot} GB ({ram.percent}%) ", ram_color),
+                    *ram_bar_segs,
+                ]
+                if ram_extra:
+                    ram_segs.append((ram_extra, ram_color))
                 self.root.after(
                     0, self._aggiorna_barra,
                     cpu_segs, cpu_color,
-                    f"RAM: {ram_used}/{ram_tot} GB ({ram.percent}%) {ram_bar}{ram_extra}", ram_color,
+                    ram_segs, ram_color,
                     dischi_items,
                     gpu_segs, gpu_color,
                     net_segs, net_color,
@@ -1477,7 +1486,10 @@ class PCAgentGUI:
             self.lbl_cpu.set_segments(cpu_txt, summary_fg=cpu_col)
         else:
             self.lbl_cpu.config(text=cpu_txt, fg=cpu_col)
-        self.lbl_ram.config(text=ram_txt, fg=ram_col)
+        if isinstance(ram_txt, list):
+            self.lbl_ram.set_segments(ram_txt, summary_fg=ram_col)
+        else:
+            self.lbl_ram.config(text=ram_txt, fg=ram_col)
         self._aggiorna_dischi_ui(dischi_items)
         if isinstance(gpu_txt, list):
             self.lbl_gpu.set_segments(gpu_txt, summary_fg=gpu_col)
