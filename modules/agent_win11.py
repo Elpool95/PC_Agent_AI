@@ -231,6 +231,12 @@ class PCAgentGUI:
         self.lbl_net = _RichTelemetryRow(row4, text="Rete: rilevamento in corso...", bg="#0e1410", fg="#4db6ac", font=("Consolas", 8, "bold"))
         self.lbl_net.pack(side=tk.LEFT, padx=0)
 
+        self._net_wifi_canvas = tk.Canvas(
+            row4, width=14, height=12, bg="#0e1410", bd=0, highlightthickness=0,
+        )
+        self._net_wifi_canvas.pack(side=tk.LEFT, padx=(4, 0))
+        self._aggiorna_icona_wifi("#4db6ac")
+
         row_psu = tk.Frame(tele_frame, bg="#0e1410")
         row_psu.pack(fill=tk.X, padx=6, pady=(1, 2))
 
@@ -1672,6 +1678,30 @@ class PCAgentGUI:
         ]
         return psu_segs, psu_info["colore"]
 
+    def _aggiorna_icona_wifi(self, colore: str) -> None:
+        """Disegna l'icona Wi-Fi CRT accanto al ping, modulando archi e colore in base alla latenza."""
+        cv = getattr(self, "_net_wifi_canvas", None)
+        if cv is None:
+            return
+        try:
+            if not cv.winfo_exists():
+                return
+            col = colore or "#4db6ac"
+            dim = "#3d5e46"
+            if col == "#ff5252":
+                c1, c2, c3 = col, dim, dim
+            elif col == "#ffb74d":
+                c1, c2, c3 = col, col, dim
+            else:
+                c1, c2, c3 = col, col, col
+            cv.delete("all")
+            cv.create_arc(1, 1, 13, 13, start=45, extent=90, style=tk.ARC, outline=c3, width=1.2)
+            cv.create_arc(3, 3.5, 11, 12.5, start=45, extent=90, style=tk.ARC, outline=c2, width=1.2)
+            cv.create_arc(5, 6, 9, 12, start=45, extent=90, style=tk.ARC, outline=c1, width=1.2)
+            cv.create_oval(6, 9, 8, 11, fill=col, outline=col)
+        except Exception:
+            pass
+
     def _aggiorna_batteria_psu(self, carico_percent: float, colore: str) -> None:
         """Disegna la batteria di margine PSU (regola inversa: 100% - carico, piena e verde a basso carico)."""
         cv = getattr(self, "_psu_battery_canvas", None)
@@ -1835,6 +1865,7 @@ class PCAgentGUI:
             self.lbl_net.set_segments(net_txt, summary_fg=net_col)
         else:
             self.lbl_net.config(text=net_txt, fg=net_col)
+        self._aggiorna_icona_wifi(net_col or "#4db6ac")
         if psu_txt is not None:
             if isinstance(psu_txt, list):
                 self.lbl_psu.set_segments(psu_txt, summary_fg=psu_col or "#ffd54f")
