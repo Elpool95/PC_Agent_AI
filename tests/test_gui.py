@@ -990,7 +990,8 @@ def test_gui_admin_zero_uac_e_bonifica_lhm(gui_app):
     assert "Admin (Zero UAC)" in app.lbl_footer.cget("text")
     assert "Bonifica LHM test OK" in app.chat_area.get("1.0", tk.END)
     assert app.btn_admin is not None
-    assert app.btn_admin.cget("bg") == "#2e7d32"
+    assert app.btn_admin.cget("bg") == "#1b5e20"
+    assert app.btn_admin.cget("bg") == app.send_btn.cget("bg")
     assert "Admin" in app.btn_admin.cget("text")
 
     # 3b. Click su Admin quando già Admin vs Standard + stato spento in Utente Standard
@@ -1461,6 +1462,16 @@ def test_gui_ascii_banner_e_dashboard(gui_app):
     assert ascii_ui.mini_barra_crt(50.0, width=6) == "[███░░░]"
     segs = ascii_ui.mini_barra_crt_segmenti(50.0, "#4ade80", width=6)
     assert "".join(t for t, _ in segs) == "[███░░░]"
+    batt_segs = ascii_ui.mini_batteria_carica_crt_segmenti(50.0, "#4ade80", width=6)
+    assert "".join(t for t, _ in batt_segs) == "[⚡███░░░]▌"
+    assert app._psu_battery_canvas is not None
+    assert len(app._psu_battery_canvas.find_all()) >= 3
+    app._aggiorna_batteria_psu(10.0, "#4ade80")
+    x1_low, _, x2_low, _ = app._psu_battery_canvas.coords(app._psu_battery_canvas.find_all()[2])
+    app._aggiorna_batteria_psu(90.0, "#ff5252")
+    x1_hi, _, x2_hi, _ = app._psu_battery_canvas.coords(app._psu_battery_canvas.find_all()[2])
+    assert (x2_low - x1_low) > (x2_hi - x1_hi)
+    assert app.btn_settings.cget("fg") == "#9e9e9e"
     assert ascii_ui.indicatore_temp_crt(45.0, 70, 90) == "[COOL]"
     assert ascii_ui.indicatore_temp_crt(75.0, 70, 90) == "[WARM]"
     assert ascii_ui.indicatore_temp_crt(92.0, 70, 90) == "[HOT!]"

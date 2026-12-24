@@ -131,7 +131,8 @@ class _RichTelemetryRow(tk.Frame):
             self._labels.pop().destroy()
         for idx, (lbl, seg) in enumerate(zip(self._labels, self._segments)):
             if idx >= len(self._rendered_segments) or self._rendered_segments[idx] != seg:
-                lbl.config(text=seg[0], fg=seg[1])
+                seg_font = ("Consolas", 6, "bold") if "⚡" in seg[0] else self._font
+                lbl.config(text=seg[0], fg=seg[1], font=seg_font)
         self._rendered_segments = list(self._segments)
 
     def config(self, **kwargs):
@@ -235,6 +236,14 @@ class PCAgentGUI:
 
         self.lbl_psu = _RichTelemetryRow(row_psu, text="PSU: rilevamento consumo...", bg="#0e1410", fg="#ffd54f", font=("Consolas", 8, "bold"))
         self.lbl_psu.pack(side=tk.LEFT, padx=0)
+
+        self._psu_last_pct = 0.0
+        self._psu_last_col = "#4ade80"
+        self._psu_battery_canvas = tk.Canvas(
+            row_psu, width=40, height=15, bg="#0e1410", bd=0, highlightthickness=0,
+        )
+        self._psu_battery_canvas.pack(side=tk.LEFT, padx=(6, 0))
+        self._aggiorna_batteria_psu(0.0, "#4ade80")
 
         tk.Frame(tele_frame, bg="#1d3022", height=1).pack(fill=tk.X, padx=6, pady=1)
 
@@ -375,10 +384,10 @@ class PCAgentGUI:
         )
         self._aggiorna_stato_btn_admin(tools.e_amministratore())
 
-        self._icon_settings_gear = _crea_icona_ingranaggio(root, "#4fc3f7")
+        self._icon_settings_gear = _crea_icona_ingranaggio(root, "#9e9e9e")
         self.btn_settings = tk.Button(
             btn_frame, text="⚙", image=self._icon_settings_gear,
-            bg="#141e17", fg="#4fc3f7",
+            bg="#141e17", fg="#9e9e9e",
             activebackground="#1f3326", activeforeground="#ffffff",
             font=("Consolas", 8, "bold"), relief=tk.FLAT,
             highlightbackground="#2b4a33", highlightthickness=1,
@@ -389,7 +398,7 @@ class PCAgentGUI:
         self._collega_animazione_tasto(
             self.btn_settings,
             hover_fg="#ffffff",
-            hover_border="#4fc3f7",
+            hover_border="#9e9e9e",
             tooltip="Impostazioni app, API AI, backup e tweak Windows 11",
         )
 
@@ -657,8 +666,9 @@ class PCAgentGUI:
             return
         if is_admin:
             self.btn_admin.config(
-                text="🛡 Admin ●", bg="#2e7d32", fg="#ffffff",
-                activebackground="#388e3c", activeforeground="#ffffff",
+                text="🛡 Admin ●", bg="#1b5e20", fg="#d9f99d",
+                activebackground="#2e7d32", activeforeground="#ffffff",
+                highlightbackground="#4ade80",
             )
         else:
             self.btn_admin.config(
@@ -1624,18 +1634,44 @@ class PCAgentGUI:
             picco_precedente_w=self._psu_peak_w,
         )
         self._psu_peak_w = psu_info["picco_w"]
+        self._psu_last_pct = float(psu_info["carico_pct"])
+        self._psu_last_col = psu_info["colore"]
         cpu_s = f"{round(psu_info['cpu_w'])}W" if psu_info["cpu_w"] is not None else "--"
         gpu_s = f"{round(psu_info['gpu_w'])}W" if psu_info["gpu_w"] is not None else "--"
         picco_col = _soglia_colore(psu_info["picco_pct"], 75.0, 90.0, "#ffd54f")
-        psu_bar_segs = ascii_ui.mini_barra_crt_segmenti(psu_info["carico_pct"], psu_info["colore"], width=6)
         psu_segs = [
-            (f"PSU: {ascii_ui.simbolo_fulmine_crt()} ", "#ffd54f"),
-            (f"~{round(psu_info['totale_w'])} W / {psu_info['psu_wattage']} W ({round(psu_info['carico_pct'])}%) ", psu_info["colore"]),
-            *psu_bar_segs,
+            ("PSU: ", "#ffd54f"),
+            (f"{ascii_ui.simbolo_fulmine_crt()} ", "#ffd54f"),
+            (f"~{round(psu_info['totale_w'])} W / {psu_info['psu_wattage']} W ({round(psu_info['carico_pct'])}%)", psu_info["colore"]),
             (f" | CPU {cpu_s} + GPU {gpu_s} + Sys {round(psu_info['sys_w'])}W | ", "#ffd54f"),
             (f"Picco: {round(psu_info['picco_w'])} W", picco_col),
         ]
         return psu_segs, psu_info["colore"]
+
+    def _aggiorna_batteria_psu(self, carico_percent: float, colore: str) -> None:
+        """Disegna la batteria di margine PSU (regola inversa: 100% - carico, piena e verde a basso carico)."""
+        cv = getattr(self, "_psu_battery_canvas", None)
+        if cv is None:
+            return
+        try:
+            if not cv.winfo_exists():
+                return
+            carico = max(0.0, min(100.0, float(carico_percent)))
+            riserva_pct = max(0.0, min(100.0, 100.0 - carico))
+            cv.delete("all")
+            # Corpo batteria + polo positivo a destra
+            cv.create_rectangle(1, 2, 34, 13, outline="#5b8a67", width=1.5, fill="#141e17")
+            cv.create_rectangle(35, 5, 38, 10, outline="#5b8a67", fill="#5b8a67")
+            fill_w = int(round((riserva_pct / 100.0) * 30))
+            if fill_w > 0:
+                cv.create_rectangle(3, 4, 3 + fill_w, 12, outline="", fill=colore or "#4ade80")
+            # Fulmine di carica centrato
+            cv.create_polygon(
+                19, 3, 14, 8, 17, 8, 15, 12, 21, 7, 18, 7,
+                fill="#ffd54f", outline="#0b0f0c", width=0.5,
+            )
+        except Exception:
+            pass
 
     def _loop_telemetria(self):
         lettere_correnti, mappa_info, mappa_dischi = self._inizializza_mappa_dischi_telemetria()
@@ -1780,6 +1816,7 @@ class PCAgentGUI:
                 self.lbl_psu.set_segments(psu_txt, summary_fg=psu_col or "#ffd54f")
             else:
                 self.lbl_psu.config(text=psu_txt, fg=psu_col or "#ffd54f")
+            self._aggiorna_batteria_psu(getattr(self, "_psu_last_pct", 0.0), getattr(self, "_psu_last_col", psu_col or "#4ade80"))
         self._aggiorna_stato_red_alert()
 
     def _ha_allerta_critica(self) -> bool:

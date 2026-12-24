@@ -268,6 +268,27 @@ def simbolo_fulmine_crt() -> str:
     return SIMBOLI_TELEMETRIA_CRT["psu"]
 
 
+def mini_batteria_carica_crt_segmenti(
+    percent: float,
+    colore_attivo: str,
+    width: int = 6,
+) -> list[tuple[str, str]]:
+    """Restituisce i segmenti colorati di una batteria in carica CRT: `[⚡██░░░░]▌`."""
+    try:
+        pct = max(0.0, min(100.0, float(percent)))
+    except (TypeError, ValueError):
+        pct = 0.0
+    filled = int(round((pct / 100.0) * width))
+    empty = max(0, width - filled)
+    segs: list[tuple[str, str]] = [("[", "#5b8a67"), ("⚡", "#ffd54f")]
+    if filled > 0:
+        segs.append(("█" * filled, colore_attivo))
+    if empty > 0:
+        segs.append(("░" * empty, "#3d5e46"))
+    segs.append(("]▌", "#5b8a67"))
+    return segs
+
+
 def simbolo_telemetria_crt(chiave: str) -> str:
     """Restituisce il micro-simbolo CRT per un componente ('cpu', 'ram', 'disk', 'net', 'psu')."""
     return SIMBOLI_TELEMETRIA_CRT.get(str(chiave or "").lower(), "")
