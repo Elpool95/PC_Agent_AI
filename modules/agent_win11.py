@@ -328,7 +328,8 @@ class PCAgentGUI:
         ]
         for idx, (lbl_txt, cmd_fn, attr_name, tip_txt) in enumerate(btn_r1_specs):
             b = tk.Button(btn_frame, text=lbl_txt, **btn_style, command=cmd_fn)
-            b.grid(row=0, column=idx * 2, columnspan=2, sticky="nsew", padx=2, pady=(0, 3))
+            pad_x = (10, 2) if attr_name == "btn_gaming" else 2
+            b.grid(row=0, column=idx * 2, columnspan=2, sticky="nsew", padx=pad_x, pady=(0, 3))
             self._collega_animazione_tasto(b, tooltip=tip_txt)
             if attr_name:
                 setattr(self, attr_name, b)
@@ -377,7 +378,7 @@ class PCAgentGUI:
             cursor="hand2", padx=4, pady=2,
             command=self._on_click_admin
         )
-        self.btn_admin.grid(row=1, column=8, columnspan=2, sticky="nsew", padx=2)
+        self.btn_admin.grid(row=1, column=8, columnspan=2, sticky="nsew", padx=(10, 2))
         self._collega_animazione_tasto(
             self.btn_admin,
             tooltip="Stato privilegi amministratore / Riavvia come Admin",
@@ -521,6 +522,7 @@ class PCAgentGUI:
 
         def _on_enter(_e):
             try:
+                btn._crt_skip_release_hover = False
                 btn._crt_prev_bg = btn.cget("bg")
                 btn._crt_prev_fg = btn.cget("fg")
                 btn._crt_prev_bd = btn.cget("highlightbackground")
@@ -553,7 +555,14 @@ class PCAgentGUI:
 
         def _on_release(_e):
             try:
-                btn.after(110, lambda: btn.winfo_exists() and btn.config(bg=hover_bg))
+                btn.after(
+                    110,
+                    lambda: (
+                        btn.winfo_exists()
+                        and not getattr(btn, "_crt_skip_release_hover", False)
+                        and btn.config(bg=hover_bg)
+                    ),
+                )
             except Exception:
                 pass
 
@@ -1384,17 +1393,32 @@ class PCAgentGUI:
         return risultato["ok"]
 
     def _imposta_stato_modalita(self, modalita):
+        _active_amber = dict(
+            bg="#5c3d00", fg="#fff3cd", highlightbackground="#ffb74d",
+            activebackground="#7a5200", activeforeground="#ffffff",
+        )
+        _inactive_green = dict(
+            bg="#141e17", fg="#b8f2c2", highlightbackground="#2b4a33",
+            activebackground="#243d28", activeforeground="#d9f99d",
+        )
+        def _applica_stile_mode(btn, text: str, stile: dict) -> None:
+            btn.config(text=text, **stile)
+            btn._crt_skip_release_hover = True
+            btn._crt_prev_bg = stile["bg"]
+            btn._crt_prev_fg = stile["fg"]
+            btn._crt_prev_bd = stile["highlightbackground"]
+
         if modalita == "gaming":
             self._in_gaming_mode = True
-            self.btn_gaming.config(text="Gaming Mode ●", bg="#1b5e20", fg="#d9f99d", activebackground="#2e7d32")
-            self.btn_bilanciato.config(text="Balance Mode", bg="#141e17", fg="#b8f2c2", activebackground="#1f3326")
+            _applica_stile_mode(self.btn_gaming, "Gaming Mode ●", _active_amber)
+            _applica_stile_mode(self.btn_bilanciato, "Balance Mode", _inactive_green)
             self._telemetry_interval = config.TELEMETRY_INTERVAL_GAMING
             tools.imposta_priorita_processo_corrente(True)
             self._telemetry_wake.set()
         elif modalita == "bilanciato":
             self._in_gaming_mode = False
-            self.btn_gaming.config(text="Gaming Mode", bg="#141e17", fg="#b8f2c2", activebackground="#1f3326")
-            self.btn_bilanciato.config(text="Balance Mode ●", bg="#0277bd", fg="#ffffff", activebackground="#0288d1")
+            _applica_stile_mode(self.btn_gaming, "Gaming Mode", _inactive_green)
+            _applica_stile_mode(self.btn_bilanciato, "Balance Mode ●", _active_amber)
             self._telemetry_interval = config.TELEMETRY_INTERVAL_NORMAL
             tools.imposta_priorita_processo_corrente(False)
             self._telemetry_wake.set()
