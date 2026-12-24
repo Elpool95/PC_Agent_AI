@@ -45,8 +45,13 @@ class SettingsDialog(tk.Toplevel):
         self.entries: dict[str, tk.Entry] = {}
 
         self.title("Settings — PC Agent AI")
-        self.configure(bg=_BG_DARK)
+        self.configure(bg=_BG_DARK, highlightbackground=_BORDER_CRT, highlightthickness=1)
         self.transient(parent)
+        self.overrideredirect(True)
+        self._parent = parent
+        self._parent_cfg_bind = None
+        self._parent_unmap_bind = None
+        self._parent_map_bind = None
 
         icon_path = os.path.join(config.BASE_DIR, "doc", "assets", "icon.ico")
         if os.path.isfile(icon_path):
@@ -57,12 +62,72 @@ class SettingsDialog(tk.Toplevel):
 
         self._costruisci_ui()
         self.update_idletasks()
+        parent.update_idletasks()
+        self._riposiziona_su_parent()
+        self._collega_eventi_parent()
+
+    def _riposiziona_su_parent(self):
+        parent = self._parent
         req_w = max(460, self.winfo_reqwidth())
         req_h = self.winfo_reqheight()
-        self.geometry(f"{req_w}x{req_h}")
-        self.minsize(430, req_h)
+        parent_h = parent.winfo_height()
+        panel_h = parent_h if parent_h > 100 else req_h
+        px = parent.winfo_rootx()
+        py = parent.winfo_rooty()
+        pw = parent.winfo_width()
+        screen_w = self.winfo_screenwidth()
+        screen_h = self.winfo_screenheight()
+        pos_x = px + pw
+        if pos_x + req_w > screen_w:
+            pos_x = max(0, screen_w - req_w)
+        pos_y = max(0, min(py, screen_h - panel_h))
+        self.geometry(f"{req_w}x{panel_h}+{pos_x}+{pos_y}")
+        self.minsize(430, min(panel_h, 460))
+
+    def _collega_eventi_parent(self):
+        def _on_parent_configure(_e=None):
+            if self.winfo_exists():
+                self._riposiziona_su_parent()
+
+        def _on_parent_unmap(_e=None):
+            if self.winfo_exists():
+                self.withdraw()
+
+        def _on_parent_map(_e=None):
+            if self.winfo_exists():
+                self.deiconify()
+                self._riposiziona_su_parent()
+
+        self._parent_cfg_bind = self._parent.bind("<Configure>", _on_parent_configure, add="+")
+        self._parent_unmap_bind = self._parent.bind("<Unmap>", _on_parent_unmap, add="+")
+        self._parent_map_bind = self._parent.bind("<Map>", _on_parent_map, add="+")
+
+    def destroy(self):
+        for seq, bid in (
+            ("<Configure>", getattr(self, "_parent_cfg_bind", None)),
+            ("<Unmap>", getattr(self, "_parent_unmap_bind", None)),
+            ("<Map>", getattr(self, "_parent_map_bind", None)),
+        ):
+            if bid and getattr(self, "_parent", None) is not None:
+                try:
+                    self._parent.unbind(seq, bid)
+                except Exception:
+                    pass
+        super().destroy()
 
     def _costruisci_ui(self):
+        hdr = tk.Frame(self, bg=_BG_PANEL, padx=10, pady=4)
+        hdr.pack(side=tk.TOP, fill=tk.X)
+        tk.Label(
+            hdr, text="[SETTINGS // CONFIG]", bg=_BG_PANEL, fg="#4ade80",
+            font=("Consolas", 8, "bold"), anchor="w",
+        ).pack(side=tk.LEFT)
+        tk.Label(
+            hdr, text="ROBCO-C64 EXT", bg=_BG_PANEL, fg="#4a7054",
+            font=("Consolas", 8), anchor="e",
+        ).pack(side=tk.RIGHT)
+        tk.Frame(self, bg="#1d3022", height=1).pack(side=tk.TOP, fill=tk.X)
+
         footer = tk.Frame(self, bg=_BG_PANEL, padx=12, pady=5)
         footer.pack(side=tk.BOTTOM, fill=tk.X)
 
@@ -106,8 +171,29 @@ class SettingsDialog(tk.Toplevel):
         )
         self.btn_import.pack(side=tk.LEFT, padx=(6, 0))
 
-        body = tk.Frame(self, bg=_BG_DARK, padx=8)
-        body.pack(fill=tk.BOTH, expand=True, pady=(6, 8))
+        scroll_wrap = tk.Frame(self, bg=_BG_DARK)
+        scroll_wrap.pack(fill=tk.BOTH, expand=True)
+
+        canvas = tk.Canvas(scroll_wrap, bg=_BG_DARK, bd=0, highlightthickness=0)
+        canvas.pack(side=tk.LEFT, fill=tk.BOTH, expand=True)
+
+        body = tk.Frame(canvas, bg=_BG_DARK, padx=8)
+        body_win = canvas.create_window((0, 0), window=body, anchor="nw")
+
+        def _sync_scroll(_e=None):
+            canvas.configure(scrollregion=canvas.bbox("all"))
+
+        def _sync_width(event):
+            canvas.itemconfigure(body_win, width=event.width)
+
+        def _on_mousewheel(event):
+            if canvas.winfo_height() < body.winfo_reqheight():
+                canvas.yview_scroll(int(-1 * (event.delta / 120)), "units")
+
+        body.bind("<Configure>", _sync_scroll)
+        canvas.bind("<Configure>", _sync_width)
+        canvas.bind("<MouseWheel>", _on_mousewheel)
+        body.bind("<MouseWheel>", _on_mousewheel)
 
         self._costruisci_sezione_ai(body)
         self._costruisci_sezione_soglie(body)

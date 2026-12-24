@@ -156,8 +156,8 @@ class PCAgentGUI:
     def __init__(self, root, start_minimized: bool | None = None, enable_tray: bool = True):
         self.root = root
         self.root.title(_APP_WINDOW_TITLE)
-        self.root.geometry("740x560")
-        self.root.minsize(680, 500)
+        self.root.geometry("760x610")
+        self.root.minsize(720, 560)
         self.root.configure(bg="#0b0f0c")
         icon_path = os.path.join(config.BASE_DIR, "doc", "assets", "icon.ico")
         if os.path.isfile(icon_path):
@@ -2336,11 +2336,11 @@ class PCAgentGUI:
         self.root.lift()
 
     def apri_settings(self):
-        """Apre la finestra modale per configurare GEMINI_API_KEY e i parametri di settings."""
+        """Apre o chiude (toggle) la finestra per configurare GEMINI_API_KEY e i parametri di settings."""
         if getattr(self, "_settings_win", None) is not None and self._settings_win.winfo_exists():
-            self._settings_win.lift()
-            self._settings_win.focus_force()
-            return self._settings_win
+            self._settings_win.destroy()
+            self._settings_win = None
+            return None
         self._settings_win = SettingsDialog(self.root, on_saved=self._on_settings_salvati)
         return self._settings_win
 
